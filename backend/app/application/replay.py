@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from app.application import commands, trading
 from app.application.errors import Invalid
 from app.application.sessions import get_session, session_config
+from app.domain.backtesting.engine import Engine
 from app.domain.market.timeframe import Timeframe
 from app.infrastructure.db.models import BacktestSession, User
 from app.infrastructure.marketdata.reader import BarRow, MarketDataStore
@@ -40,6 +41,8 @@ class AdvanceResult:
     bars: dict[Timeframe, BarDelta]
     #: True when this command id had already been applied and nothing changed now.
     replayed: bool
+    #: The account's engine as left by this step (None when the step was a resend).
+    engine: Engine | None = None
 
 
 def _target_cursor(
@@ -118,9 +121,9 @@ def advance(
         state="COMPLETED" if completed else "PAUSED",
     )
     # Every tick of the step reaches the account, whatever the step size (spec 04 §1).
-    trading.advance_engine(
+    engine = trading.advance_engine(
         db, store, session, config, from_utc_ms=start, to_utc_ms=end, completed=completed
     )
     commands.record(db, session, command_id, ADVANCE, end, {**payload, "from": start})
     bars = _delta(store, config.dataset_id, timeframes, start, end)
-    return AdvanceResult(session, start, end, bars, replayed=False)
+    return AdvanceResult(session, start, end, bars, replayed=False, engine=engine)

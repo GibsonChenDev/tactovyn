@@ -467,7 +467,7 @@ def advance_session(
     spec = get_instrument(result.session.symbol, result.session.config["instrument_spec_version"])
     return AdvanceOut(
         session=session_out(result.session, store),
-        trading=trading_out(trading.view_of(db, store, result.session)),
+        trading=trading_out(trading.view_of(db, store, result.session, result.engine)),
         from_cursor_utc_ms=result.from_cursor_utc_ms,
         to_cursor_utc_ms=result.to_cursor_utc_ms,
         bars={

@@ -125,8 +125,7 @@ def load_engine(
             )
     # The quote known at the clock: the last tick strictly before it.
     cursor = session.cursor_utc_ms if cursor_utc_ms is None else cursor_utc_ms
-    tick = store.last_tick_before(config.dataset_id, cursor)
-    account.last_quote = Quote(tick.ts_utc_ms, tick.seq, tick.bid, tick.ask) if tick else None
+    account.last_quote = _quote_at(store, config, cursor)
     return Engine(
         spec,
         risk_pct=Fraction(config.account.risk_pct),
@@ -188,30 +187,35 @@ def advance_engine(
     from_utc_ms: int,
     to_utc_ms: int,
     completed: bool,
-) -> None:
+) -> Engine:
     """Apply every tick in ``[from, to)`` to the session's account (spec 04 §1).
 
     Called by the replay step after it has claimed the session's next revision. Fast
     replay does not skip fills: the ticks are the same whatever the step size. When the
     period ends, orders that never filled expire and open trades are marked, not closed.
     """
-    if db.get(SessionAccount, session.id) is None:
-        return  # nothing was ever ordered in this session
     engine = load_engine(db, store, session, config, from_utc_ms)
-    if not engine.has_work():
-        return
-    window_start = from_utc_ms
-    while window_start < to_utc_ms and engine.has_work():
-        window_end = min(window_start + _TICK_WINDOW_MS, to_utc_ms)
-        ticks = store.read_ticks(
-            config.dataset_id, from_utc_ms=window_start, before_utc_ms=window_end
-        )
-        if len(ticks):
-            engine.process(ticks.ts_utc_ms, ticks.seq, ticks.bid, ticks.ask)
-        window_start = window_end
-    if completed:
-        engine.finish(config.end_exclusive_utc_ms)
-    save_engine(db, session, engine)
+    if engine.has_work():
+        window_start = from_utc_ms
+        while window_start < to_utc_ms and engine.has_work():
+            window_end = min(window_start + _TICK_WINDOW_MS, to_utc_ms)
+            ticks = store.read_ticks(
+                config.dataset_id, from_utc_ms=window_start, before_utc_ms=window_end
+            )
+            if len(ticks):
+                engine.process(ticks.ts_utc_ms, ticks.seq, ticks.bid, ticks.ask)
+            window_start = window_end
+        if completed:
+            engine.finish(config.end_exclusive_utc_ms)
+        save_engine(db, session, engine)
+    # The engine stops reading once nothing is open, so take the quote at the new clock.
+    engine.account.last_quote = _quote_at(store, config, to_utc_ms)
+    return engine
+
+
+def _quote_at(store: MarketDataStore, config: SessionConfig, utc_ms: int) -> Quote | None:
+    tick = store.last_tick_before(config.dataset_id, utc_ms)
+    return Quote(tick.ts_utc_ms, tick.seq, tick.bid, tick.ask) if tick else None
 
 
 def _view(
@@ -221,8 +225,9 @@ def _view(
     config: SessionConfig,
     *,
     replayed: bool = False,
+    engine: Engine | None = None,
 ) -> TradingView:
-    engine = load_engine(db, store, session, config)
+    engine = engine or load_engine(db, store, session, config)
     orders = list(
         db.scalars(
             select(OrderRow)
@@ -247,8 +252,11 @@ def view(db: Session, store: MarketDataStore, owner: User, session_id: str) -> T
     return _view(db, store, session, session_config(session))
 
 
-def view_of(db: Session, store: MarketDataStore, session: BacktestSession) -> TradingView:
-    return _view(db, store, session, session_config(session))
+def view_of(
+    db: Session, store: MarketDataStore, session: BacktestSession, engine: Engine | None = None
+) -> TradingView:
+    """The view after a step. ``engine`` is the one the step just ran, when there is one."""
+    return _view(db, store, session, session_config(session), engine=engine)
 
 
 def _to_points(spec: InstrumentSpec, price: Decimal, field: str) -> int:
