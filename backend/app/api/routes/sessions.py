@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.deps import DbDep, StoreDep, UserDep
 from app.api.schemas import BarOut, BarsPage
+from app.application import replay
 from app.application import sessions as use_cases
 from app.domain.backtesting.config import SessionConfig, SessionRequest
 from app.domain.market.instrument import get_instrument
@@ -104,11 +105,78 @@ def session_bars(
         session, store, timeframe, before_utc_ms=before, limit=limit + 1
     )
     has_more = len(rows) > limit
+    # The forming bar belongs after the newest closed one, so only the latest page carries it.
+    partial = (
+        store.read_partial_bar(
+            config.dataset_id,
+            timeframe,
+            min(session.cursor_utc_ms, config.end_exclusive_utc_ms),
+        )
+        if before is None
+        else None
+    )
     return BarsPage(
         dataset_id=config.dataset_id,
         timeframe=timeframe.value,
         bars=[BarOut.from_row(row, spec) for row in rows[-limit:]],
         has_more=has_more,
+        partial=BarOut.from_row(partial, spec) if partial else None,
+    )
+
+
+class AdvanceBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    command_id: str = Field(min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    expected_revision: int = Field(ge=0)
+    #: The step is measured in bars of this timeframe.
+    unit: Timeframe = Timeframe.M1
+    count: int = Field(default=1, ge=1, le=replay.MAX_STEP_COUNT)
+    #: Timeframes on screen; the response carries what became visible on each.
+    timeframes: list[Timeframe] = Field(default_factory=list, max_length=2)
+
+
+class BarDeltaOut(BaseModel):
+    closed: list[BarOut]
+    partial: BarOut | None
+
+
+class AdvanceOut(BaseModel):
+    session: SessionOut
+    from_cursor_utc_ms: int
+    to_cursor_utc_ms: int
+    bars: dict[str, BarDeltaOut]
+    replayed: bool
+
+
+@router.post("/{session_id}/advance")
+def advance_session(
+    session_id: str, body: AdvanceBody, db: DbDep, store: StoreDep, user: UserDep
+) -> AdvanceOut:
+    result = replay.advance(
+        db,
+        store,
+        user,
+        session_id,
+        command_id=body.command_id,
+        expected_revision=body.expected_revision,
+        unit=body.unit,
+        count=body.count,
+        timeframes=list(dict.fromkeys(body.timeframes)),
+    )
+    spec = get_instrument(result.session.symbol, result.session.config["instrument_spec_version"])
+    return AdvanceOut(
+        session=_out(result.session, store),
+        from_cursor_utc_ms=result.from_cursor_utc_ms,
+        to_cursor_utc_ms=result.to_cursor_utc_ms,
+        bars={
+            timeframe.value: BarDeltaOut(
+                closed=[BarOut.from_row(row, spec) for row in delta.closed],
+                partial=BarOut.from_row(delta.partial, spec) if delta.partial else None,
+            )
+            for timeframe, delta in result.bars.items()
+        },
+        replayed=result.replayed,
     )
 
 

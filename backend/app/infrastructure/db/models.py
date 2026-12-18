@@ -63,3 +63,29 @@ class SessionDrawings(Base):
     updated_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
     )
+
+
+class SessionEvent(Base):
+    """Append-only log of the commands applied to a session (spec 02 §5).
+
+    ``command_id`` is unique per session, which is what makes a resent command safe:
+    the second arrival finds the first one's record instead of being applied again.
+    """
+
+    __tablename__ = "session_events"
+    __table_args__ = (
+        UniqueConstraint("session_id", "seq", name="uq_event_session_seq"),
+        UniqueConstraint("session_id", "command_id", name="uq_event_session_command"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    session_id: Mapped[str] = mapped_column(
+        ForeignKey("backtest_sessions.id", ondelete="CASCADE"), index=True
+    )
+    seq: Mapped[int] = mapped_column(Integer)
+    command_id: Mapped[str] = mapped_column(String(64))
+    type: Mapped[str] = mapped_column(String(24))
+    # Replay clock after the command was applied.
+    cursor_utc_ms: Mapped[int] = mapped_column(BigInteger)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

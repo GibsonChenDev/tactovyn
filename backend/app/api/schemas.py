@@ -106,3 +106,5 @@ class BarsPage(BaseModel):
     timeframe: str
     bars: list[BarOut]
     has_more: bool
+    #: The bar still forming at the replay position, when there is one.
+    partial: BarOut | None = None
