@@ -48,6 +48,8 @@ class Quality(BaseModel):
     same_timestamp_ticks: int
     exact_repeat_rows: int  # reported only; nothing is removed
     reordered_rows: int
+    # Rows whose source price carried binary-float noise and was snapped to the tick grid.
+    float_noise_rows: int = 0
     spread_points_median: float
     spread_points_p95: float
     spread_points_max: int

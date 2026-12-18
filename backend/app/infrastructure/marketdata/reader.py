@@ -51,16 +51,25 @@ class MarketDataStore:
         timeframe: Timeframe,
         *,
         before_utc_ms: int | None = None,
+        closed_by_utc_ms: int | None = None,
         limit: int = 1000,
     ) -> list[BarRow]:
-        """Up to ``limit`` bars with ``open < before``, returned oldest first."""
-        if dataset_id not in self._manifests:
-            raise KeyError(dataset_id)
-        path = self._root / dataset_id / "bars" / f"timeframe={timeframe.value}" / "bars.parquet"
-        where = "WHERE open_utc_ms < ?" if before_utc_ms is not None else ""
+        """Up to ``limit`` bars, returned oldest first.
+
+        ``before_utc_ms`` pages backwards (bars opening before it).
+        ``closed_by_utc_ms`` keeps only bars that have fully closed by that instant:
+        it is how a replay cursor hides everything that has not happened yet.
+        """
+        path = self._bars_path(dataset_id, timeframe)
+        conditions: list[str] = []
         params: list[object] = [str(path)]
         if before_utc_ms is not None:
+            conditions.append("open_utc_ms < ?")
             params.append(before_utc_ms)
+        if closed_by_utc_ms is not None:
+            conditions.append("close_utc_ms <= ?")
+            params.append(closed_by_utc_ms)
+        where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
         params.append(limit)
         rows = (
             self._db.cursor()
@@ -72,3 +81,20 @@ class MarketDataStore:
             .fetchall()
         )
         return [BarRow(*row) for row in reversed(rows)]
+
+    def count_bars_closed_by(self, dataset_id: str, timeframe: Timeframe, utc_ms: int) -> int:
+        """Number of bars fully closed by ``utc_ms`` (used to report available warm-up)."""
+        row = (
+            self._db.cursor()
+            .execute(
+                "SELECT count(*) FROM read_parquet(?) WHERE close_utc_ms <= ?",
+                [str(self._bars_path(dataset_id, timeframe)), utc_ms],
+            )
+            .fetchone()
+        )
+        return int(row[0]) if row else 0
+
+    def _bars_path(self, dataset_id: str, timeframe: Timeframe) -> Path:
+        if dataset_id not in self._manifests:
+            raise KeyError(dataset_id)
+        return self._root / dataset_id / "bars" / f"timeframe={timeframe.value}" / "bars.parquet"

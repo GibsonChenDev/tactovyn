@@ -156,10 +156,18 @@ test.describe('workspace prototype', () => {
     await page.getByTestId('maximize-anchor').click()
     await expect(page.getByTestId('pane-confirm')).toBeVisible()
 
+    // Candle colour scheme: colour by default, black-and-white on request, remembered.
+    await expect(page.getByTestId('candles-color')).toHaveAttribute('aria-checked', 'true')
+    await page.getByTestId('candles-mono').click()
+    await expect(page.getByTestId('candles-mono')).toHaveAttribute('aria-checked', 'true')
+    await page.screenshot({ path: `${SHOTS}/workspace-mono-1440x900-dark.png` })
+
     await page.getByTestId('theme-toggle').click()
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+    await page.screenshot({ path: `${SHOTS}/workspace-mono-1440x900-light.png` })
     await page.reload()
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light') // persisted
+    await expect(page.getByTestId('candles-mono')).toHaveAttribute('aria-checked', 'true')
   })
 
   test('shows a recoverable error when the API is unreachable', async ({ page }) => {

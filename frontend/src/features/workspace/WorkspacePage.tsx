@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { FlaskConical, Moon, Sun } from 'lucide-react'
+import { Database, FlaskConical, Moon, Sun } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useDrawings, type ChartId } from '@/features/chart/drawings'
 import { api, type Dataset } from '@/shared/api/client'
@@ -68,17 +68,30 @@ function useWorkspaceShortcuts() {
   }, [])
 }
 
-function SyntheticBadge({ dataset }: { dataset: Dataset }) {
-  if (!dataset.synthetic) return null
+function DataBadge({ dataset }: { dataset: Dataset }) {
+  if (dataset.synthetic) {
+    return (
+      <Tooltip label="這是程式產生的合成資料，不是真實行情，只用於開發與介面驗收。任何結果都不代表市場表現。">
+        <span
+          tabIndex={0}
+          data-testid="synthetic-badge"
+          className="inline-flex h-6 items-center gap-1 rounded-sm border border-warning/40 bg-warning-soft px-1.5 text-[11px] font-medium text-warning"
+        >
+          <FlaskConical size={12} />
+          合成資料 SYNTHETIC
+        </span>
+      </Tooltip>
+    )
+  }
   return (
-    <Tooltip label="這是程式產生的合成資料，不是真實行情，只用於開發與介面驗收。任何結果都不代表市場表現。">
+    <Tooltip label={`真實歷史報價，來源 ${dataset.provider}。Exness 說明此資料僅供參考，不對應單一交易伺服器。`}>
       <span
         tabIndex={0}
-        data-testid="synthetic-badge"
-        className="inline-flex h-6 items-center gap-1 rounded-sm border border-warning/40 bg-warning-soft px-1.5 text-[11px] font-medium text-warning"
+        data-testid="provider-badge"
+        className="inline-flex h-6 items-center gap-1 rounded-sm border border-border px-1.5 text-[11px] text-muted"
       >
-        <FlaskConical size={12} />
-        合成資料 SYNTHETIC
+        <Database size={12} />
+        {dataset.provider} Tick History
       </span>
     </Tooltip>
   )
@@ -97,6 +110,8 @@ export function WorkspacePage() {
   const syncCrosshair = useWorkspace((s) => s.syncCrosshair)
   const dayMarkers = useWorkspace((s) => s.dayMarkers)
   const toggle = useWorkspace((s) => s.toggle)
+  const candleScheme = useWorkspace((s) => s.candleScheme)
+  const setCandleScheme = useWorkspace((s) => s.setCandleScheme)
   const maximized = useWorkspace((s) => s.maximized)
   const setMaximized = useWorkspace((s) => s.setMaximized)
   const activeTool = useDrawings((s) => s.activeTool)
@@ -105,7 +120,9 @@ export function WorkspacePage() {
   const datasets = useQuery({ queryKey: ['datasets'], queryFn: api.datasets })
 
   const instrument = instruments.data?.find((i) => i.symbol === symbol)
-  const dataset = datasets.data?.find((d) => d.symbol === symbol)
+  // Real market data takes precedence; synthetic sets exist only for development and tests.
+  const forSymbol = datasets.data?.filter((d) => d.symbol === symbol) ?? []
+  const dataset = forSymbol.find((d) => !d.synthetic) ?? forSymbol[0]
   const visible: ChartId | null = dual ? maximized : (maximized ?? 'anchor')
   const tool = TOOLS.find((t) => t.id === activeTool)
 
@@ -132,7 +149,7 @@ export function WorkspacePage() {
             </button>
           ))}
         </div>
-        {dataset ? <SyntheticBadge dataset={dataset} /> : null}
+        {dataset ? <DataBadge dataset={dataset} /> : null}
         <span className="ml-auto hidden text-xs text-faint md:inline">工作台原型 · M0</span>
         <IconButton label={theme === 'dark' ? '切換為淺色主題' : '切換為深色主題'} onClick={toggleTheme} data-testid="theme-toggle">
           {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
@@ -169,6 +186,31 @@ export function WorkspacePage() {
             ))}
           </div>
         ) : null}
+        <div className="mx-1 h-4 w-px bg-border" />
+        <div role="radiogroup" aria-label="K 線配色" className="flex shrink-0 rounded-md border border-border p-0.5">
+          {(
+            [
+              ['color', '紅綠'],
+              ['mono', '黑白'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              role="radio"
+              aria-checked={candleScheme === id}
+              onClick={() => setCandleScheme(id)}
+              data-testid={`candles-${id}`}
+              className={cn(
+                'flex h-6 items-center gap-1.5 rounded-sm px-2 text-xs text-muted transition-colors duration-150 hover:text-text',
+                candleScheme === id && 'bg-elevated text-text',
+              )}
+            >
+              <CandleSwatch scheme={id} />
+              {label}
+            </button>
+          ))}
+        </div>
         <span aria-live="polite" className="ml-3 truncate text-xs text-accent">
           {tool && tool.id !== 'cursor' ? `${tool.label}：${tool.hint ?? ''}　Esc 取消` : ''}
         </span>
@@ -238,6 +280,20 @@ export function WorkspacePage() {
         ) : null}
       </footer>
     </div>
+  )
+}
+
+/** Two miniature candles showing what the scheme looks like. */
+function CandleSwatch({ scheme }: { scheme: 'color' | 'mono' }) {
+  const up = scheme === 'mono' ? 'var(--text)' : 'var(--profit)'
+  const down = scheme === 'mono' ? 'var(--text)' : 'var(--loss)'
+  return (
+    <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+      <path d="M3 1v10" stroke={up} strokeWidth="1" />
+      <rect x="1" y="3" width="4" height="6" fill={scheme === 'mono' ? 'var(--surface)' : up} stroke={up} />
+      <path d="M9 1v10" stroke={down} strokeWidth="1" />
+      <rect x="7" y="4" width="4" height="5" fill={down} stroke={down} />
+    </svg>
   )
 }
 

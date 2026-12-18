@@ -4,8 +4,6 @@
 
 目前進度：**M0（資料與圖表 POC）**。策略、撮合、報表尚未實作。詳見 [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)、[docs/DECISIONS.md](docs/DECISIONS.md)、[docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)。
 
-> 內附資料是程式產生的合成資料（SYNTHETIC），不是真實行情。
-
 ## 需求
 
 - Python 3.13、[uv](https://docs.astral.sh/uv/)
@@ -14,10 +12,10 @@
 ## 啟動（開發）
 
 ```bash
-# 1. 後端依賴與合成資料（固定 seed，可重現）
+# 1. 後端依賴與行情（見下節）
 cd backend
 uv sync
-uv run tactovyn data seed-synthetic
+uv run tactovyn data download-exness --symbol EURUSD --first 2026-09 --last 2026-11
 
 # 2. API（M0 原型需要開啟 POC 端點）
 TACTOVYN_ENABLE_POC_API=1 uv run uvicorn app.main:app --port 8000
@@ -28,18 +26,23 @@ npm ci
 npm run dev        # http://localhost:5173
 ```
 
-## 匯入真實 tick 資料
-
-從 Exness 官網下載 Tick History（每月一個 zip），然後：
+## 真實行情（Exness Tick History）
 
 ```bash
 cd backend
-uv run tactovyn data import exness-eurusd-2025-03 /path/Exness_EURUSD_2025_03.zip \
-  --symbol EURUSD --provider Exness --quote-group "<下載頁標示的報價組>" --permission UNVERIFIED
-uv run tactovyn data verify exness-eurusd-2025-03
+# 從 Exness 公開下載站抓指定月份並匯入成一個資料集
+uv run tactovyn data download-exness --symbol EURUSD --first 2026-09 --last 2026-11
+uv run tactovyn data download-exness --symbol XAUUSD --first 2026-09 --last 2026-11
+
+# 或匯入自己下載好的 zip／CSV
+uv run tactovyn data import my-eurusd-2025-03 /path/Exness_EURUSD_2025_03.zip \
+  --symbol EURUSD --provider Exness --quote-group "<報價組>" --permission UNVERIFIED
+uv run tactovyn data verify my-eurusd-2025-03
 ```
 
-資料集不可覆寫；要更新請用新的 id。匯入會拒絕 ask < bid、非正價格、不在 tick 格點上的價格、沒有 UTC 標記的時間，以及時間重疊的來源檔。缺口只會回報，不會補值。
+行情僅供自用，不放進 repo 也不隨程式發行（`/data/` 已在 .gitignore）。資料集不可覆寫；要更新請用新的 id。匯入會拒絕 ask < bid、非正價格、不在 tick 格點上的價格、沒有 UTC 標記的時間，以及時間重疊的來源檔。缺口只會回報，不會補值。
+
+合成資料（`tactovyn data seed-synthetic`）只給自動化測試用。
 
 ## 測試
 

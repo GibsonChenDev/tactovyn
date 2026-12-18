@@ -13,12 +13,23 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="TACTOVYN_", env_file=".env", extra="ignore")
 
+    # Local application data: the SQLite database lives here on desktop installs.
+    data_dir: Path = _REPO_ROOT / "data"
     market_data_dir: Path = _REPO_ROOT / "data" / "market"
+    # Empty means SQLite at <data_dir>/tactovyn.db. Cloud deployments set a PostgreSQL URL.
+    database_url: str = ""
     # Directory of the built SPA; served by the API when it exists (single-origin deploy).
     frontend_dist_dir: Path = _REPO_ROOT / "frontend" / "dist"
     # M0 prototype only: unauthenticated read-only bar endpoint for the chart POC.
     # Removed once session-scoped, cursor-limited bar access lands (M1/M2).
     enable_poc_api: bool = False
+
+    @property
+    def resolved_database_url(self) -> str:
+        if self.database_url:
+            return self.database_url
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        return f"sqlite:///{self.data_dir / 'tactovyn.db'}"
 
 
 @lru_cache

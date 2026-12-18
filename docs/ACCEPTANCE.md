@@ -70,3 +70,24 @@ KLineChart 10.1.1（Apache-2.0）定案，未再測 Lightweight Charts。
 5. 畫線只存在記憶體，重新整理會消失。
 6. 設計方向（品牌金主色、警示色偏橘）尚待需求方看畫面核准。
 7. 尚未有 Docker、桌面打包、雲端服務、登入。
+
+## 真實行情驗證（2026-12-18，M0 補充）
+
+需求方核准把 `ticks.ex2archive.com` 加入開發環境的網路允許清單後，直接從 Exness 公開下載站取得真實 Tick History。
+
+| 指令 | 結果 |
+|---|---|
+| `uv run tactovyn data download-exness --symbol EURUSD --first 2026-09 --last 2026-11` | 2,895,387 ticks；15 個缺口，非預期 0 |
+| `uv run tactovyn data download-exness --symbol XAUUSD --first 2026-09 --last 2026-11` | 20,908,892 ticks；65 個缺口，非預期 2；約 52 秒（含下載） |
+| `cd backend && uv run pytest` | 51 passed |
+| `cd frontend && npx playwright test --trace off` | 15 passed（E2E 改用獨立的合成資料目錄與連接埠，不受安裝的行情影響） |
+
+真實檔的發現：
+
+1. 檔案格式與匯入器預期一致：`"Exness","Symbol","Timestamp","Bid","Ask"`，時間為 UTC 並帶 `Z`，每月一個 zip 內含一個 CSV。另外也用 2025-03 兩個商品驗證過。
+2. EURUSD 2026-09 至 11 有 235,193 列價格帶浮點雜訊（例如 `1.1574200000000001`）。匯入器會貼回 tick 格點並把列數記在 manifest 的 `float_noise_rows`；真正落在兩個 tick 之間的價格（偏離超過 0.001 tick）仍然拒絕。
+3. XAUUSD 的 2 個非預期缺口是 2026-09-07（美國勞動節）與 2026-11-26（感恩節）提早收盤，各約 3.5 小時。系統照設計回報且把重疊的 K 線標為 INCOMPLETE，沒有隱藏。
+4. XAUUSD 真實密度約每月 700 萬 ticks，是合成資料的兩倍多。之前的效能基線低估了 XAUUSD。
+5. 下載站沒有標示報價組（quote group），Exness 也說明資料為 indicative、不對應單一交易伺服器。與客戶 MT5 的對照（T02）仍未做。
+
+T02 仍為未測：沒有 MT5 或指定 TradingView feed 的對照資料。

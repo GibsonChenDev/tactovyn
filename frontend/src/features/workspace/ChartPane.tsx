@@ -26,6 +26,7 @@ export function ChartPane({ chartId, dataset, instrument, hidden, canMaximize }:
   const newyork = useWorkspace((s) => s.newyork)
   const dayMarkers = useWorkspace((s) => s.dayMarkers)
   const syncCrosshair = useWorkspace((s) => s.syncCrosshair)
+  const candleScheme = useWorkspace((s) => s.candleScheme)
   const maximized = useWorkspace((s) => s.maximized)
   const setMaximized = useWorkspace((s) => s.setMaximized)
 
@@ -82,6 +83,7 @@ export function ChartPane({ chartId, dataset, instrument, hidden, canMaximize }:
           newyork={newyork}
           dayMarkers={dayMarkers}
           syncCrosshair={syncCrosshair}
+          candleScheme={candleScheme}
         />
       </div>
     </section>

@@ -7,7 +7,7 @@ import { TOOL_OVERLAY, useDrawings, type ChartId, type DrawingPoint } from './dr
 import { OVERLAY } from './overlays/names'
 import { registerOverlays, type MarkerExtendData, type SessionsExtendData } from './overlays/register'
 import { charts } from './chartRegistry'
-import { chartStyles, refreshPalette } from './palette'
+import { chartStyles, refreshPalette, type CandleScheme } from './palette'
 import { TIMEFRAME_PERIOD, isIntraday, type Timeframe } from './timeframes'
 
 const DISPLAY_TIME_ZONE = 'Asia/Taipei'
@@ -34,6 +34,7 @@ interface KChartProps {
   newyork: boolean
   dayMarkers: boolean
   syncCrosshair: boolean
+  candleScheme: CandleScheme
 }
 
 function toKLine(bar: { open_utc_ms: number; open: string; high: string; low: string; close: string }): KLineData {
@@ -57,7 +58,8 @@ function overlayPoints(event: OverlayEvent<unknown>): DrawingPoint[] | null {
 }
 
 export function KChart(props: KChartProps) {
-  const { chartId, dataset, instrument, timeframe, london, newyork, dayMarkers, syncCrosshair } = props
+  const { chartId, dataset, instrument, timeframe, london, newyork, dayMarkers, syncCrosshair, candleScheme } =
+    props
   const containerRef = useRef<HTMLDivElement>(null)
   const chartRef = useRef<Chart | null>(null)
   const pendingRef = useRef<string | null>(null)
@@ -178,8 +180,8 @@ export function KChart(props: KChartProps) {
   }, [timeframe])
 
   useEffect(() => {
-    chartRef.current?.setStyles(chartStyles(refreshPalette()))
-  }, [theme])
+    chartRef.current?.setStyles(chartStyles(refreshPalette(), candleScheme))
+  }, [theme, candleScheme])
 
   // Session shading. Daily and weekly bars are too coarse for intraday sessions.
   useEffect(() => {

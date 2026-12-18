@@ -79,9 +79,17 @@ class ImportRequest:
     instrument_spec_version: str = DEFAULT_SPEC_VERSION
 
 
-def _read_source(path: Path, spec: InstrumentSpec) -> tuple[I64, I64, I64]:
-    """Read one CSV into (ts_utc_ms, bid_points, ask_points), in file order."""
-    price_type = pa.decimal128(18, 8)
+# A price may deviate from the tick grid by at most this many ticks to count as float noise.
+_GRID_TOLERANCE_TICKS = 1e-3
+
+
+def _read_source(path: Path, spec: InstrumentSpec) -> tuple[I64, I64, I64, int]:
+    """Read one CSV into (ts_utc_ms, bid_points, ask_points, float_noise_rows), in file order.
+
+    Real Exness files contain binary-float artefacts such as ``1.1574200000000001``.
+    Those are snapped to the tick grid and counted; a price genuinely between two
+    ticks (more than ``_GRID_TOLERANCE_TICKS`` away) rejects the import.
+    """
     source: Path | io.BytesIO = path
     if path.suffix.lower() == ".zip":
         try:
@@ -99,7 +107,8 @@ def _read_source(path: Path, spec: InstrumentSpec) -> tuple[I64, I64, I64]:
             source,
             convert_options=pacsv.ConvertOptions(
                 include_columns=["Timestamp", "Bid", "Ask"],
-                column_types={"Timestamp": pa.string(), "Bid": price_type, "Ask": price_type},
+                column_types={"Timestamp": pa.string(), "Bid": pa.string(), "Ask": pa.string()},
+                strings_can_be_null=True,
             ),
         )
     except (pa.ArrowInvalid, KeyError) as exc:
@@ -118,18 +127,32 @@ def _read_source(path: Path, spec: InstrumentSpec) -> tuple[I64, I64, I64]:
     except pa.ArrowInvalid as exc:
         raise DatasetImportError(f"{path.name}: bad timestamp ({exc})") from exc
 
-    scale = Decimal(1) / spec.tick_size
+    ticks_per_unit = float(Decimal(1) / spec.tick_size)
+    too_many_decimals = rf"\.\d{{{spec.price_digits + 1},}}$"
     columns: list[I64] = []
+    noise_rows = np.zeros(table.num_rows, dtype=bool)
     for name in ("Bid", "Ask"):
-        scaled = pc.multiply(table[name].combine_chunks(), pa.scalar(scale, pa.decimal128(12, 0)))
+        text = table[name].combine_chunks()
         try:
-            points = pc.cast(scaled, pa.int64())
+            values = pc.cast(text, pa.float64()).to_numpy(zero_copy_only=False)
         except pa.ArrowInvalid as exc:
+            raise DatasetImportError(f"{path.name}: {name} is not a number ({exc})") from exc
+        scaled = values * ticks_per_unit
+        points = np.rint(scaled)
+        if bool(np.any(np.abs(scaled - points) > _GRID_TOLERANCE_TICKS)):
             raise DatasetImportError(
                 f"{path.name}: {name} has prices off the {spec.tick_size} tick grid"
-            ) from exc
-        columns.append(points.to_numpy(zero_copy_only=False).astype(np.int64))
-    return ts.to_numpy(zero_copy_only=False).astype(np.int64), columns[0], columns[1]
+            )
+        noise_rows |= pc.match_substring_regex(text, too_many_decimals).to_numpy(
+            zero_copy_only=False
+        )
+        columns.append(points.astype(np.int64))
+    return (
+        ts.to_numpy(zero_copy_only=False).astype(np.int64),
+        columns[0],
+        columns[1],
+        int(np.count_nonzero(noise_rows)),
+    )
 
 
 def _classify_gap(start_ms: int, end_ms: int) -> GapKind:
@@ -203,8 +226,10 @@ def import_dataset(request: ImportRequest) -> DatasetManifest:
 
     parts: list[tuple[I64, I64, I64]] = []
     sources: list[SourceFile] = []
+    float_noise_rows = 0
     for path in request.source_files:
-        ts, bid, ask = _read_source(path, spec)
+        ts, bid, ask, noise = _read_source(path, spec)
+        float_noise_rows += noise
         parts.append((ts, bid, ask))
         sources.append(SourceFile(name=path.name, sha256=sha256_file(path), rows=int(ts.shape[0])))
 
@@ -295,6 +320,7 @@ def import_dataset(request: ImportRequest) -> DatasetManifest:
                 same_timestamp_ticks=int(np.count_nonzero(same_ts)),
                 exact_repeat_rows=int(np.count_nonzero(exact_repeat)),
                 reordered_rows=reordered,
+                float_noise_rows=float_noise_rows,
                 spread_points_median=float(np.median(spread)),
                 spread_points_p95=float(np.percentile(spread, 95)),
                 spread_points_max=int(spread.max()),

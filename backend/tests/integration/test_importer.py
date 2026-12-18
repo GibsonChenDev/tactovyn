@@ -117,6 +117,8 @@ def test_weekend_and_daily_break_are_known_closures(tmp_path: Path) -> None:
         ([("2025-03-03 00:00:00.000Z", "1.100001", "1.10010")], "tick grid"),
         ([("2025-03-03 00:00:00.000", "1.10000", "1.10010")], "explicit UTC"),
         ([("not a time Z", "1.10000", "1.10010")], "bad timestamp"),
+        ([("2025-03-03 00:00:00.000Z", "abc", "1.10010")], "not a number"),
+        ([("2025-03-03 00:00:00.000Z", "1.100004", "1.10010")], "tick grid"),
     ],
 )
 def test_invalid_source_is_rejected_and_nothing_is_written(
@@ -228,3 +230,19 @@ def test_zip_without_exactly_one_csv_is_rejected(tmp_path: Path) -> None:
     bad.write_bytes(b"not a zip")
     with pytest.raises(DatasetImportError, match="not a valid zip"):
         import_dataset(request(tmp_path, bad))
+
+
+def test_float_noise_in_source_is_snapped_and_counted(tmp_path: Path) -> None:
+    """Real Exness files contain values like 1.1574200000000001 (seen in EURUSD 2026-09)."""
+    rows = [
+        ("2026-09-02 07:26:22.624Z", "1.15736", "1.1574200000000001"),
+        ("2026-09-02 07:26:29.724Z", "1.1573599999999999", "1.15742"),
+        ("2026-09-02 07:26:40.104Z", "1.15736", "1.15742"),
+    ]
+    manifest = import_dataset(request(tmp_path, write_csv(tmp_path / "a.csv", rows)))
+    ticks = pq.read_table(
+        tmp_path / "market/ds1/ticks/year=2026/month=09/ticks.parquet"
+    ).to_pydict()
+    assert ticks["bid"] == [115736, 115736, 115736]
+    assert ticks["ask"] == [115742, 115742, 115742]
+    assert manifest.quality.float_noise_rows == 2

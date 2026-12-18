@@ -20,6 +20,9 @@ export interface ChartPalette {
   sessionFillAlpha: number
 }
 
+/** `color`: up green / down red. `mono`: black-and-white, up hollow / down solid. */
+export type CandleScheme = 'color' | 'mono'
+
 export const FONT_FAMILY =
   "'Inter Variable', Inter, 'PingFang TC', 'Microsoft JhengHei', 'Noto Sans TC', system-ui, sans-serif"
 
@@ -49,7 +52,9 @@ export function palette(): ChartPalette {
   return current ?? refreshPalette()
 }
 
-export function chartStyles(p: ChartPalette): DeepPartial<Styles> {
+export function chartStyles(p: ChartPalette, scheme: CandleScheme = 'color'): DeepPartial<Styles> {
+  const up = scheme === 'mono' ? p.text : p.profit
+  const down = scheme === 'mono' ? p.text : p.loss
   const axisText = { color: p.muted, size: 11, family: FONT_FAMILY }
   const crosshairText = {
     color: p.bg,
@@ -66,23 +71,25 @@ export function chartStyles(p: ChartPalette): DeepPartial<Styles> {
       vertical: { color: withAlpha(p.border, 0.35), dashedValue: [2, 4] },
     },
     candle: {
+      // In mono the direction is carried by shape (hollow up, solid down), not colour.
+      type: scheme === 'mono' ? 'candle_up_stroke' : 'candle_solid',
       bar: {
-        upColor: p.profit,
-        downColor: p.loss,
+        upColor: up,
+        downColor: down,
         noChangeColor: p.muted,
-        upBorderColor: p.profit,
-        downBorderColor: p.loss,
+        upBorderColor: up,
+        downBorderColor: down,
         noChangeBorderColor: p.muted,
-        upWickColor: p.profit,
-        downWickColor: p.loss,
+        upWickColor: up,
+        downWickColor: down,
         noChangeWickColor: p.muted,
       },
       priceMark: {
         high: { color: p.muted, textFamily: FONT_FAMILY },
         low: { color: p.muted, textFamily: FONT_FAMILY },
         last: {
-          upColor: p.profit,
-          downColor: p.loss,
+          upColor: up,
+          downColor: down,
           noChangeColor: p.muted,
           text: { family: FONT_FAMILY, size: 11, color: p.bg },
         },
