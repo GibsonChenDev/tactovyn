@@ -6,6 +6,7 @@ import { DISPLAY_TIME_ZONE, formatDate } from '@/shared/lib/time'
 import { useTheme } from '@/shared/theme/theme'
 import { CandleSchemeSwitch } from '@/shared/ui/CandleSchemeSwitch'
 import { Segmented } from '@/shared/ui/Segmented'
+import { CloudLinkPanel } from './CloudLinkPanel'
 import { DataDownloadPanel } from './DataDownloadPanel'
 
 export function SettingsPage() {
@@ -101,16 +102,17 @@ export function SettingsPage() {
         )}
       </Group>
 
-      <Group title="帳號">
-        <Row label="登入狀態" hint="單機模式下所有回測都存在這台電腦，不需要登入。">
-          <span className="text-[13px] text-text">單機模式</span>
-        </Row>
+      <Group
+        title="雲端後台"
+        description="回測都在這台電腦上進行，不需要登入。連結雲端後台後，可以把回測與交易報表上傳，讓有帳號的人在瀏覽器檢視；沒有上傳的回測不會離開這台電腦。"
+      >
+        <CloudLinkPanel />
       </Group>
     </div>
   )
 }
 
-function Group({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
+export function Group({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
   return (
     <section className="mt-6">
       <h2 className="text-[15px] font-semibold text-text">{title}</h2>
@@ -120,7 +122,7 @@ function Group({ title, description, children }: { title: string; description?: 
   )
 }
 
-function Row({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+export function Row({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
     <div className="flex items-center justify-between gap-6 border-b border-border px-4 py-3 last:border-b-0">
       <div className="min-w-0">

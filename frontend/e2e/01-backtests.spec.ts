@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { chartsReady, createSession, expectNoPageOverflow, SHOTS, VIEWPORTS, XAUUSD_DATASET } from './helpers'
+import { chartsReady, createSession, expectNoPageOverflow, PAGE_DATA, SHOTS, VIEWPORTS, XAUUSD_DATASET } from './helpers'
 
 test.use({ viewport: { width: 1440, height: 900 } })
 
@@ -169,10 +169,19 @@ test.describe.serial('backtests: create, list, copy', () => {
   })
 })
 
-test('list shows a recoverable error when the API is unreachable', async ({ page }) => {
-  await page.route('**/api/v1/**', (route) => route.abort())
+test('list shows a recoverable error when its data cannot be loaded', async ({ page }) => {
+  await page.route(PAGE_DATA, (route) => route.abort())
   await page.goto('/')
   await expect(page.getByText('無法載入回測紀錄')).toBeVisible()
+  await page.unroute(PAGE_DATA)
+  await page.getByRole('button', { name: '重試' }).click()
+  await expect(page.getByTestId('new-backtest')).toBeEnabled()
+})
+
+test('the program says so when its service is unreachable, and recovers', async ({ page }) => {
+  await page.route('**/api/v1/**', (route) => route.abort())
+  await page.goto('/')
+  await expect(page.getByText('無法連線到 Tactovyn')).toBeVisible({ timeout: 15_000 })
   await page.unroute('**/api/v1/**')
   await page.getByRole('button', { name: '重試' }).click()
   await expect(page.getByTestId('new-backtest')).toBeEnabled()

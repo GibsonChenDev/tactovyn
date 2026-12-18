@@ -7,6 +7,7 @@ import datetime as dt
 import sys
 import tempfile
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from app.application.market_data import Progress, exness_dataset_id, import_exness, month_text
 from app.config import get_settings
@@ -14,6 +15,9 @@ from app.infrastructure.marketdata.exness import DownloadError
 from app.infrastructure.marketdata.importer import DatasetImportError, ImportRequest, import_dataset
 from app.infrastructure.marketdata.manifest import load_manifest, verify_files
 from app.infrastructure.marketdata.synthetic import GENERATOR_VERSION, generate_ticks, write_csv
+
+if TYPE_CHECKING:
+    from sqlalchemy.orm import Session, sessionmaker
 
 
 def _synthetic_id(symbol: str, start: dt.date, end_exclusive: dt.date) -> str:
@@ -143,6 +147,47 @@ def cmd_worker(args: argparse.Namespace) -> int:
         return 0
 
 
+def _database() -> sessionmaker[Session]:
+    from app.infrastructure.db.engine import make_engine, make_session_factory, run_migrations
+
+    url = get_settings().resolved_database_url
+    run_migrations(url)
+    return make_session_factory(make_engine(url))
+
+
+def cmd_user(args: argparse.Namespace) -> int:
+    """Manage the cloud service's accounts, in the database TACTOVYN_DATABASE_URL names."""
+    from app.application import accounts
+    from app.application.errors import AppError
+
+    with _database()() as db:
+        try:
+            if args.user_command == "list":
+                for user in accounts.list_users(db):
+                    state = "" if user.active else "  (disabled)"
+                    print(f"{user.username:<24} {user.role:<9}{state}")
+                return 0
+            if args.user_command in ("add", "password"):
+                password = args.password or accounts.generate_password()
+                if args.user_command == "add":
+                    user = accounts.create_user(db, args.username, password, args.role.upper())
+                else:
+                    user = accounts.set_password(db, args.username, password)
+                db.commit()
+                print(f"account: {user.username} ({user.role})")
+                if not args.password:
+                    print(f"password: {password}")
+                    print("Shown once. Give it to the person and ask them to change it.")
+                return 0
+            user = accounts.set_active(db, args.username, args.user_command == "enable")
+            db.commit()
+            print(f"account: {user.username} is {'active' if user.active else 'disabled'}")
+            return 0
+        except AppError as exc:
+            print(f"failed: {exc.message}", file=sys.stderr)
+            return 1
+
+
 def cmd_verify(args: argparse.Namespace) -> int:
     root: Path = args.out or get_settings().market_data_dir
     dataset_dir = root / args.dataset_id
@@ -191,6 +236,22 @@ def build_parser() -> argparse.ArgumentParser:
     verify.add_argument("dataset_id")
     verify.add_argument("--out", type=Path)
     verify.set_defaults(func=cmd_verify)
+
+    user = sub.add_parser("user", help="cloud accounts (invited users)").add_subparsers(
+        dest="user_command", required=True
+    )
+    add = user.add_parser("add", help="create an account; prints a generated password")
+    add.add_argument("username")
+    add.add_argument("--role", choices=["investor", "admin"], default="investor")
+    add.add_argument("--password", help="set this password instead of generating one")
+    password = user.add_parser("password", help="reset a password and end its sign-ins")
+    password.add_argument("username")
+    password.add_argument("--password", help="set this password instead of generating one")
+    user.add_parser("list", help="list accounts")
+    for name in ("disable", "enable"):
+        user.add_parser(name, help=f"{name} an account").add_argument("username")
+    for parser_ in user.choices.values():
+        parser_.set_defaults(func=cmd_user)
 
     worker = sub.add_parser("worker", help="run queued automatic backtests")
     worker.add_argument("--poll", type=float, default=1.0, help="seconds between checks")

@@ -1,5 +1,5 @@
 /** Pure view logic of the report: wording, sorting, filtering and the drawdown series. */
-import type { CurvePoint, Performance, ReportTrade, RrParams } from '@/shared/api/client'
+import type { CurvePoint, Performance, ReportTrade, RrGrid } from '@/shared/api/client'
 
 /** `5400000` → `1 小時 30 分`; under a minute is shown in seconds. */
 export function formatDuration(ms: number | null | undefined): string {
@@ -96,11 +96,11 @@ export function pageCount(total: number, size: number): number {
   return Math.max(1, Math.ceil(total / size))
 }
 
-export const DEFAULT_RR: Omit<RrParams, 'cohort'> = { low: '0.5', high: '10', step: '0.5', threshold: '50' }
+export const DEFAULT_RR: RrGrid = { low: '0.5', high: '10', step: '0.5', threshold: '50' }
 export const MAX_RR_TARGETS = 100
 
 /** Why the grid cannot be used, in the user's words; null when it is fine. */
-export function rrParamsError(params: Omit<RrParams, 'cohort'>): string | null {
+export function rrParamsError(params: RrGrid): string | null {
   const number = (text: string, decimals: number) =>
     new RegExp(`^\\d+(\\.\\d{1,${decimals}})?$`).test(text.trim()) ? Number(text) : NaN
   const low = number(params.low, 2)

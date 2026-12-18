@@ -52,6 +52,22 @@ def make_client(market_root: Path, data_dir: Path) -> TestClient:
     return TestClient(create_app(settings))
 
 
+def make_cloud_client(data_dir: Path, **settings: object) -> TestClient:
+    """The cloud report service: sign-in required, no market data."""
+    values: dict[str, object] = {
+        "mode": "cloud",
+        "data_dir": data_dir,
+        "market_data_dir": data_dir / "none",
+        "database_url": database_url(data_dir),
+        "frontend_dist_dir": data_dir / "none",
+        "cookie_secure": False,  # the test client talks plain http
+        "admin_username": "boss",
+        "admin_password": "boss-password-1",
+    }
+    values.update(settings)
+    return TestClient(create_app(Settings(**values)))  # type: ignore[arg-type]
+
+
 def request_body(**overrides: object) -> dict[str, object]:
     request: dict[str, object] = {
         "mode": "MANUAL",

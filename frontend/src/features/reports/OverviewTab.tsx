@@ -9,7 +9,7 @@ import { EquityCharts } from './EquityCharts'
 import { Card, Empty, Stat, td, th } from './parts'
 import { formatDuration, orNA, profitFactorText } from './reportView'
 
-export function OverviewTab({ report }: { report: Report }) {
+export function OverviewTab({ report, standalone = false }: { report: Report; standalone?: boolean }) {
   const { performance: p, account, counts, session } = report
   const [open, setOpen] = useState(false)
   const config = session.config
@@ -91,6 +91,7 @@ export function OverviewTab({ report }: { report: Report }) {
         ) : null}
       </Card>
 
+      {standalone ? null : (
       <Card title="相同條件的其他回測" aside={<span className="text-xs text-faint">相同商品、資料、期間、策略版本與帳戶設定；各自獨立計算，不合併</span>}>
         {report.comparable.length === 0 ? (
           <Empty testId="comparable-empty">還沒有相同條件、已完成的其他回測可以對照。</Empty>
@@ -139,6 +140,7 @@ export function OverviewTab({ report }: { report: Report }) {
           </div>
         )}
       </Card>
+      )}
     </div>
   )
 }

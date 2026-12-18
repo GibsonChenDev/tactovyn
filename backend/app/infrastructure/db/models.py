@@ -14,6 +14,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     UniqueConstraint,
 )
@@ -35,6 +36,72 @@ class User(Base):
     username: Mapped[str] = mapped_column(String(80), unique=True)
     role: Mapped[str] = mapped_column(String(16))  # LOCAL (desktop owner) | INVESTOR | ADMIN
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # Cloud accounts only. The desktop owner has no password and cannot sign in anywhere.
+    password_hash: Mapped[str | None] = mapped_column(String(200), default=None)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    failed_logins: Mapped[int] = mapped_column(Integer, default=0)
+    locked_until: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+
+class AuthToken(Base):
+    """A sign-in of a cloud account: a browser (WEB) or a linked desktop program (DEVICE).
+    Only the SHA-256 of the secret is stored."""
+
+    __tablename__ = "auth_tokens"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(8))
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True))
+
+
+class CloudReport(Base):
+    """Cloud: one uploaded backtest. The package holds everything the report pages show,
+    computed by the desktop program; the cloud stores and displays it, and computes nothing."""
+
+    __tablename__ = "cloud_reports"
+    __table_args__ = (
+        UniqueConstraint("owner_id", "source_session_id", name="uq_cloud_report_owner_source"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    source_session_id: Mapped[str] = mapped_column(String(36))
+    # What the list shows, taken from the package when it was stored.
+    summary: Mapped[dict[str, Any]] = mapped_column(JSON)
+    package: Mapped[bytes] = mapped_column(LargeBinary)  # gzip of the canonical JSON
+    package_hash: Mapped[str] = mapped_column(String(64))
+    uploads: Mapped[int] = mapped_column(Integer, default=1)
+    uploaded_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CloudLink(Base):
+    """Desktop: the cloud service this program uploads to, and its device token."""
+
+    __tablename__ = "cloud_links"
+
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    url: Mapped[str] = mapped_column(String(300))
+    username: Mapped[str] = mapped_column(String(80))
+    token: Mapped[str] = mapped_column(String(100))
+    linked_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CloudUpload(Base):
+    """Desktop: the last upload of a session, to show whether the cloud copy is current."""
+
+    __tablename__ = "cloud_uploads"
+
+    session_id: Mapped[str] = mapped_column(
+        ForeignKey("backtest_sessions.id", ondelete="CASCADE"), primary_key=True
+    )
+    url: Mapped[str] = mapped_column(String(300))
+    username: Mapped[str] = mapped_column(String(80))
+    cloud_report_id: Mapped[str] = mapped_column(String(36))
+    # Session revision that was uploaded; a later revision means the cloud copy is older.
+    revision: Mapped[int] = mapped_column(Integer)
+    uploaded_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class BacktestSession(Base):

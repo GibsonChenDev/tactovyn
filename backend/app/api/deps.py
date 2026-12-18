@@ -45,8 +45,13 @@ def ensure_local_user(db: Session) -> User:
     return user
 
 
-def get_current_user(db: Annotated[Session, Depends(get_db, scope="function")]) -> User:
-    """Desktop mode: the single local owner. Cloud sign-in replaces this in the cloud service."""
+def get_current_user(
+    request: Request, db: Annotated[Session, Depends(get_db, scope="function")]
+) -> User:
+    """Desktop: the single local owner, without sign-in. The cloud service identifies
+    people in ``app.api.auth`` and must never fall back to this."""
+    if request.app.state.settings.is_cloud:
+        raise RuntimeError("a desktop route was mounted on the cloud service")
     return ensure_local_user(db)
 
 

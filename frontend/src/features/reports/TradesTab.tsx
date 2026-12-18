@@ -32,10 +32,13 @@ function exitText(trade: ReportTrade): string {
 
 interface TradesTabProps {
   report: Report
-  onLocate: (utcMs: number) => void
+  /** Absent where there is no chart to show the trade on (the cloud service). */
+  onLocate?: (utcMs: number) => void
+  /** Notes are edited on the computer that ran the backtest. */
+  readOnly?: boolean
 }
 
-export function TradesTab({ report, onLocate }: TradesTabProps) {
+export function TradesTab({ report, onLocate, readOnly = false }: TradesTabProps) {
   const [filters, setFilters] = useState<TradeFilters>(NO_TRADE_FILTERS)
   const [sort, setSort] = useState<Sort<TradeSortKey>>({ key: 'id', descending: false })
   const [page, setPage] = useState(0)
@@ -110,11 +113,11 @@ export function TradesTab({ report, onLocate }: TradesTabProps) {
               {pageOf(rows, current, PAGE_SIZE).map((trade) => (
                 <tr
                   key={trade.id}
-                  onClick={() => onLocate(trade.entry_ts_ms)}
-                  title="點一下，在圖表上查看這筆交易"
+                  onClick={onLocate ? () => onLocate(trade.entry_ts_ms) : undefined}
+                  title={onLocate ? '點一下，在圖表上查看這筆交易' : undefined}
                   data-testid="report-trade-row"
                   data-trade-id={trade.id}
-                  className="cursor-pointer border-b border-border/60 last:border-b-0 hover:bg-hover"
+                  className={cn('border-b border-border/60 last:border-b-0', onLocate && 'cursor-pointer hover:bg-hover')}
                 >
                   <td className={cn(td, 'text-muted')}>{trade.id}</td>
                   <td className={cn(td, 'font-sans font-medium', trade.side === 'BUY' ? 'text-profit' : 'text-loss')}>{SIDE_LABEL[trade.side]}</td>
@@ -152,7 +155,13 @@ export function TradesTab({ report, onLocate }: TradesTabProps) {
                     </td>
                   ) : null}
                   <td className="px-2 py-1 font-sans" onClick={(e) => e.stopPropagation()}>
-                    <NoteCell sessionId={report.session.id} trade={trade} />
+                    {readOnly ? (
+                      <span className={cn('block max-w-[260px] truncate px-1.5 text-xs', trade.note ? 'text-text' : 'text-faint')} title={trade.note ?? undefined} data-testid="trade-note-text">
+                        {trade.note ?? '—'}
+                      </span>
+                    ) : (
+                      <NoteCell sessionId={report.session.id} trade={trade} />
+                    )}
                   </td>
                 </tr>
               ))}

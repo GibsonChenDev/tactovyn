@@ -1,0 +1,20 @@
+# Render Blueprint for the cloud report service (free web service).
+# In Render: New > Blueprint > pick this repository. Then fill the three values marked
+# "sync: false" in the dashboard. The database is a free Neon project (see docs/DEPLOYMENT.md).
+services:
+  - type: web
+    name: tactovyn-reports
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: TACTOVYN_MODE
+        value: cloud
+      - key: TACTOVYN_DATABASE_URL
+        sync: false # Neon connection string (postgresql://...?sslmode=require)
+      - key: TACTOVYN_ADMIN_USERNAME
+        sync: false # first administrator account, created on first start
+      - key: TACTOVYN_ADMIN_PASSWORD
+        sync: false # at least 10 characters; change it after the first sign-in

@@ -65,3 +65,6 @@ export const VIEWPORTS = [
   [1280, 720],
   [1024, 768],
 ] as const
+
+/** Every data request of a page, but not the one that tells the UI which product it is. */
+export const PAGE_DATA = (url: URL) => url.pathname.startsWith('/api/v1/') && url.pathname !== '/api/v1/app'

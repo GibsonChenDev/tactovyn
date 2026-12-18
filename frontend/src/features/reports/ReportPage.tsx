@@ -1,13 +1,16 @@
-import { useQuery } from '@tanstack/react-query'
-import { ArrowLeft, CandlestickChart, Download } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ArrowLeft, CandlestickChart, CloudUpload, Download } from 'lucide-react'
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
+import { useIsCloud } from '@/app/appInfo'
 import { policyText } from '@/features/auto/policyText'
+import { uploadStatusText } from '@/features/cloud/cloudView'
 import { MODE_LABEL, strategyLabel } from '@/features/sessions/labels'
 import { SignalsTab } from '@/features/strategy/SignalsTab'
 import { useStrategyState } from '@/features/strategy/useStrategyState'
 import { formatSigned, formatSignedMoney, pnlClass } from '@/features/trading/format'
 import { api, ApiError, type Report } from '@/shared/api/client'
+import { cn } from '@/shared/lib/cn'
 import { DISPLAY_TIME_ZONE_LABEL, formatDateTime } from '@/shared/lib/time'
 import { DataBadge, ProvisionalBadge } from '@/shared/ui/Badges'
 import { Button } from '@/shared/ui/Button'
@@ -33,11 +36,15 @@ export function ReportPage() {
     staleTime: 0,
     retry: (failures, error) => !(error instanceof ApiError && [404, 409].includes(error.status)) && failures < 1,
   })
+  const cloud = useIsCloud()
   const back = (
-    <Link to={`/sessions/${sessionId}`} className="text-[13px] text-accent hover:underline">
-      回到這個回測
+    <Link to={cloud ? '/' : `/sessions/${sessionId}`} className="text-[13px] text-accent hover:underline">
+      {cloud ? '回到報表列表' : '回到這個回測'}
     </Link>
   )
+  if (report.error instanceof ApiError && report.error.status === 404 && cloud) {
+    return <PageState title="找不到這份報表" body="它可能已被刪除，或不屬於這個帳號。" action={back} className="h-full" />
+  }
   if (report.error instanceof ApiError && report.error.code === 'REPORT_NOT_READY') {
     return <PageState title="自動回測完成後才有報表" body="尚未執行、執行中、已取消或失敗的自動回測沒有正式結果，所以不顯示任何績效數字。" action={back} className="h-full" />
   }
@@ -52,29 +59,35 @@ export function ReportPage() {
     )
   }
   if (!report.data) return <PageState title="載入報表中…" className="h-full" />
-  return <ReportView key={sessionId} report={report.data} />
+  return <ReportView key={sessionId} report={report.data} cloud={cloud} />
 }
 
-function ReportView({ report }: { report: Report }) {
+function ReportView({ report, cloud }: { report: Report; cloud: boolean }) {
   const navigate = useNavigate()
   const [tab, setTab] = useState<Tab>('overview')
   const { session, performance: p, account } = report
   const config = session.config
-  const datasets = useQuery({ queryKey: ['datasets'], queryFn: api.datasets })
-  const strategies = useQuery({ queryKey: ['strategies'], queryFn: api.strategies })
-  const dataset = datasets.data?.find((d) => d.id === session.dataset_id)
+  // On the desktop the dataset and strategy names come from what is installed there; the
+  // cloud has neither and shows what was uploaded with the report.
+  const datasets = useQuery({ queryKey: ['datasets'], queryFn: api.datasets, enabled: !cloud })
+  const installed = useQuery({ queryKey: ['strategies'], queryFn: api.strategies, enabled: !cloud })
+  const context = useQuery({ queryKey: ['cloud-report-context', session.id], queryFn: () => api.cloudReportContext(session.id), enabled: cloud })
+  const dataset = cloud ? context.data?.dataset : datasets.data?.find((d) => d.id === session.dataset_id)
+  const strategies = cloud ? context.data?.strategies : installed.data
+  const upload = useUpload(session.id, !cloud)
+  const uploadStatus = uploadStatusText(upload.last)
   const open = p.open_now + p.open_at_end
-  const locate = (utcMs: number) => void navigate(`/sessions/${session.id}?at=${utcMs}`)
+  const locate = cloud ? undefined : (utcMs: number) => void navigate(`/sessions/${session.id}?at=${utcMs}`)
 
   return (
     <div className="mx-auto flex w-full max-w-[1360px] flex-col gap-4 px-6 py-6 lg:px-8" data-testid="report" data-session-id={session.id}>
       <header>
         <Link to="/" className="inline-flex items-center gap-1 text-xs text-muted hover:text-text">
           <ArrowLeft size={13} />
-          回測列表
+          {cloud ? '報表列表' : '回測列表'}
         </Link>
         <div className="mt-2 flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1 basis-[420px]">
             <h1 className="truncate text-[22px] font-semibold tracking-[-0.01em] text-text" data-testid="report-title">
               {session.name}
             </h1>
@@ -85,21 +98,45 @@ function ReportView({ report }: { report: Report }) {
                 {config.start_date} – {config.end_date}
               </span>
               <span className="tabular text-muted">
-                {strategyLabel(config, strategies.data)} · {config.anchor_timeframe}／{config.confirm_timeframe}
+                {strategyLabel(config, strategies)} · {config.anchor_timeframe}／{config.confirm_timeframe}
               </span>
               {config.strategy_status === 'PROVISIONAL' ? <ProvisionalBadge /> : null}
               {dataset ? <DataBadge dataset={dataset} /> : null}
             </div>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <Link to={`/sessions/${session.id}`} className={linkButton} data-testid="report-open-chart">
-              <CandlestickChart size={15} />
-              查看圖表
-            </Link>
-            <a href={api.tradesCsvUrl(session.id)} download className={linkButton} data-testid="report-csv">
-              <Download size={15} />
-              匯出交易 CSV
-            </a>
+          <div className="ml-auto flex shrink-0 flex-col items-end gap-1.5">
+            <div className="flex items-center gap-2">
+              {cloud ? null : (
+                <Link to={`/sessions/${session.id}`} className={linkButton} data-testid="report-open-chart">
+                  <CandlestickChart size={15} />
+                  查看圖表
+                </Link>
+              )}
+              <a href={api.tradesCsvUrl(session.id)} download className={linkButton} data-testid="report-csv">
+                <Download size={15} />
+                匯出交易 CSV
+              </a>
+              {cloud ? null : upload.linked ? (
+                <Button onClick={() => upload.send.mutate()} disabled={upload.send.isPending} data-testid="report-upload">
+                  <CloudUpload size={15} />
+                  {upload.send.isPending ? '上傳中…' : '上傳到後台'}
+                </Button>
+              ) : (
+                <Link to="/settings" className={linkButton} title="先到「設定」連結雲端後台，才能上傳報表" data-testid="report-link-cloud">
+                  <CloudUpload size={15} />
+                  上傳到後台
+                </Link>
+              )}
+            </div>
+            {upload.send.isError ? (
+              <p role="alert" className="max-w-[440px] text-right text-xs text-loss" data-testid="report-upload-error">
+                上傳失敗：{upload.send.error.message}
+              </p>
+            ) : uploadStatus ? (
+              <p className={cn('tabular text-xs', upload.last?.current ? 'text-faint' : 'text-warning')} data-testid="report-upload-status">
+                {uploadStatus}
+              </p>
+            ) : null}
           </div>
         </div>
         <p className="tabular mt-3 text-xs leading-relaxed text-faint" data-testid="report-assumptions">
@@ -109,9 +146,17 @@ function ReportView({ report }: { report: Report }) {
         </p>
       </header>
 
+      {cloud && context.data ? (
+        <p className="rounded-md border border-border px-3 py-2 text-xs text-muted" data-testid="report-uploaded">
+          由 {context.data.owner} 的桌面版（v{context.data.app_version}）計算，{formatDateTime(context.data.uploaded_at_utc_ms)} 上傳。後台只保存與顯示，不重新計算。
+          <span className="tabular ml-2 text-faint" title={`上傳內容的指紋（SHA-256）：${context.data.package_hash}`}>
+            指紋 {context.data.package_hash.slice(0, 12)}
+          </span>
+        </p>
+      ) : null}
       {report.provisional ? (
         <p className="rounded-md border border-warning/40 bg-warning-soft px-3 py-2 text-xs text-warning" data-testid="report-provisional">
-          這個人工回測還在進行中。以下是截至回放位置 {formatDateTime(report.as_of_utc_ms)} 的暫時數字，繼續回放後會改變。
+          這個人工回測還在進行中。以下是截至回放位置 {formatDateTime(report.as_of_utc_ms)} 的暫時數字，{cloud ? '上傳者繼續回放並重新上傳後會改變。' : '繼續回放後會改變。'}
         </p>
       ) : null}
       {config.strategy_status === 'PROVISIONAL' ? (
@@ -159,15 +204,15 @@ function ReportView({ report }: { report: Report }) {
         ]}
       />
 
-      {tab === 'overview' ? <OverviewTab report={report} /> : null}
-      {tab === 'rr' ? <RrTab report={report} onLocate={locate} /> : null}
-      {tab === 'trades' ? <TradesTab report={report} onLocate={locate} /> : null}
+      {tab === 'overview' ? <OverviewTab report={report} standalone={cloud} /> : null}
+      {tab === 'rr' ? <RrTab report={report} onLocate={locate} fixedGrid={cloud} /> : null}
+      {tab === 'trades' ? <TradesTab report={report} onLocate={locate} readOnly={cloud} /> : null}
       {tab === 'signals' ? <SignalsPanel report={report} onLocate={locate} /> : null}
     </div>
   )
 }
 
-function SignalsPanel({ report, onLocate }: { report: Report; onLocate: (utcMs: number) => void }) {
+function SignalsPanel({ report, onLocate }: { report: Report; onLocate?: (utcMs: number) => void }) {
   const { session, counts } = report
   const automatic = session.mode === 'AUTO'
   const strategy = useStrategyState(session.id)
@@ -197,4 +242,16 @@ function SignalsPanel({ report, onLocate }: { report: Report; onLocate: (utcMs: 
       </div>
     </Card>
   )
+}
+
+/** Desktop: this report's upload to the linked cloud service. */
+function useUpload(sessionId: string, enabled: boolean) {
+  const client = useQueryClient()
+  const link = useQuery({ queryKey: ['cloud-link'], queryFn: api.cloudLink, enabled })
+  const uploads = useQuery({ queryKey: ['cloud-uploads'], queryFn: api.cloudUploads, staleTime: 0, enabled })
+  const send = useMutation({
+    mutationFn: () => api.uploadSession(sessionId),
+    onSettled: () => client.invalidateQueries({ queryKey: ['cloud-uploads'] }),
+  })
+  return { linked: link.data?.linked ?? false, last: uploads.data?.find((u) => u.session_id === sessionId), send }
 }

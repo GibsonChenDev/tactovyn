@@ -56,7 +56,8 @@ interface SignalsTabProps {
   /** The backtest has reached its end date. */
   completed: boolean
   /** Scroll the charts to a moment. */
-  onLocate: (utcMs: number) => void
+  /** Absent where there is no chart to show the signal on. */
+  onLocate?: (utcMs: number) => void
 }
 
 /** Every setup the strategy has started up to the replay clock, and what became of it. */
@@ -109,8 +110,8 @@ export function SignalsTab({ state, error, intents, orders, completed, onLocate 
                 key={row.setupId}
                 data-testid="signal-row"
                 data-outcome={row.outcome}
-                onClick={() => onLocate(row.resolvedAtUtcMs ?? row.setupAtUtcMs)}
-                className="cursor-pointer border-t border-border hover:bg-hover"
+                onClick={onLocate ? () => onLocate(row.resolvedAtUtcMs ?? row.setupAtUtcMs) : undefined}
+                className={cn('border-t border-border', onLocate && 'cursor-pointer hover:bg-hover')}
               >
                 <td className={td}>{formatDateTime(row.setupAtUtcMs)}</td>
                 <td className={cn(td, 'font-medium', row.direction === 'LONG' ? 'text-profit' : 'text-loss')}>{DIRECTION_LABEL[row.direction]}</td>

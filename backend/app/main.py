@@ -5,40 +5,64 @@ from __future__ import annotations
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
+from app.api.auth import OptionalAccountDep
+from app.api.cloud_package import APP_VERSION
 from app.api.deps import ensure_local_user
-from app.api.routes import auto, data, market, reports, sessions, strategy, trading
+from app.api.http_guard import BodyLimit, add_security_headers
+from app.api.routes import (
+    auto,
+    cloud,
+    cloud_link,
+    data,
+    market,
+    reports,
+    sessions,
+    strategy,
+    trading,
+)
+from app.application import accounts
 from app.application.auto import Worker
 from app.application.errors import AppError
 from app.application.market_data import DownloadManager
 from app.config import Settings, get_settings
+from app.infrastructure import cloud_client
 from app.infrastructure.db.engine import make_engine, make_session_factory, run_migrations
 from app.infrastructure.marketdata.reader import MarketDataStore
+
+
+class AppUser(BaseModel):
+    username: str
+    role: str
+
+
+class AppInfo(BaseModel):
+    """What the web UI needs before anything else: which product it is showing."""
+
+    mode: str
+    version: str
+    user: AppUser | None
+
+
+#: An uploaded report package is a few hundred kB; nothing else the cloud accepts is large.
+CLOUD_MAX_BODY_BYTES = 8 * 1024 * 1024
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     app = FastAPI(
-        title="Tactovyn API", version="0.1.0", docs_url="/api/docs", openapi_url="/api/openapi.json"
+        title="Tactovyn API",
+        version=APP_VERSION,
+        docs_url=None if settings.is_cloud else "/api/docs",
+        redoc_url=None,
+        openapi_url=None if settings.is_cloud else "/api/openapi.json",
     )
-    app.state.market_store = MarketDataStore(settings.market_data_dir)
-
-    if settings.data_download:
-        app.state.download_manager = DownloadManager(
-            app.state.market_store,
-            settings.market_data_dir,
-            settings.data_dir / "raw" / "exness",
-        )
+    app.state.settings = settings
 
     database_url = settings.resolved_database_url
     run_migrations(database_url)
     app.state.session_factory = make_session_factory(make_engine(database_url))
-    with app.state.session_factory() as db:
-        ensure_local_user(db)
-        db.commit()
-    if settings.auto_worker:
-        app.state.auto_worker = Worker(app.state.session_factory, app.state.market_store)
-        app.state.auto_worker.start()
 
     @app.exception_handler(AppError)
     def app_error(_request: Request, exc: AppError) -> JSONResponse:
@@ -48,13 +72,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
-    app.include_router(auto.router)
-    app.include_router(data.router)
-    app.include_router(market.router)
-    app.include_router(reports.router)
-    app.include_router(sessions.router)
-    app.include_router(strategy.router)
-    app.include_router(trading.router)
+    if settings.is_cloud:
+        _cloud(app, settings)
+    else:
+        _desktop(app, settings)
 
     dist = settings.frontend_dist_dir
     if (dist / "index.html").is_file():
@@ -70,6 +91,67 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return FileResponse(dist / "index.html")
 
     return app
+
+
+def _desktop(app: FastAPI, settings: Settings) -> None:
+    """Backtests on this computer, owned by its single local user."""
+    app.state.market_store = MarketDataStore(settings.market_data_dir)
+    app.state.cloud_transport = cloud_client.http_transport
+    if settings.data_download:
+        app.state.download_manager = DownloadManager(
+            app.state.market_store,
+            settings.market_data_dir,
+            settings.data_dir / "raw" / "exness",
+        )
+    with app.state.session_factory() as db:
+        ensure_local_user(db)
+        db.commit()
+    if settings.auto_worker:
+        app.state.auto_worker = Worker(app.state.session_factory, app.state.market_store)
+        app.state.auto_worker.start()
+
+    @app.get("/api/v1/app")
+    def app_info() -> AppInfo:
+        return AppInfo(
+            mode="desktop", version=APP_VERSION, user=AppUser(username="local", role="LOCAL")
+        )
+
+    app.include_router(auto.router)
+    app.include_router(cloud_link.router)
+    app.include_router(data.router)
+    app.include_router(market.router)
+    app.include_router(reports.router)
+    app.include_router(sessions.router)
+    app.include_router(strategy.router)
+    app.include_router(trading.router)
+
+
+def _cloud(app: FastAPI, settings: Settings) -> None:
+    """The report service: accounts and uploaded reports. No market data, no backtests,
+    and none of the desktop routes, which act as the local user without signing in."""
+    with app.state.session_factory() as db:
+        try:
+            accounts.ensure_admin(db, settings.admin_username, settings.admin_password)
+        except AppError as error:
+            raise RuntimeError(
+                "TACTOVYN_ADMIN_USERNAME / TACTOVYN_ADMIN_PASSWORD cannot be used: the name "
+                "needs 3-40 lower-case letters, digits or . _ - and the password at least "
+                f"{accounts.MIN_PASSWORD_LENGTH} characters."
+            ) from error
+        db.commit()
+
+    @app.get("/api/v1/app")
+    def app_info(account: OptionalAccountDep) -> AppInfo:
+        user = account.user if account else None
+        return AppInfo(
+            mode="cloud",
+            version=APP_VERSION,
+            user=AppUser(username=user.username, role=user.role) if user else None,
+        )
+
+    app.include_router(cloud.router)
+    add_security_headers(app, https=settings.cookie_secure)
+    app.add_middleware(BodyLimit, max_bytes=CLOUD_MAX_BODY_BYTES)
 
 
 app = create_app()

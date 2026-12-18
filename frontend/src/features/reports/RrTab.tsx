@@ -31,15 +31,17 @@ type SampleSortKey = 'entry_ts_ms' | 'realized_r' | 'max_r_before_stop' | 'max_r
 
 interface RrTabProps {
   report: Report
-  onLocate: (utcMs: number) => void
+  onLocate?: (utcMs: number) => void
+  /** The grid cannot be changed where the study is a stored copy (the cloud service). */
+  fixedGrid?: boolean
 }
 
-export function RrTab({ report, onLocate }: RrTabProps) {
+export function RrTab({ report, onLocate, fixedGrid = false }: RrTabProps) {
   const sessionId = report.session.id
   const [cohort, setCohort] = useState<RrCohort>('SIGNALS')
   const [applied, setApplied] = useState(DEFAULT_RR)
   const [draft, setDraft] = useState(DEFAULT_RR)
-  const params: RrParams = { cohort, ...applied }
+  const params: RrParams = fixedGrid ? { cohort } : { cohort, ...applied }
   const study = useQuery({
     queryKey: ['rr', sessionId, report.session.revision, params],
     queryFn: () => api.rr(sessionId, params),
@@ -82,7 +84,7 @@ export function RrTab({ report, onLocate }: RrTabProps) {
               { value: 'TRADES', label: '實際成交', testId: 'rr-cohort-trades' },
             ]}
           />
-          <div className="flex flex-wrap items-center gap-3">
+          <div className={cn('flex flex-wrap items-center gap-3', fixedGrid && 'hidden')}>
             {field('low', '目標從', 'R')}
             {field('high', '到', 'R')}
             {field('step', '每', 'R')}
@@ -108,6 +110,11 @@ export function RrTab({ report, onLocate }: RrTabProps) {
         ) : null}
         <p className="border-t border-border px-4 py-2 text-xs leading-relaxed text-muted" data-testid="rr-cohort-text">
           {COHORT_TEXT[cohort]}
+          {fixedGrid && study.data ? (
+            <span className="tabular mt-1 block text-faint" data-testid="rr-fixed-grid">
+              級距是上傳時的設定：{Number(study.data.low)}R 到 {Number(study.data.high)}R，每 {Number(study.data.step)}R，觸及率門檻 {Number(study.data.threshold_pct)}%。要用其他級距分析，請在桌面版操作。
+            </span>
+          ) : null}
         </p>
       </Card>
 
@@ -131,7 +138,7 @@ export function RrTab({ report, onLocate }: RrTabProps) {
   )
 }
 
-function StudyView({ study, stale, onLocate }: { study: RrStudy; stale: boolean; onLocate: (utcMs: number) => void }) {
+function StudyView({ study, stale, onLocate }: { study: RrStudy; stale: boolean; onLocate?: (utcMs: number) => void }) {
   const reasons = Object.entries(study.excluded_reasons)
   const meeting = study.largest_target_meeting_threshold
   return (
@@ -346,7 +353,7 @@ function TargetRow({ target, n, threshold, scale, highlighted }: TargetRowProps)
   )
 }
 
-function SamplesTable({ study, onLocate }: { study: RrStudy; onLocate: (utcMs: number) => void }) {
+function SamplesTable({ study, onLocate }: { study: RrStudy; onLocate?: (utcMs: number) => void }) {
   const [sort, setSort] = useState<Sort<SampleSortKey>>({ key: 'entry_ts_ms', descending: false })
   const [page, setPage] = useState(0)
   const rows = useMemo(() => sortRows<RrSample, SampleSortKey>(study.samples, sort), [study.samples, sort])
@@ -358,7 +365,7 @@ function SamplesTable({ study, onLocate }: { study: RrStudy; onLocate: (utcMs: n
   }
   const r = (value: string | null) => (value === null ? '—' : formatSigned(value, 'R'))
   return (
-    <Card title="樣本明細" aside={<span className="text-xs text-faint">點一列可在圖表上查看進場位置</span>}>
+    <Card title="樣本明細" aside={onLocate ? <span className="text-xs text-faint">點一列可在圖表上查看進場位置</span> : undefined}>
       <div className="overflow-x-auto">
         <table className="w-full border-collapse text-[13px]" data-testid="rr-samples">
           <thead>
@@ -379,9 +386,9 @@ function SamplesTable({ study, onLocate }: { study: RrStudy; onLocate: (utcMs: n
             {pageOf(rows, current, PAGE_SIZE).map((sample) => (
               <tr
                 key={sample.key}
-                onClick={() => onLocate(sample.entry_ts_ms)}
+                onClick={onLocate ? () => onLocate(sample.entry_ts_ms) : undefined}
                 data-testid="rr-sample-row"
-                className="cursor-pointer border-b border-border/60 last:border-b-0 hover:bg-hover"
+                className={cn('border-b border-border/60 last:border-b-0', onLocate && 'cursor-pointer hover:bg-hover')}
               >
                 <td className={td}>{formatDateTime(sample.entry_ts_ms)}</td>
                 <td className={cn(td, 'font-sans font-medium', sample.side === 'BUY' ? 'text-profit' : 'text-loss')}>{SIDE_LABEL[sample.side]}</td>

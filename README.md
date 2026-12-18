@@ -1,66 +1,99 @@
 # Tactovyn
 
-多時間框架交易研究平台：人工回放與自動歷史回測共用同一個引擎。Phase 1 只做離線歷史模擬，沒有實盤。
+多時間框架交易研究平台：人工回放與自動歷史回測共用同一個撮合引擎，逐筆 Bid/Ask 成交。只做離線歷史模擬，沒有實盤。
 
-目前進度：**M0（資料與圖表 POC）**。策略、撮合、報表尚未實作。詳見 [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)、[docs/DECISIONS.md](docs/DECISIONS.md)、[docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)。
+一份程式碼，兩種執行方式：
 
-## 需求
+| | 桌面版（Windows） | 雲端報表後台 |
+| --- | --- | --- |
+| 用途 | 下載行情、人工回放、自動回測、報表 | 在瀏覽器檢視桌面版上傳的報表 |
+| 登入 | 不需要 | 受邀帳號（投資人／管理者） |
+| 資料 | 這台電腦（SQLite＋Parquet） | PostgreSQL；沒有行情，不重新計算 |
 
-- Python 3.13、[uv](https://docs.astral.sh/uv/)
-- Node 22、npm
+**策略狀態**：`MTF Structure CHoCH v0.1.0` 是未校準的暫定規則，尚未用客戶的實際圖例核對。所有績效數字只供研究。
 
-## 啟動（開發）
+## 文件
+
+- [使用說明](docs/USER_MANUAL.md)：給使用者
+- [部署、更新、備份與排錯](docs/DEPLOYMENT.md)：桌面版安裝檔、雲端後台、帳號管理
+- [驗收紀錄](docs/ACCEPTANCE.md)：每個里程碑實際執行的檢查、結果與已知限制
+- [決策紀錄](docs/DECISIONS.md)、[實作計畫](docs/IMPLEMENTATION_PLAN.md)
+- [桌面版打包](backend/packaging/README.md)
+
+## 開發環境
+
+需求：Python 3.13、[uv](https://docs.astral.sh/uv/)、Node 22。
 
 ```bash
-# 1. 後端依賴與行情（見下節）
+# 後端（http://localhost:8000）
 cd backend
 uv sync
-uv run tactovyn data download-exness --symbol EURUSD --first 2026-09 --last 2026-11
+uv run uvicorn app.main:app --port 8000
 
-# 2. API（M0 原型需要開啟 POC 端點）
-TACTOVYN_ENABLE_POC_API=1 uv run uvicorn app.main:app --port 8000
-
-# 3. 前端
-cd ../frontend
+# 前端（http://localhost:5173，/api 轉到 8000）
+cd frontend
 npm ci
-npm run dev        # http://localhost:5173
+npm run dev
 ```
 
-## 真實行情（Exness Tick History）
+行情資料在畫面的「設定」頁下載，或用命令列：
 
 ```bash
 cd backend
-# 從 Exness 公開下載站抓指定月份並匯入成一個資料集
 uv run tactovyn data download-exness --symbol EURUSD --first 2026-09 --last 2026-11
-uv run tactovyn data download-exness --symbol XAUUSD --first 2026-09 --last 2026-11
-
-# 或匯入自己下載好的 zip／CSV
-uv run tactovyn data import my-eurusd-2025-03 /path/Exness_EURUSD_2025_03.zip \
-  --symbol EURUSD --provider Exness --quote-group "<報價組>" --permission UNVERIFIED
-uv run tactovyn data verify my-eurusd-2025-03
+uv run tactovyn data verify exness-eurusd-202609-202611
 ```
 
-行情僅供自用，不放進 repo 也不隨程式發行（`/data/` 已在 .gitignore）。資料集不可覆寫；要更新請用新的 id。匯入會拒絕 ask < bid、非正價格、不在 tick 格點上的價格、沒有 UTC 標記的時間，以及時間重疊的來源檔。缺口只會回報，不會補值。
+行情只供自用，不放進 repo 也不隨程式發行（`/data/` 已在 `.gitignore`）。資料集匯入後不可覆寫。匯入會拒絕 ask < bid、非正價格、不在最小跳動格點上的價格與時間重疊的來源檔；缺口只回報，不補值。合成資料（`tactovyn data seed-synthetic`）只給自動化測試用，畫面上會標示。
 
-合成資料（`tactovyn data seed-synthetic`）只給自動化測試用。
+本機試跑雲端後台：
+
+```bash
+cd frontend && npm run build
+cd ../backend
+TACTOVYN_MODE=cloud TACTOVYN_COOKIE_SECURE=false \
+TACTOVYN_ADMIN_USERNAME=admin TACTOVYN_ADMIN_PASSWORD='至少十個字元' \
+TACTOVYN_DATA_DIR=/tmp/tactovyn-cloud uv run uvicorn app.main:app --port 8020
+```
+
+## 設定（環境變數）
+
+| 變數 | 預設 | 說明 |
+| --- | --- | --- |
+| `TACTOVYN_MODE` | `desktop` | `cloud` 為報表後台：需要登入，只有帳號與報表的 API |
+| `TACTOVYN_DATA_DIR` | `./data`（桌面版為 `%LOCALAPPDATA%\Tactovyn`） | SQLite 資料庫、原始下載檔、記錄檔 |
+| `TACTOVYN_MARKET_DATA_DIR` | `<DATA_DIR>/market` | 匯入後的行情資料集 |
+| `TACTOVYN_DATABASE_URL` | 空（用 SQLite） | PostgreSQL 連線字串；雲端後台使用 |
+| `TACTOVYN_ADMIN_USERNAME`／`_PASSWORD` | 空 | 雲端：第一次啟動時建立的管理者 |
+| `TACTOVYN_COOKIE_SECURE` | `true` | 雲端：登入 Cookie 只走 HTTPS；本機測試才關閉 |
+| `TACTOVYN_AUTO_WORKER` | `true` | 在 API 程序內執行自動回測 |
+| `TACTOVYN_DATA_DOWNLOAD` | `true` | 允許在畫面上下載行情 |
 
 ## 測試
 
 ```bash
 cd backend && uv run pytest && uv run ruff check . && uv run mypy app
+# 同一批整合測試跑在 PostgreSQL：
+TACTOVYN_TEST_PG_URL=postgresql+psycopg://user:pw@localhost uv run pytest tests/integration
+
 cd frontend && npx vitest run && npx tsc -b && npx oxlint
-cd frontend && npx playwright test --trace off     # 會自動啟動後端與前端
-cd backend && uv run python scripts/benchmark_m0.py
+cd frontend && npx playwright test --trace off   # 自動啟動桌面版與雲端後台兩個服務，使用合成資料
 ```
 
 ## 結構
 
 ```text
-backend/app/domain/market/            時間框架與 K 線行事曆、商品規格、K 線聚合（純運算）
-backend/app/infrastructure/marketdata 匯入器、manifest、合成資料產生器、唯讀讀取
-backend/app/api, main.py, cli.py      API 與管理 CLI
-frontend/src/features/chart/          圖表、自訂 overlay、時段、繪圖計算與狀態
-frontend/src/features/workspace/      工作台版面
-frontend/src/shared/                  design tokens、UI 元件、API client
-docs/                                 計畫、決策、驗收證據、截圖
+backend/app/domain/market/          時間框架與 K 線行事曆、商品規格、K 線聚合
+backend/app/domain/backtesting/     撮合引擎：委託、成交、保證金、權益（人工與自動共用）
+backend/app/domain/strategy/        策略（獨立、以 id＋版本註冊）
+backend/app/domain/analytics/       績效統計與 RR 分析（精確分數運算）
+backend/app/application/            使用情境：回測、回放、交易、自動執行、報表、帳號、雲端報表
+backend/app/infrastructure/         資料庫、行情匯入與讀取、Exness 下載、雲端連線
+backend/app/api/                    HTTP 路由；routes/cloud.py 是雲端後台，其餘是桌面版
+backend/app/desktop.py              桌面版啟動器；packaging/ 是打包設定
+frontend/src/features/              回測列表、工作台、圖表、回放、交易、策略、報表、設定、雲端
+frontend/e2e/                       端對端測試
+docs/                               使用說明、部署、決策、驗收紀錄與截圖
+Dockerfile, render.yaml             雲端後台的映像與 Render 設定
+.github/workflows/windows-build.yml 桌面版的自動建置
 ```

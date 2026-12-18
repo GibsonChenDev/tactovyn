@@ -568,13 +568,15 @@ export interface RrStudy {
   excluded: RrExcluded[]
 }
 
-export interface RrParams {
-  cohort: RrCohort
+export interface RrGrid {
   low: string
   high: string
   step: string
   threshold: string
 }
+
+/** Without a grid the server answers with its own: the default, or the uploaded one. */
+export type RrParams = { cohort: RrCohort } & Partial<RrGrid>
 
 export interface SessionResult {
   session_id: string
@@ -608,6 +610,81 @@ export interface DataDownloadStatus {
   download: DataDownload | null
 }
 
+export interface AppUser {
+  username: string
+  role: 'LOCAL' | 'INVESTOR' | 'ADMIN'
+}
+
+/** Which product this page is: the desktop program, or the cloud report service. */
+export interface AppInfo {
+  mode: 'desktop' | 'cloud'
+  version: string
+  /** Null on the cloud service until someone signs in. */
+  user: AppUser | null
+}
+
+/** Cloud: what the list shows for an uploaded backtest. */
+export interface CloudReportSummary {
+  name: string
+  mode: 'MANUAL' | 'AUTO'
+  symbol: string
+  start_date: string
+  end_date: string
+  strategy_id: string
+  strategy_version: string
+  strategy_status: string
+  anchor_timeframe: string
+  confirm_timeframe: string
+  provisional: boolean
+  as_of_utc_ms: number
+  currency: string
+  net_pnl: string
+  return_pct: string
+  closed: number
+  win_rate_pct: string | null
+  max_equity_drawdown_pct: number
+  dataset_label: string
+  synthetic: boolean
+}
+
+export interface CloudReport {
+  id: string
+  owner: string
+  uploaded_at_utc_ms: number
+  uploads: number
+  package_hash: string
+  summary: CloudReportSummary
+}
+
+/** Cloud: what a report's header needs besides the report itself. */
+export interface CloudReportContext {
+  dataset: Dataset | null
+  strategies: Strategy[]
+  owner: string
+  uploaded_at_utc_ms: number
+  package_hash: string
+  app_version: string
+}
+
+/** Desktop: the cloud service this program uploads to. */
+export interface CloudLink {
+  linked: boolean
+  url: string | null
+  username: string | null
+  linked_at_utc_ms: number | null
+}
+
+/** Desktop: the last upload of a backtest. */
+export interface CloudUpload {
+  session_id: string
+  uploaded_at_utc_ms: number
+  username: string
+  url: string
+  cloud_report_id: string
+  /** False when the backtest changed after it was uploaded. */
+  current: boolean
+}
+
 export interface StoredDrawing {
   id: string
   symbol: string
@@ -626,12 +703,25 @@ export class ApiError extends Error {
   }
 }
 
+let onSignedOut: (() => void) | null = null
+
+/** Called when the cloud service answers that nobody is signed in (the sign-in ended). */
+export function setSignedOutHandler(handler: () => void): void {
+  onSignedOut = handler
+}
+
 async function send<T>(method: string, url: string, body?: unknown): Promise<T> {
   let response: Response
   try {
     response = await fetch(url, {
       method,
-      headers: { Accept: 'application/json', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      headers: {
+        Accept: 'application/json',
+        // The cloud service only accepts changes that carry this header: a page on another
+        // site cannot add it, so it cannot act with a signed-in visitor's cookie.
+        'X-Tactovyn-Request': '1',
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      },
       body: body === undefined ? undefined : JSON.stringify(body),
     })
   } catch {
@@ -640,12 +730,14 @@ async function send<T>(method: string, url: string, body?: unknown): Promise<T> 
   if (!response.ok) {
     // Application errors carry { code, message }; anything else gets a generic message.
     const payload = (await response.json().catch(() => null)) as { code?: string; message?: string } | null
+    if (response.status === 401 && payload?.code === 'UNAUTHORIZED') onSignedOut?.()
     throw new ApiError(
       response.status,
       payload?.message ?? `伺服器回應錯誤（${response.status}）。`,
       payload?.code ?? null,
     )
   }
+  if (response.status === 204) return undefined as T
   return (await response.json()) as T
 }
 
@@ -658,6 +750,20 @@ function getJson<T>(path: string, params?: Record<string, string | number | unde
 }
 
 export const api = {
+  appInfo: () => getJson<AppInfo>('/api/v1/app'),
+  signIn: (username: string, password: string) => send<AppUser>('POST', '/api/v1/auth/login', { username, password }),
+  signOut: () => send<void>('POST', '/api/v1/auth/logout'),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    send<void>('POST', '/api/v1/auth/password', { current_password: currentPassword, new_password: newPassword }),
+  cloudReports: () => getJson<CloudReport[]>('/api/v1/cloud/reports'),
+  cloudReportContext: (id: string) => getJson<CloudReportContext>(`/api/v1/cloud/reports/${id}/context`),
+  deleteCloudReport: (id: string) => send<void>('DELETE', `/api/v1/cloud/reports/${id}`),
+  cloudLink: () => getJson<CloudLink>('/api/v1/cloud/link'),
+  linkCloud: (url: string, username: string, password: string) =>
+    send<CloudLink>('PUT', '/api/v1/cloud/link', { url, username, password }),
+  unlinkCloud: () => send<CloudLink>('DELETE', '/api/v1/cloud/link'),
+  cloudUploads: () => getJson<CloudUpload[]>('/api/v1/cloud/uploads'),
+  uploadSession: (id: string) => send<CloudUpload>('POST', `/api/v1/sessions/${id}/upload`),
   instruments: () => getJson<Instrument[]>('/api/v1/instruments'),
   datasets: () => getJson<Dataset[]>('/api/v1/datasets'),
   strategies: () => getJson<Strategy[]>('/api/v1/strategies'),
@@ -693,7 +799,8 @@ export const api = {
   setTradeNote: (id: string, tradeId: number, note: string) =>
     send<{ id: number; note: string | null }>('PUT', `/api/v1/sessions/${id}/trades/${tradeId}/note`, { note }),
   tradesCsvUrl: (id: string) => `/api/v1/sessions/${id}/report/trades.csv`,
-  rrCsvUrl: (id: string, params: RrParams) => `/api/v1/sessions/${id}/rr.csv?${new URLSearchParams({ ...params })}`,
+  rrCsvUrl: (id: string, params: RrParams) =>
+    `/api/v1/sessions/${id}/rr.csv?${new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined))}`,
   drawings: (id: string) => getJson<{ drawings: StoredDrawing[] }>(`/api/v1/sessions/${id}/drawings`),
   saveDrawings: (id: string, drawings: StoredDrawing[]) =>
     send<{ drawings: StoredDrawing[] }>('PUT', `/api/v1/sessions/${id}/drawings`, { drawings }),

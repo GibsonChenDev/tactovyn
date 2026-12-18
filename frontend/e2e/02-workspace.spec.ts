@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { clickAt, createSession, expectNoPageOverflow, openWorkspace, SHOTS, VIEWPORTS } from './helpers'
+import { clickAt, createSession, expectNoPageOverflow, openWorkspace, PAGE_DATA, SHOTS, VIEWPORTS } from './helpers'
 
 const rail = (page: Page) => page.getByRole('navigation', { name: '繪圖工具' })
 const saved = (page: Page) => expect(page.getByTestId('drawing-save')).toHaveAttribute('data-state', 'saved')
@@ -259,11 +259,11 @@ test.describe('workspace', () => {
 
   test('shows a recoverable error when the session cannot be loaded', async ({ page }) => {
     const session = await createSession(page)
-    await page.route('**/api/v1/**', (route) => route.abort())
+    await page.route(PAGE_DATA, (route) => route.abort())
     await page.goto(`/sessions/${session.id}`)
     await expect(page.getByText('無法載入回測')).toBeVisible()
     await page.screenshot({ path: `${SHOTS}/workspace-error-1440x900-dark.png` })
-    await page.unroute('**/api/v1/**')
+    await page.unroute(PAGE_DATA)
     await page.getByRole('button', { name: '重試' }).click()
     await expect(page.getByTestId('chart-anchor')).toHaveAttribute('data-status', 'ready')
   })
