@@ -108,3 +108,5 @@ class BarsPage(BaseModel):
     has_more: bool
     #: The bar still forming at the replay position, when there is one.
     partial: BarOut | None = None
+    #: Replay position this page was read at; lets a client line it up with step results.
+    cursor_utc_ms: int | None = None

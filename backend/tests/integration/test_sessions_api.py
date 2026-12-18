@@ -257,3 +257,34 @@ def test_strategies_are_listed_as_provisional(api: TestClient) -> None:
     assert all(section["items"] for section in strategy["rules"])
     assert strategy["parameters"]
     assert strategy["engine_ready"] is False  # detection lands with M4
+
+
+def test_a_write_is_committed_before_its_response_is_sent(api: TestClient) -> None:
+    """Otherwise "201 Created" can arrive before the session exists for the next request."""
+    from sqlalchemy import event
+
+    order: list[str] = []
+    engine = api.app.state.session_factory.kw["bind"]  # type: ignore[attr-defined]
+    event.listen(engine, "commit", lambda _connection: order.append("commit"))
+    inner = api.app
+
+    async def recording_app(scope, receive, send):  # type: ignore[no-untyped-def]
+        async def recording_send(message):  # type: ignore[no-untyped-def]
+            if message["type"] == "http.response.start":
+                order.append("response")
+            await send(message)
+
+        await inner(scope, receive, recording_send)
+
+    client = TestClient(recording_app)
+    created = client.post("/api/v1/sessions", json=request_body())
+    assert created.status_code == 201
+    assert order == ["commit", "response"]
+    order.clear()
+    session = created.json()
+    advanced = client.post(
+        f"/api/v1/sessions/{session['id']}/advance",
+        json={"command_id": "commit-order-1", "expected_revision": 0},
+    )
+    assert advanced.status_code == 200
+    assert order == ["commit", "response"]

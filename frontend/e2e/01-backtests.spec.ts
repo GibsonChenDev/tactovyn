@@ -36,7 +36,8 @@ test.describe.serial('backtests: create, list, copy', () => {
     await expect(page.getByTestId('provisional-badge')).toBeVisible()
     await expect(page.getByTestId('synthetic-badge')).toBeVisible()
     await expect(page.getByTestId('replay-position')).toContainText('2025-03-19 00:00')
-    await expect(page.getByTestId('not-started-note')).toContainText('之後的行情不會提前出現')
+    await expect(page.getByTestId('replay-state')).toHaveText('尚未開始')
+    await expect(page.getByTestId('replay-play')).toBeEnabled()
 
     await page.getByTestId('back-to-list').click()
     await expect(rows(page)).toHaveCount(1)

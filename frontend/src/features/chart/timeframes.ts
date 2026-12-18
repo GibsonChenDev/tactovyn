@@ -24,7 +24,3 @@ export const TIMEFRAME_PERIOD: Record<Timeframe, Period> = {
   '1D': { type: 'day', span: 1 },
   '1W': { type: 'week', span: 1 },
 }
-
-export function isIntraday(timeframe: Timeframe): boolean {
-  return TIMEFRAME_MS[timeframe] < TIMEFRAME_MS['1D']
-}

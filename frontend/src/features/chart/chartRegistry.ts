@@ -8,3 +8,9 @@ export const charts = new Map<ChartId, Chart>()
 export function resetChartView(chartId: ChartId): void {
   charts.get(chartId)?.scrollToRealTime(160)
 }
+
+// Development builds expose the chart instances so end-to-end tests can compare what is
+// drawn with what the API serves. Production builds do not include this.
+if (import.meta.env.DEV) {
+  ;(window as unknown as { __tactovynCharts?: typeof charts }).__tactovynCharts = charts
+}

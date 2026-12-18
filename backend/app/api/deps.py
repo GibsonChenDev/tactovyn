@@ -21,7 +21,12 @@ def get_store(request: Request) -> MarketDataStore:
 
 
 def get_db(request: Request) -> Iterator[Session]:
-    """One transaction per request: committed on success, rolled back on any error."""
+    """One transaction per request: committed on success, rolled back on any error.
+
+    Used with ``scope="function"`` (see ``DbDep``) so the commit happens before the
+    response is sent. Otherwise a client could receive "created" and immediately ask
+    for the new record before it exists for other connections.
+    """
     with request.app.state.session_factory() as session:
         try:
             yield session
@@ -40,11 +45,11 @@ def ensure_local_user(db: Session) -> User:
     return user
 
 
-def get_current_user(db: Annotated[Session, Depends(get_db)]) -> User:
+def get_current_user(db: Annotated[Session, Depends(get_db, scope="function")]) -> User:
     """Desktop mode: the single local owner. Cloud sign-in replaces this in the cloud service."""
     return ensure_local_user(db)
 
 
 StoreDep = Annotated[MarketDataStore, Depends(get_store)]
-DbDep = Annotated[Session, Depends(get_db)]
+DbDep = Annotated[Session, Depends(get_db, scope="function")]
 UserDep = Annotated[User, Depends(get_current_user)]

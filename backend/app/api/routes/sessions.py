@@ -121,6 +121,7 @@ def session_bars(
         bars=[BarOut.from_row(row, spec) for row in rows[-limit:]],
         has_more=has_more,
         partial=BarOut.from_row(partial, spec) if partial else None,
+        cursor_utc_ms=session.cursor_utc_ms,
     )
 
 

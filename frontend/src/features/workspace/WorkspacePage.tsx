@@ -1,10 +1,12 @@
 import * as Popover from '@radix-ui/react-popover'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowLeft, Moon, Sun, TriangleAlert } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useDrawings, type ChartId } from '@/features/chart/drawings'
 import type { Timeframe } from '@/features/chart/timeframes'
+import { ReplayControls } from '@/features/replay/ReplayControls'
+import { useReplay, type Replay } from '@/features/replay/useReplay'
 import { MODE_LABEL, noticeText, stateLabel, strategyLabel } from '@/features/sessions/labels'
 import { api, ApiError, type BacktestSession, type Dataset, type Instrument, type Strategy } from '@/shared/api/client'
 import { cn } from '@/shared/lib/cn'
@@ -37,7 +39,11 @@ function useViewportWidth(): number {
   return width
 }
 
-function useWorkspaceShortcuts() {
+function useWorkspaceShortcuts(replay: Replay) {
+  const replayRef = useRef(replay)
+  useEffect(() => {
+    replayRef.current = replay
+  })
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null
@@ -54,6 +60,15 @@ function useWorkspaceShortcuts() {
       } else if (mod && key === 'y') {
         event.preventDefault()
         store.redo()
+      } else if (event.key === ' ') {
+        // Space always means play/pause here, even right after clicking a toolbar button
+        // (which leaves focus on it); Enter still activates the focused button.
+        event.preventDefault()
+        if (replayRef.current.playing) replayRef.current.pause()
+        else replayRef.current.play()
+      } else if (event.key === 'ArrowRight' && !mod && !event.altKey) {
+        event.preventDefault()
+        replayRef.current.step()
       } else if (event.key === 'Escape') {
         store.setTool('cursor')
       } else if ((event.key === 'Delete' || event.key === 'Backspace') && store.selectedId) {
@@ -156,7 +171,6 @@ interface WorkspaceProps {
 }
 
 function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps) {
-  useWorkspaceShortcuts()
   const config = session.config
   const width = useViewportWidth()
   const dual = width >= DUAL_CHART_MIN_WIDTH
@@ -179,13 +193,14 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
   }
   // What each chart shows. Starts at the strategy's timeframes; changing it is view-only.
   const [viewing, setViewing] = useState(strategyTimeframes)
+  const replay = useReplay(session, [viewing.anchor, viewing.confirm])
+  useWorkspaceShortcuts(replay)
 
   const visible: ChartId | null = dual ? maximized : (maximized ?? 'anchor')
   const tool = TOOLS.find((t) => t.id === activeTool)
   // The data badge already says "synthetic"; the list is for conditions it does not cover.
   const notices = session.notices.filter((n) => n.code !== 'SYNTHETIC_DATA')
   const datasetMissing = session.notices.some((n) => n.code === 'DATASET_MISSING')
-  const notStarted = session.cursor_utc_ms <= config.start_utc_ms
 
   return (
     <div className="flex h-full flex-col" data-testid="workspace" data-session-id={session.id}>
@@ -222,11 +237,15 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
       </header>
 
       <div className="flex h-10 shrink-0 items-center gap-1 overflow-hidden border-b border-border bg-surface px-2">
-        <div className="tabular flex shrink-0 items-center gap-2 pr-1 pl-1 text-xs whitespace-nowrap" data-testid="replay-position">
-          <span className="text-faint">回放位置</span>
-          <span className="font-medium text-text">{formatDateTime(session.cursor_utc_ms)}</span>
-          <span className="rounded-sm bg-elevated px-1.5 py-0.5 text-[11px] text-muted">{stateLabel(session.state)}</span>
-        </div>
+        {session.mode === 'MANUAL' ? (
+          <ReplayControls session={session} replay={replay} />
+        ) : (
+          <div className="tabular flex shrink-0 items-center gap-2 px-1 text-xs whitespace-nowrap" data-testid="replay-position">
+            <span className="text-faint">起點</span>
+            <span className="font-medium text-text">{formatDateTime(session.cursor_utc_ms)}</span>
+            <span className="rounded-sm bg-elevated px-1.5 py-0.5 text-[11px] text-muted">{stateLabel(session.state)}</span>
+          </div>
+        )}
         <div className="mx-1 h-4 w-px shrink-0 bg-border" />
         <ToggleChip pressed={london} onPressedChange={() => toggle('london')} color="var(--london)" data-testid="toggle-london">
           London
@@ -250,19 +269,18 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
             ]}
           />
         ) : null}
-        <div className="mx-1 h-4 w-px shrink-0 bg-border" />
-        <CandleSchemeSwitch value={candleScheme} onChange={setCandleScheme} />
+        <div className="mx-1 hidden h-4 w-px shrink-0 bg-border xl:block" />
+        <div className="hidden xl:block">
+          <CandleSchemeSwitch value={candleScheme} onChange={setCandleScheme} />
+        </div>
         <span aria-live="polite" className="ml-3 min-w-0 truncate text-xs text-accent">
           {tool && tool.id !== 'cursor' ? `${tool.label}：${tool.hint ?? ''}　Esc 取消` : ''}
         </span>
-        <span className="ml-auto hidden shrink-0 text-xs text-faint xl:inline">{DISPLAY_TIME_ZONE_LABEL}</span>
       </div>
 
-      {notStarted && !datasetMissing ? (
+      {session.mode === 'AUTO' && !datasetMissing ? (
         <p className="shrink-0 border-b border-border bg-bg px-3 py-1.5 text-xs text-muted" data-testid="not-started-note">
-          {session.mode === 'MANUAL'
-            ? `回放還沒開始，圖表只顯示起日 ${config.start_date} 之前的歷史，之後的行情不會提前出現。逐步播放功能開發中。`
-            : `自動回測尚未執行，圖表只顯示起日 ${config.start_date} 之前的歷史。執行功能開發中。`}
+          自動回測尚未執行，圖表只顯示起日 {config.start_date} 之前的歷史。執行功能開發中。
         </p>
       ) : null}
 
@@ -281,6 +299,7 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
                   <ChartPane
                     chartId={chartId}
                     sessionId={session.id}
+                    cursorUtcMs={session.cursor_utc_ms}
                     instrument={instrument}
                     timeframe={viewing[chartId]}
                     onTimeframeChange={(timeframe) => setViewing((v) => ({ ...v, [chartId]: timeframe }))}
@@ -297,7 +316,7 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
 
       <footer className="tabular flex h-7 shrink-0 items-center gap-3 overflow-hidden border-t border-border bg-surface px-3 text-[11px] whitespace-nowrap text-muted">
         <span data-testid="session-period">
-          期間 {config.start_date} – {config.end_date}
+          期間 {config.start_date} – {config.end_date} · {DISPLAY_TIME_ZONE_LABEL}
         </span>
         {dataset ? (
           <>

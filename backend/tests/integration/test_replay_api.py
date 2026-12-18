@@ -173,6 +173,7 @@ def test_a_forming_bar_never_contains_a_later_price(
         assert partial["close_utc_ms"] == cursor
         assert ohlc(partial) == ohlc_from_ticks(ticks, bucket, cursor), timeframe
     hour = bars(api, session, "1H")
+    assert hour["cursor_utc_ms"] == cursor
     assert hour["bars"][-1]["open_utc_ms"] == hour_open - HOUR
     assert ohlc(hour["partial"]) == seen
     assert float(hour["partial"]["high"]) < float(full["high"])

@@ -55,6 +55,29 @@ export interface BarsPage {
   timeframe: string
   bars: Bar[]
   has_more: boolean
+  /** The bar still forming at the replay position; only on the latest page. */
+  partial: Bar | null
+  /** Replay position the page was read at. */
+  cursor_utc_ms: number
+}
+
+export interface AdvanceRequest {
+  command_id: string
+  expected_revision: number
+  /** The step is measured in bars of this timeframe. */
+  unit: string
+  count: number
+  /** Timeframes on screen; the result carries what became visible on each. */
+  timeframes: string[]
+}
+
+export interface AdvanceResult {
+  session: BacktestSession
+  from_cursor_utc_ms: number
+  to_cursor_utc_ms: number
+  bars: Record<string, { closed: Bar[]; partial: Bar | null }>
+  /** True when the command had already been applied and nothing moved now. */
+  replayed: boolean
 }
 
 export interface Strategy {
@@ -194,6 +217,8 @@ export const api = {
     send<BacktestSession>('POST', '/api/v1/sessions', { command_id: commandId, request }),
   sessionBars: (id: string, timeframe: string, before?: number, limit = 800) =>
     getJson<BarsPage>(`/api/v1/sessions/${id}/bars`, { timeframe, before, limit }),
+  advance: (id: string, request: AdvanceRequest) =>
+    send<AdvanceResult>('POST', `/api/v1/sessions/${id}/advance`, request),
   drawings: (id: string) => getJson<{ drawings: StoredDrawing[] }>(`/api/v1/sessions/${id}/drawings`),
   saveDrawings: (id: string, drawings: StoredDrawing[]) =>
     send<{ drawings: StoredDrawing[] }>('PUT', `/api/v1/sessions/${id}/drawings`, { drawings }),

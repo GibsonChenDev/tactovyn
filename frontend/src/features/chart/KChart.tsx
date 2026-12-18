@@ -7,9 +7,10 @@ import { Button } from '@/shared/ui/Button'
 import { TOOL_OVERLAY, useDrawings, type ChartId, type DrawingPoint } from './drawings'
 import { OVERLAY } from './overlays/names'
 import { registerOverlays, type SessionsExtendData } from './overlays/register'
+import { barFeeds, type BarFeed } from './barFeed'
 import { charts } from './chartRegistry'
 import { chartStyles, refreshPalette, type CandleScheme } from './palette'
-import { TIMEFRAME_PERIOD, isIntraday, type Timeframe } from './timeframes'
+import { TIMEFRAME_MS, TIMEFRAME_PERIOD, type Timeframe } from './timeframes'
 
 const PAGE_SIZE = 800
 const DRAWINGS_GROUP = 'drawings'
@@ -28,6 +29,8 @@ interface KChartProps {
   chartId: ChartId
   /** Bars come from this session, so nothing after its replay cursor can be loaded. */
   sessionId: string
+  /** The session's replay position, to notice when loaded data is behind it. */
+  cursorUtcMs: number
   instrument: Instrument
   timeframe: Timeframe
   london: boolean
@@ -57,7 +60,8 @@ function overlayPoints(event: OverlayEvent<unknown>): DrawingPoint[] | null {
 }
 
 export function KChart(props: KChartProps) {
-  const { chartId, sessionId, instrument, timeframe, london, newyork, syncCrosshair, candleScheme } = props
+  const { chartId, sessionId, cursorUtcMs, instrument, timeframe, london, newyork, syncCrosshair, candleScheme } =
+    props
   const containerRef = useRef<HTMLDivElement>(null)
   const chartRef = useRef<Chart | null>(null)
   const pendingRef = useRef<string | null>(null)
@@ -74,9 +78,11 @@ export function KChart(props: KChartProps) {
   // Declared before the effects that trigger loads, so it is up to date when they run.
   const targetRef = useRef({ sessionId, timeframe })
   const syncRef = useRef(syncCrosshair)
+  const cursorRef = useRef(cursorUtcMs)
   useEffect(() => {
     targetRef.current = { sessionId, timeframe }
     syncRef.current = syncCrosshair
+    cursorRef.current = cursorUtcMs
   })
 
   // Create the chart once.
@@ -92,6 +98,15 @@ export function KChart(props: KChartProps) {
     chartRef.current = chart
     charts.set(chartId, chart)
 
+    // Replay steps reach this chart through its feed (see barFeed.ts).
+    const feed: BarFeed = {
+      timeframe: targetRef.current.timeframe,
+      syncedTo: null,
+      push: () => {},
+      reload: () => chart.resetData(),
+    }
+    barFeeds.set(chartId, feed)
+
     chart.setDataLoader({
       getBars: async ({ type, timestamp, callback }) => {
         const target = targetRef.current
@@ -101,13 +116,26 @@ export function KChart(props: KChartProps) {
           callback([], { forward: false, backward: false })
           return
         }
-        if (type === 'init') setStatus('loading')
+        if (type === 'init') {
+          setStatus('loading')
+          feed.timeframe = target.timeframe
+          feed.syncedTo = null
+        }
         try {
           const before = type === 'forward' && timestamp !== null ? timestamp : undefined
           const page = await api.sessionBars(target.sessionId, target.timeframe, before, PAGE_SIZE)
           if (!isCurrent()) return // superseded by a newer session/timeframe request
-          callback(page.bars.map(toKLine), { forward: page.has_more, backward: false })
-          if (type === 'init') setStatus(page.bars.length ? 'ready' : 'empty')
+          if (type === 'init' && page.cursor_utc_ms < cursorRef.current) {
+            // The replay moved while this was loading: what arrived is already behind.
+            chart.resetData()
+            return
+          }
+          const bars = page.partial ? [...page.bars, page.partial] : page.bars
+          callback(bars.map(toKLine), { forward: page.has_more, backward: false })
+          if (type === 'init') {
+            feed.syncedTo = page.cursor_utc_ms
+            setStatus(bars.length ? 'ready' : 'empty')
+          }
           setDataVersion((v) => v + 1)
         } catch (error) {
           if (!isCurrent()) return
@@ -117,6 +145,15 @@ export function KChart(props: KChartProps) {
           }
           callback([], { forward: type !== 'init', backward: false })
         }
+      },
+      subscribeBar: ({ callback }) => {
+        feed.push = (bar) => {
+          callback(toKLine(bar))
+          setStatus('ready') // the first bar may arrive on a chart that started empty
+        }
+      },
+      unsubscribeBar: () => {
+        feed.push = () => {}
       },
     })
 
@@ -158,6 +195,7 @@ export function KChart(props: KChartProps) {
       observer.disconnect()
       container.removeEventListener('mouseleave', clearOther)
       charts.delete(chartId)
+      barFeeds.delete(chartId)
       chartRef.current = null
       dispose(container)
     }
@@ -181,9 +219,10 @@ export function KChart(props: KChartProps) {
     chartRef.current?.setStyles(chartStyles(refreshPalette(), candleScheme))
   }, [theme, candleScheme])
 
-  // Session shading. Daily and weekly bars are too coarse for intraday sessions.
+  // Session shading. A nine-hour session is only two 4H bars, so from 4H up the shading
+  // would be mostly boundary lines; it is shown up to 1H.
   useEffect(() => {
-    const intraday = isIntraday(timeframe)
+    const intraday = TIMEFRAME_MS[timeframe] <= TIMEFRAME_MS['1H']
     chartRef.current?.overrideOverlay({
       id: SESSIONS_ID,
       extendData: { london: london && intraday, newyork: newyork && intraday } satisfies SessionsExtendData,

@@ -14,6 +14,7 @@ const ROLE: Record<ChartId, string> = { anchor: '主週期', confirm: '次週期
 interface ChartPaneProps {
   chartId: ChartId
   sessionId: string
+  cursorUtcMs: number
   instrument: Instrument
   /** Timeframe on screen. Changing it never changes the strategy's timeframe. */
   timeframe: Timeframe
@@ -26,7 +27,7 @@ interface ChartPaneProps {
 }
 
 export function ChartPane(props: ChartPaneProps) {
-  const { chartId, sessionId, instrument, timeframe, onTimeframeChange, strategyTimeframe, hidden, canMaximize } = props
+  const { chartId, sessionId, cursorUtcMs, instrument, timeframe, onTimeframeChange, strategyTimeframe, hidden, canMaximize } = props
   const london = useWorkspace((s) => s.london)
   const newyork = useWorkspace((s) => s.newyork)
   const syncCrosshair = useWorkspace((s) => s.syncCrosshair)
@@ -104,6 +105,7 @@ export function ChartPane(props: ChartPaneProps) {
         <KChart
           chartId={chartId}
           sessionId={sessionId}
+          cursorUtcMs={cursorUtcMs}
           instrument={instrument}
           timeframe={timeframe}
           london={london}
