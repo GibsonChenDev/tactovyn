@@ -378,6 +378,211 @@ export interface BacktestSession {
   notices: SessionNotice[]
 }
 
+export interface Performance {
+  closed: number
+  closed_long: number
+  closed_short: number
+  wins: number
+  losses: number
+  flat: number
+  open_now: number
+  open_at_end: number
+  net_pnl: string
+  return_pct: string
+  gross_profit: string
+  gross_loss: string
+  /** Null fields have no sample or no denominator and are shown as N/A. */
+  win_rate_pct: string | null
+  profit_factor: string | null
+  profit_factor_na: 'NO_TRADES' | 'NO_LOSSES' | null
+  average_pnl: string | null
+  average_win: string | null
+  average_loss: string | null
+  largest_win: string | null
+  largest_loss: string | null
+  r_count: number
+  average_r: string | null
+  max_consecutive_sl: number
+  max_consecutive_losses: number
+  exits_sl: number
+  exits_tp: number
+  exits_manual: number
+  average_holding_ms: number | null
+  median_holding_ms: number | null
+  average_mfe_r: string | null
+  average_mae_r: string | null
+}
+
+export interface ReportAccount {
+  currency: string
+  initial_balance: string
+  balance: string
+  equity: string
+  unrealized: string
+  max_equity_drawdown: string
+  max_equity_drawdown_pct: number
+  max_balance_drawdown: string
+  max_balance_drawdown_pct: number
+}
+
+export interface ReportCounts {
+  orders_total: number
+  orders_filled: number
+  orders_pending: number
+  orders_cancelled: number
+  orders_expired: number
+  signals_total: number
+  signals_long: number
+  signals_short: number
+  signals_ordered: number
+  signals_rejected: number
+  signals_filled: number
+  signals_unfilled: number
+}
+
+export interface CurvePoint {
+  t: number
+  balance: string
+  equity: string
+}
+
+export interface ReportTrade {
+  id: number
+  order_id: number
+  source: 'MANUAL' | 'AUTO'
+  signal_id: string | null
+  setup_id: string | null
+  side: Side
+  state: Trade['state']
+  lots: string
+  entry_price: string
+  entry_ts_ms: number
+  sl_price: string
+  tp_price: string
+  initial_risk: string | null
+  exit_price: string | null
+  exit_ts_ms: number | null
+  exit_reason: Trade['exit_reason']
+  pnl: string | null
+  pips: string | null
+  r_multiple: string | null
+  holding_ms: number | null
+  mfe_pips: string
+  mae_pips: string
+  mfe_r: string | null
+  mae_r: string | null
+  end_price: string | null
+  end_unrealized_pnl: string | null
+  note: string | null
+}
+
+export interface ComparableResult {
+  id: string
+  name: string
+  mode: SessionMode
+  closed: number
+  net_pnl: string
+  return_pct: string
+  win_rate_pct: string | null
+  max_consecutive_sl: number
+  max_equity_drawdown_pct: number
+}
+
+export interface Report {
+  report_version: string
+  session: BacktestSession
+  /** A manual backtest still in progress: figures are as of its clock. */
+  provisional: boolean
+  as_of_utc_ms: number
+  account: ReportAccount
+  performance: Performance
+  counts: ReportCounts
+  equity_curve: CurvePoint[]
+  trades: ReportTrade[]
+  comparable: ComparableResult[]
+}
+
+export type RrCohort = 'SIGNALS' | 'TRADES'
+
+export interface RrTarget {
+  target: string
+  hit: number
+  stopped: number
+  unresolved: number
+  hit_rate_pct: string | null
+  stop_rate_pct: string | null
+  unresolved_rate_pct: string | null
+  resolved: number
+  resolved_hit_rate_pct: string | null
+  mean_alternative_r: string | null
+}
+
+export interface RrSample {
+  key: string
+  trade_id: number | null
+  signal_id: string | null
+  side: Side
+  entry_ts_ms: number
+  entry_price: string
+  sl_price: string
+  risk_pips: string
+  realized_r: string | null
+  max_r_before_stop: string | null
+  max_r_before_stop_ts_ms: number | null
+  max_r_until_end: string | null
+  max_r_until_end_ts_ms: number | null
+  stopped_ts_ms: number | null
+  status: 'STOPPED' | 'OPEN'
+}
+
+export interface RrExcluded {
+  key: string
+  trade_id: number | null
+  signal_id: string | null
+  side: Side
+  at_utc_ms: number
+  reason: 'NO_FILL_TICK' | 'NO_VALID_SL' | 'INVALID_INITIAL_RISK'
+}
+
+export interface RrStudy {
+  analysis_version: string
+  session_id: string
+  cohort: RrCohort
+  provisional: boolean
+  start_utc_ms: number
+  observed_until_utc_ms: number
+  low: string
+  high: string
+  step: string
+  threshold_pct: string
+  total: number
+  valid: number
+  excluded_count: number
+  excluded_reasons: Record<string, number>
+  unfilled_orders: number
+  targets: RrTarget[]
+  largest_target_meeting_threshold: string | null
+  best_mean_target: string | null
+  best_mean_r: string | null
+  samples: RrSample[]
+  excluded: RrExcluded[]
+}
+
+export interface RrParams {
+  cohort: RrCohort
+  low: string
+  high: string
+  step: string
+  threshold: string
+}
+
+export interface SessionResult {
+  session_id: string
+  closed: number
+  net_pnl: string
+  return_pct: string
+}
+
 export interface StoredDrawing {
   id: string
   symbol: string
@@ -454,6 +659,13 @@ export const api = {
     send<TradingResponse>('POST', `/api/v1/sessions/${id}/orders/${orderId}/cancel`, command),
   closeTrade: (id: string, tradeId: number, command: CommandEnvelope) =>
     send<TradingResponse>('POST', `/api/v1/sessions/${id}/trades/${tradeId}/close`, command),
+  report: (id: string) => getJson<Report>(`/api/v1/sessions/${id}/report`),
+  rr: (id: string, params: RrParams) => getJson<RrStudy>(`/api/v1/sessions/${id}/rr`, { ...params }),
+  sessionResults: () => getJson<SessionResult[]>('/api/v1/session-results'),
+  setTradeNote: (id: string, tradeId: number, note: string) =>
+    send<{ id: number; note: string | null }>('PUT', `/api/v1/sessions/${id}/trades/${tradeId}/note`, { note }),
+  tradesCsvUrl: (id: string) => `/api/v1/sessions/${id}/report/trades.csv`,
+  rrCsvUrl: (id: string, params: RrParams) => `/api/v1/sessions/${id}/rr.csv?${new URLSearchParams({ ...params })}`,
   drawings: (id: string) => getJson<{ drawings: StoredDrawing[] }>(`/api/v1/sessions/${id}/drawings`),
   saveDrawings: (id: string, drawings: StoredDrawing[]) =>
     send<{ drawings: StoredDrawing[] }>('PUT', `/api/v1/sessions/${id}/drawings`, { drawings }),

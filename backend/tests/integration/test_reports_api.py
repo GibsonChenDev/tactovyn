@@ -219,6 +219,15 @@ def test_the_curve_keeps_the_real_extremes(api: TestClient, completed: dict[str,
         peak = max(peak, Decimal(point["equity"]))
         worst = max(worst, peak - Decimal(point["equity"]))
     assert 0 < worst <= Decimal(report["account"]["max_equity_drawdown"])
+    # Every completed trade's close is on the curve, at its new balance, so the flat
+    # stretch until the next trade is drawn flat.
+    points = {p["t"]: p for p in curve}
+    balance = Decimal("10000.00")
+    closed = [t for t in report["trades"] if t["state"] == "CLOSED"]
+    for trade in sorted(closed, key=lambda t: (t["exit_ts_ms"], t["id"])):
+        balance += Decimal(trade["pnl"])
+        assert trade["exit_ts_ms"] in points
+    assert Decimal(curve[-1]["balance"]) == balance or report["performance"]["open_at_end"]
 
 
 def test_trade_cohort_matches_a_tick_by_tick_walk(

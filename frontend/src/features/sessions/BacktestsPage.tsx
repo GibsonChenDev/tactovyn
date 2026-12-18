@@ -1,7 +1,8 @@
 import { useQuery } from '@tanstack/react-query'
-import { Copy, DatabaseZap, LineChart, Plus, Search, SearchX } from 'lucide-react'
+import { ChartNoAxesCombined, Copy, DatabaseZap, LineChart, Plus, Search, SearchX } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
+import { formatSigned, pnlClass } from '@/features/trading/format'
 import { api, type BacktestSession } from '@/shared/api/client'
 import { cn } from '@/shared/lib/cn'
 import { formatDateTime } from '@/shared/lib/time'
@@ -51,6 +52,8 @@ export function BacktestsPage() {
   const sessions = useQuery({ queryKey: ['sessions'], queryFn: api.sessions, staleTime: 0 })
   const datasets = useQuery({ queryKey: ['datasets'], queryFn: api.datasets })
   const strategies = useQuery({ queryKey: ['strategies'], queryFn: api.strategies })
+  const results = useQuery({ queryKey: ['session-results'], queryFn: api.sessionResults, staleTime: 0 })
+  const resultById = useMemo(() => new Map(results.data?.map((r) => [r.session_id, r])), [results.data])
   const [filters, setFilters] = useState(NO_FILTERS)
   const [dialog, setDialog] = useState<DialogState | null>(null)
   const setFilter = (key: keyof Filters, value: string) => setFilters((f) => ({ ...f, [key]: value }))
@@ -178,7 +181,7 @@ export function BacktestsPage() {
                     <Th>模式</Th>
                     <Th className="text-right whitespace-nowrap">已實現報酬</Th>
                     <Th>狀態</Th>
-                    <Th className="w-[120px]" />
+                    <Th className="w-[150px]" />
                   </tr>
                 </thead>
                 <tbody>
@@ -212,8 +215,8 @@ export function BacktestsPage() {
                       </Td>
                       <Td className="font-medium whitespace-nowrap">{session.symbol}</Td>
                       <Td className="whitespace-nowrap text-muted">{MODE_LABEL[session.mode]}</Td>
-                      <Td className="tabular text-right text-faint">
-                        <span title="尚無已完成的交易">—</span>
+                      <Td className="tabular text-right whitespace-nowrap" data-testid="session-return">
+                        <RealisedReturn result={resultById.get(session.id)} />
                       </Td>
                       <Td>
                         <span className="inline-flex h-6 items-center rounded-sm bg-elevated px-2 text-xs whitespace-nowrap text-muted">
@@ -225,6 +228,13 @@ export function BacktestsPage() {
                           <Button size="sm" onClick={() => void navigate(`/sessions/${session.id}`)}>
                             {session.state === 'CREATED' || session.state === 'DRAFT' ? '開啟' : '繼續'}
                           </Button>
+                          {resultById.has(session.id) ? (
+                            <IconButton label="報表" className="size-7" onClick={() => void navigate(`/sessions/${session.id}/report`)} data-testid="session-report">
+                              <ChartNoAxesCombined size={14} />
+                            </IconButton>
+                          ) : (
+                            <span className="size-7" />
+                          )}
                           <IconButton label="複製設定，建立新的回測" className="size-7" onClick={() => openCopy(session)} data-testid="copy-session">
                             <Copy size={14} />
                           </IconButton>
@@ -259,8 +269,28 @@ function Th({ children, className }: { children?: React.ReactNode; className?: s
   return <th className={cn('px-3 py-2.5 font-medium first:pl-4', className)}>{children}</th>
 }
 
-function Td({ children, className }: { children?: React.ReactNode; className?: string }) {
-  return <td className={cn('px-3 py-2.5', className)}>{children}</td>
+function Td({ children, className, ...props }: React.TdHTMLAttributes<HTMLTableCellElement>) {
+  return (
+    <td className={cn('px-3 py-2.5', className)} {...props}>
+      {children}
+    </td>
+  )
+}
+
+/** Realised return of a backtest with completed trades; a dash until there is one. */
+function RealisedReturn({ result }: { result: { closed: number; return_pct: string } | undefined }) {
+  if (!result || result.closed === 0) {
+    return (
+      <span className="text-faint" title={result ? '尚無已完成的交易' : '自動回測完成後才有結果'}>
+        —
+      </span>
+    )
+  }
+  return (
+    <span className={pnlClass(result.return_pct)} title={`${result.closed} 筆已完成交易`}>
+      {formatSigned(result.return_pct, '%')}
+    </span>
+  )
 }
 
 interface FilterSelectProps {

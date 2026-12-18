@@ -23,6 +23,30 @@ export function scrollChartsTo(utcMs: number): void {
   }
 }
 
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** Like `scrollChartsTo`, for a moment that may be older than the bars loaded so far:
+ *  keeps scrolling back, which makes each chart load older pages, until the moment is
+ *  on every chart or nothing older arrives. */
+export async function locateOnCharts(utcMs: number, isCurrent: () => boolean = () => true): Promise<void> {
+  for (let attempt = 0; attempt < 40 && isCurrent(); attempt++) {
+    const firsts = [...charts.values()].map((chart) => chart.getDataList()[0]?.timestamp)
+    const ready = firsts.length > 0 && firsts.every((first) => first !== undefined)
+    if (ready && firsts.every((first) => (first as number) <= utcMs)) {
+      scrollChartsTo(utcMs)
+      return
+    }
+    if (ready) {
+      for (const chart of charts.values()) {
+        const first = chart.getDataList()[0]?.timestamp
+        if (first !== undefined && first > utcMs) chart.scrollToTimestamp(first, 0)
+      }
+    }
+    await wait(250)
+  }
+  if (isCurrent()) scrollChartsTo(utcMs)
+}
+
 // Development builds expose the chart instances so end-to-end tests can compare what is
 // drawn with what the API serves. Production builds do not include this.
 if (import.meta.env.DEV) {

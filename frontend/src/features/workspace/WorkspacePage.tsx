@@ -1,11 +1,11 @@
 import * as Popover from '@radix-ui/react-popover'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowLeft, Moon, ReceiptText, Sun, TriangleAlert, X } from 'lucide-react'
+import { ArrowLeft, ChartNoAxesCombined, Moon, ReceiptText, Sun, TriangleAlert, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { AutoRunBar } from '@/features/auto/AutoRunBar'
 import { useAutoJob } from '@/features/auto/useAutoJob'
-import { scrollChartsTo } from '@/features/chart/chartRegistry'
+import { locateOnCharts, scrollChartsTo } from '@/features/chart/chartRegistry'
 import { useDrawings, type ChartId } from '@/features/chart/drawings'
 import type { Timeframe } from '@/features/chart/timeframes'
 import { ReplayControls } from '@/features/replay/ReplayControls'
@@ -199,6 +199,17 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
   const setMaximized = useWorkspace((s) => s.setMaximized)
   const activeTool = useDrawings((s) => s.activeTool)
   const drawings = useDrawingPersistence(session.id)
+  // Opened from a report row: bring that moment into view once the charts have their bars.
+  const [searchParams] = useSearchParams()
+  const locateAt = Number(searchParams.get('at'))
+  useEffect(() => {
+    if (!Number.isFinite(locateAt) || locateAt <= 0) return
+    let current = true
+    void locateOnCharts(locateAt, () => current)
+    return () => {
+      current = false
+    }
+  }, [locateAt])
 
   const strategyTimeframes: Record<ChartId, Timeframe> = {
     anchor: config.anchor_timeframe as Timeframe,
@@ -283,7 +294,17 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
         {config.strategy_status === 'PROVISIONAL' ? <ProvisionalBadge /> : null}
         {dataset ? <DataBadge dataset={dataset} /> : null}
         {notices.length ? <Notices session={session} /> : null}
-        <div className="ml-auto flex shrink-0 items-center">
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          {session.mode === 'MANUAL' || session.state === 'COMPLETED' ? (
+            <Link
+              to={`/sessions/${session.id}/report`}
+              data-testid="open-report"
+              className="flex h-8 items-center gap-1.5 rounded-md border border-border-strong px-2.5 text-xs whitespace-nowrap text-text transition-colors duration-150 hover:bg-hover"
+            >
+              <ChartNoAxesCombined size={15} />
+              報表
+            </Link>
+          ) : null}
           <IconButton label={theme === 'dark' ? '切換為淺色主題' : '切換為深色主題'} onClick={toggleTheme} data-testid="theme-toggle">
             {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
           </IconButton>

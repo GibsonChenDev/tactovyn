@@ -45,6 +45,8 @@ Cohort = Literal["SIGNALS", "TRADES"]
 _TICK_WINDOW_MS = 6 * 60 * 60 * 1000
 #: The curve sent to the screen has at most about this many points. Statistics never use it.
 CURVE_BUCKETS = 600
+#: Exposure is sampled every minute; a longer silence means nothing was open.
+CURVE_PAUSE_MS = 5 * 60 * 1000
 MAX_COMPARABLE = 5
 
 
@@ -173,7 +175,9 @@ class Report:
 
 def _curve(db: Session, session: BacktestSession, start_ms: int, initial: int) -> list[CurvePoint]:
     """The equity curve thinned for drawing. Each bucket keeps its first, lowest, highest
-    and last equity in time order, so the peaks and troughs on screen are the real ones."""
+    and last equity in time order, so the peaks and troughs on screen are the real ones.
+    Samples next to a change of balance or to a pause in exposure are always kept, so a
+    trade's close and the flat stretch after it are drawn where they happened."""
     rows = db.execute(
         select(
             EquitySampleRow.ts_utc_ms, EquitySampleRow.balance_units, EquitySampleRow.equity_units
@@ -181,17 +185,24 @@ def _curve(db: Session, session: BacktestSession, start_ms: int, initial: int) -
         .where(EquitySampleRow.session_id == session.id)
         .order_by(EquitySampleRow.ts_utc_ms, EquitySampleRow.id)
     ).all()
-    points = [CurvePoint(start_ms, initial, initial)]
-    if not rows:
-        return points
+    keep: set[int] = set()
+    for index in range(1, len(rows)):
+        before, after = rows[index - 1], rows[index]
+        if after[1] != before[1] or after[0] - before[0] > CURVE_PAUSE_MS:
+            keep.update((index - 1, index))
     size = max(1, -(-len(rows) // CURVE_BUCKETS))
     for offset in range(0, len(rows), size):
-        bucket = rows[offset : offset + size]
-        low = min(range(len(bucket)), key=lambda i: bucket[i][2])
-        high = max(range(len(bucket)), key=lambda i: bucket[i][2])
-        for index in sorted({0, low, high, len(bucket) - 1}):
-            ts, balance, equity = bucket[index]
-            points.append(CurvePoint(int(ts), int(balance), int(equity)))
+        bucket = range(offset, min(offset + size, len(rows)))
+        keep.update(
+            (
+                bucket[0],
+                min(bucket, key=lambda i: rows[i][2]),
+                max(bucket, key=lambda i: rows[i][2]),
+                bucket[-1],
+            )
+        )
+    points = [CurvePoint(start_ms, initial, initial)]
+    points += [CurvePoint(int(rows[i][0]), int(rows[i][1]), int(rows[i][2])) for i in sorted(keep)]
     return points
 
 
