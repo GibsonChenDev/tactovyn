@@ -2,7 +2,7 @@ import { ChevronDown, ChevronUp } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { SignalsTab } from '@/features/strategy/SignalsTab'
 import { countSignals } from '@/features/strategy/setupRows'
-import type { Order, StrategyState, Trade, Trading } from '@/shared/api/client'
+import type { Order, SignalIntent, StrategyState, Trade, Trading } from '@/shared/api/client'
 import { cn } from '@/shared/lib/cn'
 import { formatDateTime } from '@/shared/lib/time'
 import { Button } from '@/shared/ui/Button'
@@ -20,6 +20,8 @@ interface TradingPanelProps {
   /** What the strategy has reported up to the replay clock. */
   strategy: StrategyState | undefined
   strategyError: Error | null
+  /** Automatic backtests: what the execution policy did with each signal. */
+  intents?: SignalIntent[]
   open: boolean
   onOpenChange: (open: boolean) => void
   /** Scroll the charts to a moment. */
@@ -42,7 +44,7 @@ function Empty({ children }: { children: ReactNode }) {
 type Confirm = { kind: 'close'; trade: Trade } | { kind: 'cancel'; order: Order }
 
 /** Positions, orders, finished trades and strategy signals of the session, under the charts. */
-export function TradingPanel({ trading, strategy, strategyError, open, onOpenChange, onLocate, completed }: TradingPanelProps) {
+export function TradingPanel({ trading, strategy, strategyError, intents, open, onOpenChange, onLocate, completed }: TradingPanelProps) {
   const [tab, setTab] = useState<Tab>('positions')
   const [confirm, setConfirm] = useState<Confirm | null>(null)
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null)
@@ -119,7 +121,7 @@ export function TradingPanel({ trading, strategy, strategyError, open, onOpenCha
       {open ? (
         <div className="tabular h-[168px] overflow-auto border-t border-border text-xs text-text" role="tabpanel">
           {tab === 'signals' ? (
-            <SignalsTab state={strategy} error={strategyError} onLocate={onLocate} />
+            <SignalsTab state={strategy} error={strategyError} intents={intents} orders={data?.orders} completed={completed} onLocate={onLocate} />
           ) : trading.error && !data ? (
             <Empty>無法載入帳戶：{trading.error.message}</Empty>
           ) : tab === 'positions' ? (

@@ -10,7 +10,7 @@ export const MODE_DESCRIPTION: Record<SessionMode, string> = {
 const STATE_LABEL: Record<string, string> = {
   CREATED: '尚未開始',
   DRAFT: '尚未執行',
-  RUNNING: '進行中',
+  RUNNING: '執行中',
   PAUSED: '已暫停',
   QUEUED: '排隊中',
   COMPLETED: '已完成',

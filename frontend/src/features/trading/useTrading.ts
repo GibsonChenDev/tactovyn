@@ -42,7 +42,6 @@ export function useTrading(session: BacktestSession, replay: Replay): TradingApi
   const query = useQuery({
     queryKey: ['trading', session.id],
     queryFn: async () => (await api.trading(session.id)).trading,
-    enabled: session.mode === 'MANUAL',
     staleTime: Infinity, // replay steps and commands keep it current
   })
 

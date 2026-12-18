@@ -3,6 +3,8 @@ import { useQuery } from '@tanstack/react-query'
 import { ArrowLeft, Moon, ReceiptText, Sun, TriangleAlert, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
+import { AutoRunBar } from '@/features/auto/AutoRunBar'
+import { useAutoJob } from '@/features/auto/useAutoJob'
 import { scrollChartsTo } from '@/features/chart/chartRegistry'
 import { useDrawings, type ChartId } from '@/features/chart/drawings'
 import type { Timeframe } from '@/features/chart/timeframes'
@@ -208,6 +210,15 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
   useWorkspaceShortcuts(replay)
   const manual = session.mode === 'MANUAL'
   const trading = useTrading(session, replay)
+  const autoRun = useAutoJob(session)
+  const intents = useQuery({
+    queryKey: ['intents', session.id],
+    queryFn: () => api.intents(session.id),
+    enabled: session.mode === 'AUTO' && session.state === 'COMPLETED',
+    staleTime: Infinity,
+  })
+  // An automatic backtest shows its account and trades once it has a result.
+  const showAccount = manual || session.state === 'COMPLETED'
   const ticketOpen = useWorkspace((s) => s.ticketOpen)
   const panelOpen = useWorkspace((s) => s.panelOpen)
   const setPanelOpen = useWorkspace((s) => s.setPanelOpen)
@@ -218,8 +229,8 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
   const draftLines = useTradingUi((s) => s.draftLines)
   const selectedTradeId = useTradingUi((s) => s.selectedTradeId)
   const tradeLayer = useMemo(
-    () => (manual ? buildTradeLayer(trading.data, draftLines, selectedTradeId) : EMPTY_LAYER),
-    [manual, trading.data, draftLines, selectedTradeId],
+    () => (showAccount ? buildTradeLayer(trading.data, draftLines, selectedTradeId) : EMPTY_LAYER),
+    [showAccount, trading.data, draftLines, selectedTradeId],
   )
   const strategyState = useStrategyState(session.id)
   const showStructure = useWorkspace((s) => s.structure)
@@ -284,9 +295,11 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
           <ReplayControls session={session} replay={replay} />
         ) : (
           <div className="tabular flex shrink-0 items-center gap-2 px-1 text-xs whitespace-nowrap" data-testid="replay-position">
-            <span className="text-faint">起點</span>
+            <span className="text-faint">{session.state === 'COMPLETED' ? '迄點' : '起點'}</span>
             <span className="font-medium text-text">{formatDateTime(session.cursor_utc_ms)}</span>
-            <span className="rounded-sm bg-elevated px-1.5 py-0.5 text-[11px] text-muted">{stateLabel(session.state)}</span>
+            <span className="rounded-sm bg-elevated px-1.5 py-0.5 text-[11px] text-muted" data-testid="auto-session-state">
+              {stateLabel(session.state)}
+            </span>
           </div>
         )}
         <div className="mx-1 h-4 w-px shrink-0 bg-border" />
@@ -343,11 +356,7 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
         ) : null}
       </div>
 
-      {session.mode === 'AUTO' && !datasetMissing ? (
-        <p className="shrink-0 border-b border-border bg-bg px-3 py-1.5 text-xs text-muted" data-testid="not-started-note">
-          自動回測尚未執行，圖表只顯示起日 {config.start_date} 之前的歷史。執行功能開發中。
-        </p>
-      ) : null}
+      {session.mode === 'AUTO' && !datasetMissing ? <AutoRunBar session={session} run={autoRun} /> : null}
 
       <div className="relative flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">
@@ -382,13 +391,14 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
               )}
             </main>
           </div>
-          {manual && !datasetMissing ? (
+          {showAccount && !datasetMissing ? (
             <>
             <AccountBar account={trading.data?.account} />
             <TradingPanel
               trading={trading}
               strategy={strategyState.data}
               strategyError={strategyState.error}
+              intents={session.mode === 'AUTO' ? intents.data : undefined}
               open={panelOpen}
               onOpenChange={setPanelOpen}
               onLocate={scrollChartsTo}

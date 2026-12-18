@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
-import type { StrategyState } from '@/shared/api/client'
+import { ORDER_STATE_LABEL, orderReason } from '@/features/trading/labels'
+import type { Order, SignalIntent, StrategyState } from '@/shared/api/client'
 import { cn } from '@/shared/lib/cn'
 import { formatDateTime } from '@/shared/lib/time'
 import { buildSetupRows, type SetupRow } from './setupRows'
@@ -9,9 +10,10 @@ const th = 'sticky top-0 z-[1] bg-surface px-3 py-1.5 text-left text-[11px] font
 const td = 'px-3 py-1.5 whitespace-nowrap'
 const num = 'text-right'
 
-function Outcome({ row }: { row: SetupRow }) {
+function Outcome({ row, completed }: { row: SetupRow; completed: boolean }) {
   if (row.outcome === 'SIGNAL') return <span className="font-medium text-accent">已出訊號</span>
   if (row.outcome === 'WAITING') {
+    if (completed) return <span className="text-faint">回測結束時仍在等待，未出訊號</span>
     return (
       <span className="text-text">
         等待次週期 CHoCH
@@ -22,16 +24,47 @@ function Outcome({ row }: { row: SetupRow }) {
   return <span className="text-faint">{row.outcome === 'EXPIRED' ? '已到期，未出訊號' : '被新的候選取代'}</span>
 }
 
+/** What the execution policy did with a signal, in an automatic backtest. */
+function AutoOrder({ intent, order }: { intent: SignalIntent | undefined; order: Order | undefined }) {
+  if (!intent) return <span className="text-faint">—</span>
+  if (intent.outcome === 'REJECTED') {
+    return (
+      <span className="text-warning" title={intent.reason_message ?? undefined}>
+        未下單：{intent.reason_message ?? intent.reason_code}
+      </span>
+    )
+  }
+  return (
+    <span className="text-text">
+      委託 #{intent.order_id}
+      {order ? (
+        <span className="ml-1.5 text-faint">
+          {ORDER_STATE_LABEL[order.state]}
+          {order.state !== 'FILLED' && order.reason ? `（${orderReason(order)}）` : ''}
+        </span>
+      ) : null}
+    </span>
+  )
+}
+
 interface SignalsTabProps {
   state: StrategyState | undefined
   error: Error | null
+  /** Automatic backtests only: one entry per signal. */
+  intents?: SignalIntent[]
+  orders?: Order[]
+  /** The backtest has reached its end date. */
+  completed: boolean
   /** Scroll the charts to a moment. */
   onLocate: (utcMs: number) => void
 }
 
 /** Every setup the strategy has started up to the replay clock, and what became of it. */
-export function SignalsTab({ state, error, onLocate }: SignalsTabProps) {
+export function SignalsTab({ state, error, intents, orders, completed, onLocate }: SignalsTabProps) {
   const rows = useMemo(() => buildSetupRows(state), [state])
+  const intentBySignal = useMemo(() => new Map((intents ?? []).map((intent) => [intent.signal_id, intent])), [intents])
+  const orderById = useMemo(() => new Map((orders ?? []).map((order) => [order.id, order])), [orders])
+  const automatic = intents !== undefined
   if (!state) {
     return <p className="px-3 py-6 text-center text-xs text-faint">{error ? `無法載入策略狀態：${error.message}` : '載入策略狀態中…'}</p>
   }
@@ -46,10 +79,10 @@ export function SignalsTab({ state, error, onLocate }: SignalsTabProps) {
             暖機中：已確認的高低點還不足兩組，暫時不會出現候選
           </span>
         ) : (
-          <span data-testid="strategy-running">偵測中 · 只使用已收線的 K 線</span>
+          <span data-testid="strategy-running">{completed ? '已跑完整段期間' : '偵測中'} · 只使用已收線的 K 線</span>
         )}
         {state.strategy_status === 'PROVISIONAL' ? <span className="text-warning">暫定規則，未校準，僅供研究</span> : null}
-        <span className="text-faint">訊號是結構事實，不會自動下單</span>
+        <span className="text-faint">{automatic ? '每個訊號依設定的規則最多下一張市價單' : '訊號是結構事實，不會自動下單'}</span>
       </p>
       {rows.length === 0 ? (
         <p className="px-3 py-6 text-center text-xs text-faint" data-testid="signals-empty">
@@ -67,6 +100,7 @@ export function SignalsTab({ state, error, onLocate }: SignalsTabProps) {
               <th className={cn(th, num)}>CHoCH 價位</th>
               <th className={cn(th, num)}>訊號收盤</th>
               <th className={cn(th, num)}>結構停損參考</th>
+              {automatic ? <th className={th}>自動委託</th> : null}
             </tr>
           </thead>
           <tbody>
@@ -85,12 +119,24 @@ export function SignalsTab({ state, error, onLocate }: SignalsTabProps) {
                   {row.otherLevelBroken ? <span className="ml-1.5 text-faint">另一側也被突破</span> : null}
                 </td>
                 <td className={td}>
-                  <Outcome row={row} />
+                  <Outcome row={row} completed={completed} />
                 </td>
                 <td className={td}>{row.resolvedAtUtcMs ? formatDateTime(row.resolvedAtUtcMs) : '—'}</td>
                 <td className={cn(td, num)}>{row.chochLevel ?? '—'}</td>
                 <td className={cn(td, num)}>{row.signalClose ?? '—'}</td>
                 <td className={cn(td, num)}>{row.stopReference ?? '—'}</td>
+                {automatic ? (
+                  <td className={td} data-testid="signal-intent">
+                    {row.outcome === 'SIGNAL' ? (
+                      <AutoOrder
+                        intent={intentBySignal.get(`${row.setupId}:SIGNAL_READY`)}
+                        order={orderById.get(intentBySignal.get(`${row.setupId}:SIGNAL_READY`)?.order_id ?? -1)}
+                      />
+                    ) : (
+                      <span className="text-faint">—</span>
+                    )}
+                  </td>
+                ) : null}
               </tr>
             ))}
           </tbody>

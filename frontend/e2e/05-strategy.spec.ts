@@ -44,8 +44,8 @@ async function drawn(page: Page, chartId: 'anchor' | 'confirm'): Promise<string[
   }, chartId)
 }
 
-/** What a chart showing `timeframe` should draw for these events (the latest 120 swings
- * and 40 levels and signals; older ones stay in the table only). */
+/** What a chart showing `timeframe` should draw for these events (the latest 600 swings
+ * and 300 levels and signals; older ones stay in the table only). */
 function expected(events: ServerEvent[], timeframe: string): string[] {
   const swings: string[] = []
   const levels: string[] = []
@@ -56,7 +56,7 @@ function expected(events: ServerEvent[], timeframe: string): string[] {
     else if (event.type === 'SWING_CONFIRMED') swings.push(`swing-${event.id}`)
     else if (event.type === 'ANCHOR_SETUP' || event.type === 'CHOCH_CONFIRMED') levels.push(`level-${event.id}`)
   }
-  return [...swings.slice(-120), ...levels.slice(-40), ...signals.slice(-40)].sort()
+  return [...swings.slice(-600), ...levels.slice(-300), ...signals.slice(-300)].sort()
 }
 
 const count = (events: ServerEvent[], type: string) => events.filter((event) => event.type === type).length

@@ -130,6 +130,8 @@ export interface Order {
   submitted_at_ms: number
   resolved_at_ms: number | null
   trade_id: number | null
+  source: 'MANUAL' | 'AUTO'
+  signal_id: string | null
 }
 
 export interface Trade {
@@ -216,6 +218,42 @@ export interface StrategyState {
   warming_up: boolean
   waiting_setups: WaitingSetup[]
   events: StrategyEvent[]
+}
+
+export type JobState = 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'CANCELLED' | 'FAILED'
+
+export interface AutoJob {
+  state: JobState
+  attempt: number
+  /** Replay time the run has reached. */
+  progress_utc_ms: number
+  start_utc_ms: number
+  end_exclusive_utc_ms: number
+  /** Share of the period covered, 0–100, as measured by the run. */
+  progress_pct: number
+  cancel_requested: boolean
+  error_code: string | null
+  error_message: string | null
+  queued_at: string
+  started_at: string | null
+  finished_at: string | null
+}
+
+export interface JobResponse {
+  session: BacktestSession
+  /** Null when the session has never been run. */
+  job: AutoJob | null
+}
+
+/** What the execution policy did with one signal of an automatic backtest. */
+export interface SignalIntent {
+  signal_id: string
+  at_utc_ms: number
+  side: 'BUY' | 'SELL'
+  outcome: 'ORDER' | 'REJECTED'
+  order_id: number | null
+  reason_code: string | null
+  reason_message: string | null
 }
 
 export interface TradingResponse {
@@ -403,6 +441,10 @@ export const api = {
   advance: (id: string, request: AdvanceRequest) =>
     send<AdvanceResult>('POST', `/api/v1/sessions/${id}/advance`, request),
   trading: (id: string) => getJson<TradingResponse>(`/api/v1/sessions/${id}/trading`),
+  job: (id: string) => getJson<JobResponse>(`/api/v1/sessions/${id}/job`),
+  runSession: (id: string) => send<JobResponse>('POST', `/api/v1/sessions/${id}/run`),
+  cancelJob: (id: string) => send<JobResponse>('POST', `/api/v1/sessions/${id}/job/cancel`),
+  intents: (id: string) => getJson<SignalIntent[]>(`/api/v1/sessions/${id}/intents`),
   strategyState: (id: string) => getJson<StrategyState>(`/api/v1/sessions/${id}/strategy`),
   previewOrder: (id: string, draft: OrderDraft) =>
     send<PreviewResponse>('POST', `/api/v1/sessions/${id}/orders/preview`, draft),

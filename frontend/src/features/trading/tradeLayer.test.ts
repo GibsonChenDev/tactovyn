@@ -49,6 +49,8 @@ function order(overrides: Partial<Order>): Order {
     submitted_at_ms: 500,
     resolved_at_ms: null,
     trade_id: null,
+    source: 'MANUAL',
+    signal_id: null,
     ...overrides,
   }
 }

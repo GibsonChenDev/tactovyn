@@ -41,8 +41,8 @@ export interface StructureLayer {
 export const EMPTY_STRUCTURE: StructureLayer = { swings: [], levels: [], signals: [] }
 
 /** Only the most recent structure is drawn; the Signals table lists everything. */
-const MAX_SWINGS = 120
-const MAX_SETUPS = 40
+const MAX_SWINGS = 600
+const MAX_SETUPS = 300
 
 export const DIRECTION_LABEL = { LONG: '多', SHORT: '空' } as const
 

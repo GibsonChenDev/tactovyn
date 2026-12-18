@@ -102,7 +102,8 @@ test.describe.serial('backtests: create, list, copy', () => {
     await page.getByTestId('form-submit').click()
 
     await expect(page.getByTestId('session-mode')).toHaveText('自動回測')
-    await expect(page.getByTestId('not-started-note')).toContainText('自動回測尚未執行')
+    await expect(page.getByTestId('auto-run')).toHaveAttribute('data-state', 'NONE')
+    await expect(page.getByTestId('auto-run')).toContainText('尚未執行')
     await chartsReady(page)
     const id = await page.getByTestId('workspace').getAttribute('data-session-id')
     const saved = await (await page.request.get(`/api/v1/sessions/${id}`)).json()

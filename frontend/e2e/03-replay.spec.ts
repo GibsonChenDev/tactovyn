@@ -247,7 +247,7 @@ test('space and arrow keys are left alone in form controls and dialogs', async (
 test('an auto session has no replay controls', async ({ page }) => {
   const session = await createSession(page, { mode: 'AUTO' })
   await page.goto(`/sessions/${session.id}`)
-  await expect(page.getByTestId('not-started-note')).toBeVisible()
+  await expect(page.getByTestId('auto-start')).toBeVisible()
   await expect(page.getByTestId('replay-controls')).toHaveCount(0)
 })
 
