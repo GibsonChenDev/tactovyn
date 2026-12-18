@@ -5,21 +5,22 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
+from app.paths import default_data_dir, default_frontend_dist
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="TACTOVYN_", env_file=".env", extra="ignore")
 
     # Local application data: the SQLite database lives here on desktop installs.
-    data_dir: Path = _REPO_ROOT / "data"
-    market_data_dir: Path = _REPO_ROOT / "data" / "market"
+    data_dir: Path = Field(default_factory=default_data_dir)
+    market_data_dir: Path = Field(default_factory=lambda: default_data_dir() / "market")
     # Empty means SQLite at <data_dir>/tactovyn.db. Cloud deployments set a PostgreSQL URL.
     database_url: str = ""
     # Directory of the built SPA; served by the API when it exists (single-origin deploy).
-    frontend_dist_dir: Path = _REPO_ROOT / "frontend" / "dist"
+    frontend_dist_dir: Path = Field(default_factory=default_frontend_dist)
     # Run queued automatic backtests inside this process. A deployment with a separate
     # worker process (`tactovyn worker`) turns this off for the API.
     auto_worker: bool = True

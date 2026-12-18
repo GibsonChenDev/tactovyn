@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from alembic.config import Config
 from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 
 from alembic import command
-
-_BACKEND_ROOT = Path(__file__).resolve().parents[3]
+from app.paths import bundle_root
 
 
 def make_engine(database_url: str) -> Engine:
@@ -34,7 +31,8 @@ def make_session_factory(engine: Engine) -> sessionmaker[Session]:
 
 def run_migrations(database_url: str) -> None:
     """Bring the schema to the latest revision. Safe to call on every start."""
-    config = Config(str(_BACKEND_ROOT / "alembic.ini"))
-    config.set_main_option("script_location", str(_BACKEND_ROOT / "alembic"))
+    root = bundle_root()
+    config = Config(str(root / "alembic.ini"))
+    config.set_main_option("script_location", str(root / "alembic"))
     config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
     command.upgrade(config, "head")

@@ -1,0 +1,74 @@
+# Builds the Windows desktop program and proves the bundle works before publishing it.
+#
+# Runs on every version tag (v*) and on demand from the Actions page. The result is a zip
+# with Tactovyn.exe and its files: unzip anywhere and run Tactovyn.exe. Market data is not
+# part of it; each user downloads their own from inside the program.
+name: windows-build
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build the web UI
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install the backend
+        working-directory: backend
+        run: uv sync --frozen --group desktop
+
+      - name: Build the program
+        working-directory: backend
+        run: uv run pyinstaller packaging/tactovyn.spec --noconfirm
+
+      # The built program itself: start, serve the page, seed generated data, run an
+      # automatic backtest and read its report. No window is opened.
+      - name: Check the built program
+        shell: pwsh
+        run: |
+          $data = Join-Path $env:RUNNER_TEMP "tactovyn-smoke"
+          $run = Start-Process -FilePath "backend/dist/Tactovyn/Tactovyn.exe" `
+            -ArgumentList "--smoke", "--seed", "--data-dir", $data -Wait -PassThru
+          if (Test-Path "$data/smoke.json") { Get-Content "$data/smoke.json" }
+          if (Test-Path "$data/logs/tactovyn.log") { Get-Content "$data/logs/tactovyn.log" -Tail 60 }
+          if ($run.ExitCode -ne 0) { throw "the built program failed its check (exit $($run.ExitCode))" }
+
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive -Path backend/dist/Tactovyn -DestinationPath Tactovyn-windows-x64.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tactovyn-windows-x64
+          path: Tactovyn-windows-x64.zip
+          if-no-files-found: error
+
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: gh release create "${{ github.ref_name }}" Tactovyn-windows-x64.zip --title "Tactovyn ${{ github.ref_name }}" --generate-notes
