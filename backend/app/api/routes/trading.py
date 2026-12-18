@@ -291,7 +291,7 @@ def trading_out(view: trading.TradingView) -> TradingOut:
     quote = account.last_quote
     equity = (
         engine.equity_units(quote.bid, quote.ask) if quote is not None else account.balance_units
-    )
+    ) + view.end_unrealized_units
     used = engine.used_margin_units()
     open_risk = engine.open_risk_units()
     budget = int(max(account.balance_units, 0) * engine.risk_pct / 100)

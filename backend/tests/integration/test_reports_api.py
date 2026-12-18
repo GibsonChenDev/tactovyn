@@ -184,6 +184,7 @@ def test_performance_matches_the_trades_added_up_by_hand(
     unrealised = sum(Decimal(t["end_unrealized_pnl"] or 0) for t in book["trades"])
     assert Decimal(account["unrealized"]) == unrealised
     assert Decimal(account["equity"]) == Decimal(account["balance"]) + unrealised
+    assert account["equity"] == book["account"]["equity"]  # the workspace shows the same
     for name in ("max_equity_drawdown", "max_balance_drawdown", "max_equity_drawdown_pct"):
         assert account[name] == book["account"][name]
 

@@ -7,9 +7,10 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api.deps import ensure_local_user
-from app.api.routes import auto, market, reports, sessions, strategy, trading
+from app.api.routes import auto, data, market, reports, sessions, strategy, trading
 from app.application.auto import Worker
 from app.application.errors import AppError
+from app.application.market_data import DownloadManager
 from app.config import Settings, get_settings
 from app.infrastructure.db.engine import make_engine, make_session_factory, run_migrations
 from app.infrastructure.marketdata.reader import MarketDataStore
@@ -21,6 +22,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         title="Tactovyn API", version="0.1.0", docs_url="/api/docs", openapi_url="/api/openapi.json"
     )
     app.state.market_store = MarketDataStore(settings.market_data_dir)
+
+    if settings.data_download:
+        app.state.download_manager = DownloadManager(
+            app.state.market_store,
+            settings.market_data_dir,
+            settings.data_dir / "raw" / "exness",
+        )
 
     database_url = settings.resolved_database_url
     run_migrations(database_url)
@@ -41,6 +49,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"status": "ok"}
 
     app.include_router(auto.router)
+    app.include_router(data.router)
     app.include_router(market.router)
     app.include_router(reports.router)
     app.include_router(sessions.router)

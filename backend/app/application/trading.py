@@ -12,7 +12,7 @@ from decimal import Decimal
 from fractions import Fraction
 from typing import Any, Literal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.application import commands
@@ -86,6 +86,9 @@ class TradingView:
     trades: list[TradeRow]
     #: True when this command id had already been applied and nothing changed now.
     replayed: bool = False
+    #: Unrealised result of trades left open when the period ended. They are no longer
+    #: live positions of the engine, but they are still part of the account's equity.
+    end_unrealized_units: int = 0
 
 
 def initial_balance_units(config: SessionConfig, spec: InstrumentSpec) -> int:
@@ -258,7 +261,12 @@ def _view(
             .limit(MAX_ROWS)
         )
     )
-    return TradingView(session, engine.spec, engine, orders, trades, replayed)
+    left_open = db.scalar(
+        select(func.sum(TradeRow.end_unrealized_units)).where(
+            TradeRow.session_id == session.id, TradeRow.state == "OPEN_AT_BACKTEST_END"
+        )
+    )
+    return TradingView(session, engine.spec, engine, orders, trades, replayed, int(left_open or 0))
 
 
 def view(db: Session, store: MarketDataStore, owner: User, session_id: str) -> TradingView:

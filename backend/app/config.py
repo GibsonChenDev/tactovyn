@@ -23,6 +23,9 @@ class Settings(BaseSettings):
     # Run queued automatic backtests inside this process. A deployment with a separate
     # worker process (`tactovyn worker`) turns this off for the API.
     auto_worker: bool = True
+    # Let the user download Exness tick history from inside the application. The cloud
+    # report service holds no market data and turns this off.
+    data_download: bool = True
 
     @property
     def resolved_database_url(self) -> str:

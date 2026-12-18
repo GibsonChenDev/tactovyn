@@ -6,6 +6,7 @@ import { DISPLAY_TIME_ZONE, formatDate } from '@/shared/lib/time'
 import { useTheme } from '@/shared/theme/theme'
 import { CandleSchemeSwitch } from '@/shared/ui/CandleSchemeSwitch'
 import { Segmented } from '@/shared/ui/Segmented'
+import { DataDownloadPanel } from './DataDownloadPanel'
 
 export function SettingsPage() {
   const theme = useTheme((s) => s.theme)
@@ -42,7 +43,8 @@ export function SettingsPage() {
         </Row>
       </Group>
 
-      <Group title="行情資料" description="資料由指令列下載與匯入，匯入後不會被修改。期間以台北時間顯示。">
+      <Group title="行情資料" description="從 Exness 官方的歷史報價檔下載到這台電腦，只供自己研究使用。匯入後不會被修改；期間以台北時間顯示。">
+        <DataDownloadPanel />
         {datasets.isPending ? (
           <Empty>載入中…</Empty>
         ) : datasets.isError ? (

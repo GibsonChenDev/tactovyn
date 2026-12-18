@@ -105,14 +105,11 @@ export function BacktestsPage() {
         <PageState
           icon={<DatabaseZap size={28} />}
           title="這台電腦還沒有行情資料"
-          body={
-            <>
-              回測需要先下載 Exness 的歷史逐筆報價。目前請用指令下載，例如：
-              <code className="tabular mt-2 block rounded-md border border-border bg-surface px-3 py-2 text-left text-xs text-text">
-                tactovyn data download-exness --symbol EURUSD --first 2026-09 --last 2026-11
-              </code>
-              <span className="mt-2 block">下載完成後重新啟動程式。在程式內直接下載的功能還在開發中。</span>
-            </>
+          body="回測需要先下載 Exness 的歷史逐筆報價。到「設定」選好商品與月份就能下載，完成後不用重新啟動。"
+          action={
+            <Link to="/settings" className="text-[13px] text-accent hover:underline" data-testid="go-download">
+              前往設定下載資料
+            </Link>
           }
         />
       ) : all?.length === 0 ? (

@@ -16,7 +16,7 @@ Rules (spec 02 §4):
 from __future__ import annotations
 
 import datetime as dt
-import io
+import gzip
 import shutil
 import zipfile
 from dataclasses import dataclass
@@ -81,6 +81,7 @@ class ImportRequest:
 
 # A price may deviate from the tick grid by at most this many ticks to count as float noise.
 _GRID_TOLERANCE_TICKS = 1e-3
+_CSV_BLOCK_BYTES = 32 << 20
 
 
 def _read_source(path: Path, spec: InstrumentSpec) -> tuple[I64, I64, I64, int]:
@@ -89,69 +90,93 @@ def _read_source(path: Path, spec: InstrumentSpec) -> tuple[I64, I64, I64, int]:
     Real Exness files contain binary-float artefacts such as ``1.1574200000000001``.
     Those are snapped to the tick grid and counted; a price genuinely between two
     ticks (more than ``_GRID_TOLERANCE_TICKS`` away) rejects the import.
+
+    The file is read in blocks, straight out of the zip: a month of gold is several
+    hundred megabytes of text, which must never sit in memory whole.
     """
-    source: Path | io.BytesIO = path
-    if path.suffix.lower() == ".zip":
-        try:
-            with zipfile.ZipFile(path) as archive:
-                members = [n for n in archive.namelist() if n.lower().endswith(".csv")]
-                if len(members) != 1:
-                    raise DatasetImportError(
-                        f"{path.name}: expected exactly one CSV in the zip, found {len(members)}"
-                    )
-                source = io.BytesIO(archive.read(members[0]))
-        except zipfile.BadZipFile as exc:
-            raise DatasetImportError(f"{path.name}: not a valid zip file") from exc
+    if path.suffix.lower() != ".zip":
+        opener = gzip.open if path.suffix.lower() == ".gz" else open
+        with opener(path, "rb") as source:
+            return _read_stream(source, path.name, spec)
     try:
-        table = pacsv.read_csv(
+        with zipfile.ZipFile(path) as archive:
+            members = [n for n in archive.namelist() if n.lower().endswith(".csv")]
+            if len(members) != 1:
+                raise DatasetImportError(
+                    f"{path.name}: expected exactly one CSV in the zip, found {len(members)}"
+                )
+            with archive.open(members[0]) as member:
+                return _read_stream(member, path.name, spec)
+    except zipfile.BadZipFile as exc:
+        raise DatasetImportError(f"{path.name}: not a valid zip file") from exc
+
+
+def _read_stream(source: object, name: str, spec: InstrumentSpec) -> tuple[I64, I64, I64, int]:
+    ticks_per_unit = float(Decimal(1) / spec.tick_size)
+    too_many_decimals = rf"\.\d{{{spec.price_digits + 1},}}$"
+    ts_parts: list[I64] = []
+    price_parts: dict[str, list[I64]] = {"Bid": [], "Ask": []}
+    noise = 0
+    try:
+        reader = pacsv.open_csv(
             source,
+            read_options=pacsv.ReadOptions(block_size=_CSV_BLOCK_BYTES),
             convert_options=pacsv.ConvertOptions(
                 include_columns=["Timestamp", "Bid", "Ask"],
                 column_types={"Timestamp": pa.string(), "Bid": pa.string(), "Ask": pa.string()},
                 strings_can_be_null=True,
             ),
         )
+        batches = iter(reader)
+        while True:
+            try:
+                batch = next(batches)
+            except StopIteration:
+                break
+            if batch.num_rows == 0:
+                continue
+            stamps = batch.column("Timestamp")
+            if (
+                stamps.null_count
+                or batch.column("Bid").null_count
+                or batch.column("Ask").null_count
+            ):
+                raise DatasetImportError(f"{name}: null values present")
+            if not pc.all(pc.ends_with(stamps, "Z")).as_py():
+                raise DatasetImportError(f"{name}: timestamps must end with 'Z' (explicit UTC)")
+            try:
+                iso = pc.replace_substring(pc.utf8_slice_codeunits(stamps, 0, 23), " ", "T")
+                ts = pc.cast(pc.cast(iso, pa.timestamp("ms")), pa.int64())
+            except pa.ArrowInvalid as exc:
+                raise DatasetImportError(f"{name}: bad timestamp ({exc})") from exc
+            ts_parts.append(ts.to_numpy(zero_copy_only=False).astype(np.int64))
+            noise_rows = np.zeros(batch.num_rows, dtype=bool)
+            for column in ("Bid", "Ask"):
+                text = batch.column(column)
+                try:
+                    values = pc.cast(text, pa.float64()).to_numpy(zero_copy_only=False)
+                except pa.ArrowInvalid as exc:
+                    raise DatasetImportError(f"{name}: {column} is not a number ({exc})") from exc
+                scaled = values * ticks_per_unit
+                points = np.rint(scaled)
+                if bool(np.any(np.abs(scaled - points) > _GRID_TOLERANCE_TICKS)):
+                    raise DatasetImportError(
+                        f"{name}: {column} has prices off the {spec.tick_size} tick grid"
+                    )
+                noise_rows |= pc.match_substring_regex(text, too_many_decimals).to_numpy(
+                    zero_copy_only=False
+                )
+                price_parts[column].append(points.astype(np.int64))
+            noise += int(np.count_nonzero(noise_rows))
     except (pa.ArrowInvalid, KeyError) as exc:
-        raise DatasetImportError(f"{path.name}: cannot parse CSV ({exc})") from exc
-    if table.num_rows == 0:
-        raise DatasetImportError(f"{path.name}: no rows")
-    if table["Timestamp"].null_count or table["Bid"].null_count or table["Ask"].null_count:
-        raise DatasetImportError(f"{path.name}: null values present")
-
-    raw_ts = table["Timestamp"].combine_chunks()
-    if not pc.all(pc.ends_with(raw_ts, "Z")).as_py():
-        raise DatasetImportError(f"{path.name}: timestamps must end with 'Z' (explicit UTC)")
-    try:
-        iso = pc.replace_substring(pc.utf8_slice_codeunits(raw_ts, 0, 23), " ", "T")
-        ts = pc.cast(pc.cast(iso, pa.timestamp("ms")), pa.int64())
-    except pa.ArrowInvalid as exc:
-        raise DatasetImportError(f"{path.name}: bad timestamp ({exc})") from exc
-
-    ticks_per_unit = float(Decimal(1) / spec.tick_size)
-    too_many_decimals = rf"\.\d{{{spec.price_digits + 1},}}$"
-    columns: list[I64] = []
-    noise_rows = np.zeros(table.num_rows, dtype=bool)
-    for name in ("Bid", "Ask"):
-        text = table[name].combine_chunks()
-        try:
-            values = pc.cast(text, pa.float64()).to_numpy(zero_copy_only=False)
-        except pa.ArrowInvalid as exc:
-            raise DatasetImportError(f"{path.name}: {name} is not a number ({exc})") from exc
-        scaled = values * ticks_per_unit
-        points = np.rint(scaled)
-        if bool(np.any(np.abs(scaled - points) > _GRID_TOLERANCE_TICKS)):
-            raise DatasetImportError(
-                f"{path.name}: {name} has prices off the {spec.tick_size} tick grid"
-            )
-        noise_rows |= pc.match_substring_regex(text, too_many_decimals).to_numpy(
-            zero_copy_only=False
-        )
-        columns.append(points.astype(np.int64))
+        raise DatasetImportError(f"{name}: cannot parse CSV ({exc})") from exc
+    if not ts_parts:
+        raise DatasetImportError(f"{name}: no rows")
     return (
-        ts.to_numpy(zero_copy_only=False).astype(np.int64),
-        columns[0],
-        columns[1],
-        int(np.count_nonzero(noise_rows)),
+        np.concatenate(ts_parts),
+        np.concatenate(price_parts["Bid"]),
+        np.concatenate(price_parts["Ask"]),
+        noise,
     )
 
 
@@ -244,6 +269,7 @@ def import_dataset(request: ImportRequest) -> DatasetManifest:
     ts = np.concatenate([parts[i][0] for i in order])
     bid = np.concatenate([parts[i][1] for i in order])
     ask = np.concatenate([parts[i][2] for i in order])
+    parts.clear()  # the per-file arrays are no longer needed; do not hold them twice
 
     if bool(np.any(bid <= 0)):
         raise DatasetImportError("non-positive bid price found")

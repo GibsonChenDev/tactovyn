@@ -8,8 +8,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+from app.application.market_data import Progress, exness_dataset_id, import_exness, month_text
 from app.config import get_settings
-from app.infrastructure.marketdata.exness import DownloadError, download_month, month_range
+from app.infrastructure.marketdata.exness import DownloadError
 from app.infrastructure.marketdata.importer import DatasetImportError, ImportRequest, import_dataset
 from app.infrastructure.marketdata.manifest import load_manifest, verify_files
 from app.infrastructure.marketdata.synthetic import GENERATOR_VERSION, generate_ticks, write_csv
@@ -91,38 +92,27 @@ def cmd_download_exness(args: argparse.Namespace) -> int:
     settings = get_settings()
     root: Path = args.out or settings.market_data_dir
     first, last = _parse_month(args.first), _parse_month(args.last)
-    symbol: str = args.symbol
-    dataset_id = f"exness-{symbol.lower()}-{first[0]}{first[1]:02d}" + (
-        "" if first == last else f"-{last[0]}{last[1]:02d}"
-    )
+    dataset_id = exness_dataset_id(args.symbol, first, last)
     if (root / dataset_id).exists():
         print(f"{dataset_id}: already present, skipped")
         return 0
-    raw_dir = settings.data_dir / "raw" / "exness"
+    seen: set[tuple[int, int]] = set()
+
+    def on_progress(progress: Progress) -> None:
+        if progress.phase == "DOWNLOADING" and progress.month not in seen:
+            seen.add(progress.month)
+            print(f"downloading {args.symbol} {month_text(progress.month)} …", flush=True)
+
     try:
-        files = []
-        for year, month in month_range(first, last):
-            print(f"downloading {symbol} {year}-{month:02d} …", flush=True)
-            files.append(download_month(symbol, year, month, raw_dir))
-        manifest = import_dataset(
-            ImportRequest(
-                dataset_id=dataset_id,
-                label=f"Exness {symbol} {args.first}"
-                + ("" if first == last else f" – {args.last}"),
-                symbol=symbol,
-                provider="Exness",
-                quote_group="ticks.ex2archive.com public archive (quote group not stated)",
-                synthetic=False,
-                permission_status="UNVERIFIED",
-                source_files=tuple(files),
-                output_root=root,
-                notes=(
-                    "Downloaded from Exness' public tick-history archive for own research use.",
-                    "Exness describes this data as indicative; not tied to one trading server.",
-                ),
-            )
+        manifest = import_exness(
+            symbol=args.symbol,
+            first=first,
+            last=last,
+            raw_dir=settings.data_dir / "raw" / "exness",
+            market_root=root,
+            on_progress=on_progress,
         )
-    except (DownloadError, DatasetImportError) as exc:
+    except (DownloadError, DatasetImportError, ValueError) as exc:
         print(f"failed: {exc}", file=sys.stderr)
         return 1
     quality = manifest.quality

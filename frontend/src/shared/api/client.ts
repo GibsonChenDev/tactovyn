@@ -583,6 +583,31 @@ export interface SessionResult {
   return_pct: string
 }
 
+export interface DataDownload {
+  id: string
+  symbol: string
+  first_month: string
+  last_month: string
+  dataset_id: string
+  state: 'RUNNING' | 'COMPLETED' | 'FAILED'
+  phase: 'DOWNLOADING' | 'IMPORTING' | null
+  month: string | null
+  month_index: number | null
+  months: number | null
+  bytes_done: number | null
+  bytes_total: number | null
+  error: string | null
+  started_at: string
+  finished_at: string | null
+}
+
+export interface DataDownloadStatus {
+  /** False on the cloud report service, which holds no market data. */
+  available: boolean
+  max_months: number
+  download: DataDownload | null
+}
+
 export interface StoredDrawing {
   id: string
   symbol: string
@@ -659,6 +684,9 @@ export const api = {
     send<TradingResponse>('POST', `/api/v1/sessions/${id}/orders/${orderId}/cancel`, command),
   closeTrade: (id: string, tradeId: number, command: CommandEnvelope) =>
     send<TradingResponse>('POST', `/api/v1/sessions/${id}/trades/${tradeId}/close`, command),
+  dataDownload: () => getJson<DataDownloadStatus>('/api/v1/data/download'),
+  startDataDownload: (symbol: string, firstMonth: string, lastMonth: string) =>
+    send<DataDownloadStatus>('POST', '/api/v1/data/download', { symbol, first_month: firstMonth, last_month: lastMonth }),
   report: (id: string) => getJson<Report>(`/api/v1/sessions/${id}/report`),
   rr: (id: string, params: RrParams) => getJson<RrStudy>(`/api/v1/sessions/${id}/rr`, { ...params }),
   sessionResults: () => getJson<SessionResult[]>('/api/v1/session-results'),

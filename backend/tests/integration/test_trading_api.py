@@ -523,6 +523,10 @@ def test_the_end_of_the_period_closes_nothing(api: TestClient, ticks: Ticks) -> 
     }
     assert view["account"]["balance"] == "10000.00"  # nothing was realised
     assert view["account"]["used_margin"] == "0.00"  # the session is over
+    # Equity still carries the trade that was left open, here and after a reload.
+    expected_equity = Decimal("10000.00") + Decimal(trade["end_unrealized_pnl"])
+    assert Decimal(view["account"]["equity"]) == expected_equity
+    assert Decimal(trading(api, session)["account"]["equity"]) == expected_equity
     # Nothing more can be placed, closed or cancelled.
     for path, extra in (
         ("orders", {"order": order("BUY", ask - 300, ask + 600)}),

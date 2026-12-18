@@ -7,7 +7,6 @@ The data is for the user's own research; it is not redistributed with the app.
 
 from __future__ import annotations
 
-import shutil
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -15,6 +14,7 @@ from pathlib import Path
 
 ARCHIVE_HOST = "https://ticks.ex2archive.com"
 _TIMEOUT_SECONDS = 120
+_CHUNK_BYTES = 1 << 18
 
 
 class DownloadError(Exception):
@@ -48,8 +48,12 @@ def download_month(
     target_dir: Path,
     *,
     opener: Callable[..., object] = urllib.request.urlopen,
+    on_progress: Callable[[int, int | None], None] | None = None,
 ) -> Path:
-    """Download one month to ``target_dir``; an existing file is reused."""
+    """Download one month to ``target_dir``; an existing file is reused.
+
+    ``on_progress(bytes_so_far, total_bytes)`` is called as data arrives; the total is
+    None when the server does not state it."""
     target = target_dir / archive_name(symbol, year, month)
     if target.is_file() and target.stat().st_size > 0:
         return target
@@ -59,7 +63,14 @@ def download_month(
     request = urllib.request.Request(url, headers={"User-Agent": "tactovyn-data-import"})
     try:
         with opener(request, timeout=_TIMEOUT_SECONDS) as response, partial.open("wb") as out:  # type: ignore[attr-defined]
-            shutil.copyfileobj(response, out, length=1 << 20)
+            length = getattr(response, "headers", {}).get("Content-Length")
+            total = int(length) if length and str(length).isdigit() else None
+            done = 0
+            while chunk := response.read(_CHUNK_BYTES):
+                out.write(chunk)
+                done += len(chunk)
+                if on_progress:
+                    on_progress(done, total)
     except urllib.error.HTTPError as exc:
         partial.unlink(missing_ok=True)
         if exc.code == 404:

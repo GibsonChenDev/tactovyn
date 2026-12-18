@@ -90,8 +90,14 @@ class MarketDataStore:
                 manifest = load_manifest(manifest_path.parent)
                 self._manifests[manifest.id] = manifest
 
+    def add_dataset(self, dataset_id: str) -> DatasetManifest:
+        """Make a dataset imported while the application is running available."""
+        manifest = load_manifest(self._root / dataset_id)
+        self._manifests[manifest.id] = manifest
+        return manifest
+
     def list_datasets(self, symbol: str | None = None) -> list[DatasetManifest]:
-        return [m for m in self._manifests.values() if symbol is None or m.symbol == symbol]
+        return [m for m in list(self._manifests.values()) if symbol is None or m.symbol == symbol]
 
     def get_dataset(self, dataset_id: str) -> DatasetManifest | None:
         return self._manifests.get(dataset_id)
