@@ -1,0 +1,50 @@
+"""Request-scoped dependencies."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from typing import Annotated
+
+from fastapi import Depends, Request
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.infrastructure.db.models import User
+from app.infrastructure.marketdata.reader import MarketDataStore
+
+LOCAL_USER_ID = "00000000-0000-4000-8000-000000000001"
+
+
+def get_store(request: Request) -> MarketDataStore:
+    store: MarketDataStore = request.app.state.market_store
+    return store
+
+
+def get_db(request: Request) -> Iterator[Session]:
+    """One transaction per request: committed on success, rolled back on any error."""
+    with request.app.state.session_factory() as session:
+        try:
+            yield session
+            session.commit()
+        except BaseException:
+            session.rollback()
+            raise
+
+
+def ensure_local_user(db: Session) -> User:
+    user = db.scalar(select(User).where(User.id == LOCAL_USER_ID))
+    if user is None:
+        user = User(id=LOCAL_USER_ID, username="local", role="LOCAL")
+        db.add(user)
+        db.flush()
+    return user
+
+
+def get_current_user(db: Annotated[Session, Depends(get_db)]) -> User:
+    """Desktop mode: the single local owner. Cloud sign-in replaces this in the cloud service."""
+    return ensure_local_user(db)
+
+
+StoreDep = Annotated[MarketDataStore, Depends(get_store)]
+DbDep = Annotated[Session, Depends(get_db)]
+UserDep = Annotated[User, Depends(get_current_user)]

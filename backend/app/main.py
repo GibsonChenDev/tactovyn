@@ -4,41 +4,21 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api.schemas import BarOut, BarsPage, DatasetOut, InstrumentOut
+from app.api.deps import StoreDep, ensure_local_user
+from app.api.routes import market, sessions
+from app.api.schemas import BarOut, BarsPage
+from app.application.errors import AppError
 from app.config import Settings, get_settings
-from app.domain.market.instrument import SUPPORTED_SYMBOLS, get_instrument, list_instruments
+from app.domain.market.instrument import get_instrument
 from app.domain.market.timeframe import Timeframe
+from app.infrastructure.db.engine import make_engine, make_session_factory, run_migrations
 from app.infrastructure.marketdata.reader import MarketDataStore
 
 MAX_BARS_PER_REQUEST = 2000
-
-
-def get_store(request: Request) -> MarketDataStore:
-    store: MarketDataStore = request.app.state.market_store
-    return store
-
-
-StoreDep = Annotated[MarketDataStore, Depends(get_store)]
-
-
-def _core_router() -> APIRouter:
-    router = APIRouter(prefix="/api/v1")
-
-    @router.get("/instruments")
-    def instruments() -> list[InstrumentOut]:
-        return [InstrumentOut.from_spec(spec) for spec in list_instruments()]
-
-    @router.get("/datasets")
-    def datasets(store: StoreDep, symbol: str | None = None) -> list[DatasetOut]:
-        if symbol is not None and symbol not in SUPPORTED_SYMBOLS:
-            raise HTTPException(422, f"unsupported symbol: {symbol}")
-        return [DatasetOut.from_manifest(m) for m in store.list_datasets(symbol)]
-
-    return router
 
 
 def _poc_router() -> APIRouter:
@@ -77,11 +57,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.market_store = MarketDataStore(settings.market_data_dir)
 
+    database_url = settings.resolved_database_url
+    run_migrations(database_url)
+    app.state.session_factory = make_session_factory(make_engine(database_url))
+    with app.state.session_factory() as db:
+        ensure_local_user(db)
+        db.commit()
+
+    @app.exception_handler(AppError)
+    def app_error(_request: Request, exc: AppError) -> JSONResponse:
+        return JSONResponse({"code": exc.code, "message": exc.message}, status_code=exc.status)
+
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
-    app.include_router(_core_router())
+    app.include_router(market.router)
+    app.include_router(sessions.router)
     if settings.enable_poc_api:
         app.include_router(_poc_router())
 

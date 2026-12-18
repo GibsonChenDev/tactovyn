@@ -74,7 +74,10 @@ def test_seed_is_idempotent_and_verifiable(
 
 def client(market_root: Path, *, poc: bool) -> TestClient:
     settings = Settings(
-        market_data_dir=market_root, enable_poc_api=poc, frontend_dist_dir=market_root / "none"
+        market_data_dir=market_root,
+        data_dir=market_root / "appdata",
+        enable_poc_api=poc,
+        frontend_dist_dir=market_root / "none",
     )
     return TestClient(create_app(settings))
 
