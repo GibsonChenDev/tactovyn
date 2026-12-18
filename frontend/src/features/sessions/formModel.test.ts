@@ -50,7 +50,7 @@ const strategies: Strategy[] = [
     original_text: [],
     rules: [],
     parameters: [],
-    engine_ready: false,
+    engine_ready: true,
   },
 ]
 

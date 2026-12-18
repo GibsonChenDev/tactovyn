@@ -258,7 +258,7 @@ for (const [width, height] of [
   test(`${width}x${height}: replay controls fit and work`, async ({ page }) => {
     await page.setViewportSize({ width, height })
     await openWorkspace(page)
-    for (const id of ['replay-play', 'replay-step', 'replay-unit', 'replay-speed', 'replay-cursor', 'toggle-sync']) {
+    for (const id of ['replay-play', 'replay-step', 'replay-unit', 'replay-speed', 'replay-cursor', 'toggle-structure']) {
       await expect(page.getByTestId(id)).toBeInViewport({ ratio: 1 })
     }
     await page.getByTestId('replay-step').click()

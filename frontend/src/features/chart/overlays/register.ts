@@ -37,6 +37,21 @@ export interface TradeMarkExtendData {
   dim: boolean
 }
 
+export interface SwingExtendData {
+  kind: 'HIGH' | 'LOW'
+}
+
+export interface StructureLevelExtendData {
+  label: string
+  labelSide: 'above' | 'below'
+  faded: boolean
+}
+
+export interface SignalExtendData {
+  direction: 'LONG' | 'SHORT'
+  text: string
+}
+
 export interface MarkerExtendData {
   text: string
   position: 'above' | 'below'
@@ -509,6 +524,119 @@ export function registerOverlays(): void {
         )
       }
       return figures
+    },
+  })
+
+  // A confirmed swing high or low of the strategy: a small ring just beyond the wick.
+  registerOverlay<SwingExtendData>({
+    name: OVERLAY.swing,
+    totalStep: 2,
+    lock: true,
+    needDefaultPointFigure: false,
+    needDefaultXAxisFigure: false,
+    needDefaultYAxisFigure: false,
+    createPointFigures: ({ coordinates, overlay }) => {
+      const point = coordinates[0]
+      if (!point) return []
+      const p = palette()
+      const y = point.y + (overlay.extendData.kind === 'HIGH' ? -7 : 7)
+      return [
+        {
+          type: 'circle',
+          attrs: { x: point.x, y, r: 2.5 },
+          styles: { style: 'stroke', borderColor: withAlpha(p.text, 0.62), borderSize: 1.2, color: 'transparent' },
+          ignoreEvent: true,
+        },
+      ]
+    },
+  })
+
+  // A structure level the strategy saw broken: from the swing that made it to the bar
+  // whose close crossed it.
+  registerOverlay<StructureLevelExtendData>({
+    name: OVERLAY.structureLevel,
+    totalStep: 3,
+    lock: true,
+    needDefaultPointFigure: false,
+    needDefaultXAxisFigure: false,
+    needDefaultYAxisFigure: false,
+    createPointFigures: ({ coordinates, overlay }) => {
+      const [from, to] = coordinates
+      if (!from || !to) return []
+      const p = palette()
+      const color = withAlpha(p.accent, overlay.extendData.faded ? 0.4 : 0.95)
+      const figures: OverlayFigure[] = [
+        {
+          type: 'line',
+          attrs: { coordinates: [{ x: from.x, y: from.y }, { x: to.x, y: from.y }] },
+          styles: { style: 'dashed', dashedValue: [5, 3], size: 1, color },
+          ignoreEvent: true,
+        },
+        {
+          type: 'circle',
+          attrs: { x: to.x, y: from.y, r: 2 },
+          styles: { style: 'fill', color },
+          ignoreEvent: true,
+        },
+      ]
+      // The label runs along the line on the side the bars are not: under a broken low,
+      // over a broken high.
+      const below = overlay.extendData.labelSide === 'below'
+      figures.push({
+        type: 'text',
+        attrs: { x: to.x + 3, y: from.y + (below ? 4 : -4), text: overlay.extendData.label, align: 'right', baseline: below ? 'top' : 'bottom' },
+        styles: { ...labelStyle(color), size: 10, backgroundColor: withAlpha(p.bg, 0.72), paddingLeft: 3, paddingRight: 3, paddingTop: 1, paddingBottom: 1, borderRadius: 3 },
+        ignoreEvent: true,
+      })
+      return figures
+    },
+  })
+
+  // A completed strategy signal: an arrow beyond the bar that completed it. It is a fact
+  // about structure, not an order.
+  registerOverlay<SignalExtendData>({
+    name: OVERLAY.signal,
+    totalStep: 2,
+    lock: true,
+    needDefaultPointFigure: false,
+    needDefaultXAxisFigure: false,
+    needDefaultYAxisFigure: false,
+    createPointFigures: ({ chart, coordinates, overlay }) => {
+      const point = coordinates[0]
+      const timestamp = overlay.points[0]?.timestamp
+      if (!point || timestamp === undefined) return []
+      const p = palette()
+      const long = overlay.extendData.direction === 'LONG'
+      // Clear of the bar itself: below its low for a long signal, above its high for a short.
+      const bar = chart.getDataList()[barIndexAt(chart, timestamp)]
+      let edge = point.y
+      if (bar && bar.timestamp === timestamp) {
+        const pixel = [chart.convertToPixel({ timestamp, value: long ? bar.low : bar.high }, { paneId: 'candle_pane' })].flat()[0]
+        if (pixel?.y !== undefined) edge = pixel.y
+      }
+      const direction = long ? 1 : -1
+      const tip = edge + direction * 8
+      const base = edge + direction * 17
+      return [
+        {
+          type: 'polygon',
+          attrs: {
+            coordinates: [
+              { x: point.x, y: tip },
+              { x: point.x - 5.5, y: base },
+              { x: point.x + 5.5, y: base },
+            ],
+          },
+          styles: { style: 'fill', color: p.accent },
+          ignoreEvent: true,
+        },
+        {
+          type: 'text',
+          attrs: { x: point.x, y: base + direction * 3, text: overlay.extendData.text, align: 'center', baseline: long ? 'top' : 'bottom' },
+          styles: { ...labelStyle(p.accent), size: 10, weight: 600 },
+          ignoreEvent: true,
+        },
+      ]
     },
   })
 }

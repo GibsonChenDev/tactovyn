@@ -19,14 +19,14 @@ export function ToggleChip({ pressed, onPressedChange, color, children, ...rest 
       aria-pressed={pressed}
       onClick={() => onPressedChange(!pressed)}
       className={cn(
-        'inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs transition-colors duration-150 hover:bg-hover',
+        'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs whitespace-nowrap transition-colors duration-150 hover:bg-hover',
         pressed ? 'text-text' : 'text-muted',
       )}
       {...rest}
     >
       <span
         className={cn(
-          'flex size-3.5 items-center justify-center rounded-[3px] border',
+          'flex size-3.5 shrink-0 items-center justify-center rounded-[3px] border',
           pressed ? 'border-transparent' : 'border-border-strong',
         )}
         style={pressed ? { backgroundColor: color ?? 'var(--accent)' } : undefined}

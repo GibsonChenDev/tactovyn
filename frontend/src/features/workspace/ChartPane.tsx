@@ -3,6 +3,7 @@ import type { ChartId } from '@/features/chart/drawings'
 import { resetChartView } from '@/features/chart/chartRegistry'
 import { KChart } from '@/features/chart/KChart'
 import { TIMEFRAMES, type Timeframe } from '@/features/chart/timeframes'
+import type { StructureLayer } from '@/features/strategy/structureLayer'
 import type { TradeLayer } from '@/features/trading/tradeLayer'
 import type { Instrument } from '@/shared/api/client'
 import { cn } from '@/shared/lib/cn'
@@ -26,10 +27,11 @@ interface ChartPaneProps {
   /** In narrow layouts only one chart fits; maximise is then implied and not offered. */
   canMaximize: boolean
   tradeLayer: TradeLayer
+  structureLayer: StructureLayer
 }
 
 export function ChartPane(props: ChartPaneProps) {
-  const { chartId, sessionId, cursorUtcMs, instrument, timeframe, onTimeframeChange, strategyTimeframe, hidden, canMaximize, tradeLayer } = props
+  const { chartId, sessionId, cursorUtcMs, instrument, timeframe, onTimeframeChange, strategyTimeframe, hidden, canMaximize, tradeLayer, structureLayer } = props
   const london = useWorkspace((s) => s.london)
   const newyork = useWorkspace((s) => s.newyork)
   const syncCrosshair = useWorkspace((s) => s.syncCrosshair)
@@ -115,6 +117,7 @@ export function ChartPane(props: ChartPaneProps) {
           syncCrosshair={syncCrosshair}
           candleScheme={candleScheme}
           tradeLayer={tradeLayer}
+          structureLayer={structureLayer}
         />
       </div>
     </section>

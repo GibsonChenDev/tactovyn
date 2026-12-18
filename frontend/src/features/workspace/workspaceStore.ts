@@ -7,6 +7,8 @@ interface WorkspaceState {
   london: boolean
   newyork: boolean
   syncCrosshair: boolean
+  /** Draw the strategy's swings, levels and signals on the charts. */
+  structure: boolean
   candleScheme: CandleScheme
   /** Chart shown alone; null shows both side by side. */
   maximized: ChartId | null
@@ -14,7 +16,7 @@ interface WorkspaceState {
   ticketOpen: boolean
   /** The positions/orders/trades tables under the charts. */
   panelOpen: boolean
-  toggle: (key: 'london' | 'newyork' | 'syncCrosshair' | 'ticketOpen' | 'panelOpen') => void
+  toggle: (key: 'london' | 'newyork' | 'syncCrosshair' | 'structure' | 'ticketOpen' | 'panelOpen') => void
   setPanelOpen: (open: boolean) => void
   setMaximized: (chartId: ChartId | null) => void
   setCandleScheme: (scheme: CandleScheme) => void
@@ -38,6 +40,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   london: true,
   newyork: true,
   syncCrosshair: true,
+  structure: true,
   candleScheme: savedCandleScheme(),
   maximized: null,
   ticketOpen: typeof window === 'undefined' || window.innerWidth >= 1024,

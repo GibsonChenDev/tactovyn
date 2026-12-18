@@ -192,7 +192,7 @@ test('strategy page states the provisional status, the original wording and the 
   await expect(card).toContainText('底底高，突破前低，突破前高')
   await expect(card).toContainText('做多候選')
   await expect(card).toContainText('做空候選')
-  await expect(card.getByTestId('strategy-not-ready')).toBeVisible()
+  await expect(card.getByTestId('strategy-not-ready')).toHaveCount(0) // the detection runs since M4
   await page.screenshot({ path: `${SHOTS}/strategy-1440x900-dark.png`, fullPage: true })
 })
 

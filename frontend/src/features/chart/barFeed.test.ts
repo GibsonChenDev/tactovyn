@@ -21,6 +21,7 @@ function result(from: number, to: number, bars: AdvanceResult['bars']): AdvanceR
     bars,
     replayed: false,
     trading: {} as AdvanceResult['trading'],
+    strategy: {} as AdvanceResult['strategy'],
   }
 }
 

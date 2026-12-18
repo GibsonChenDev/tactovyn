@@ -2,6 +2,7 @@ import { dispose, init, type Chart, type Crosshair, type KLineData, type Overlay
 import { useEffect, useRef, useState } from 'react'
 import { api, type Instrument } from '@/shared/api/client'
 import { DISPLAY_TIME_ZONE } from '@/shared/lib/time'
+import type { StructureLayer } from '@/features/strategy/structureLayer'
 import type { TradeLayer } from '@/features/trading/tradeLayer'
 import { useTradingUi } from '@/features/trading/tradingStore'
 import { useTheme } from '@/shared/theme/theme'
@@ -11,6 +12,9 @@ import { OVERLAY } from './overlays/names'
 import {
   registerOverlays,
   type SessionsExtendData,
+  type SignalExtendData,
+  type StructureLevelExtendData,
+  type SwingExtendData,
   type TradeLineExtendData,
   type TradeMarkExtendData,
 } from './overlays/register'
@@ -22,6 +26,7 @@ import { bucketOpenMs, TIMEFRAME_MS, TIMEFRAME_PERIOD, type Timeframe } from './
 const PAGE_SIZE = 800
 const DRAWINGS_GROUP = 'drawings'
 const TRADES_GROUP = 'trades'
+const STRUCTURE_GROUP = 'structure'
 const SESSIONS_ID = 'sessions'
 const CANDLE_PANE = 'candle_pane'
 
@@ -47,6 +52,8 @@ interface KChartProps {
   candleScheme: CandleScheme
   /** Price levels and fills of the simulated account. */
   tradeLayer: TradeLayer
+  /** Swings, levels and signals the strategy has reported, for this chart's timeframe. */
+  structureLayer: StructureLayer
 }
 
 function toKLine(bar: { open_utc_ms: number; open: string; high: string; low: string; close: string }): KLineData {
@@ -70,7 +77,7 @@ function overlayPoints(event: OverlayEvent<unknown>): DrawingPoint[] | null {
 }
 
 export function KChart(props: KChartProps) {
-  const { chartId, sessionId, cursorUtcMs, instrument, timeframe, london, newyork, syncCrosshair, candleScheme, tradeLayer } =
+  const { chartId, sessionId, cursorUtcMs, instrument, timeframe, london, newyork, syncCrosshair, candleScheme, tradeLayer, structureLayer } =
     props
   const containerRef = useRef<HTMLDivElement>(null)
   const chartRef = useRef<Chart | null>(null)
@@ -303,6 +310,34 @@ export function KChart(props: KChartProps) {
     }
     for (const id of stale) chart.removeOverlay({ id })
   }, [tradeLayer, timeframe, dataVersion, theme])
+
+  // The strategy's structure. Read-only, behind the account's levels.
+  useEffect(() => {
+    const chart = chartRef.current
+    if (!chart) return
+    const stale = new Set(chart.getOverlays({ groupId: STRUCTURE_GROUP }).map((o) => o.id))
+    const draw = (id: string, name: string, points: { timestamp: number; value: number }[], extendData: unknown, zLevel: number) => {
+      if (stale.delete(id)) chart.overrideOverlay({ id, points, extendData })
+      else chart.createOverlay({ name, id, groupId: STRUCTURE_GROUP, lock: true, zLevel, points, extendData })
+    }
+    // Events carry the close time of the bar that revealed them; the chart places by open time.
+    const barOf = (closeUtcMs: number) => bucketOpenMs(closeUtcMs - 1, timeframe)
+    for (const swing of structureLayer.swings) {
+      draw(swing.id, OVERLAY.swing, [{ timestamp: swing.timestamp, value: swing.price }], { kind: swing.kind } satisfies SwingExtendData, 1)
+    }
+    for (const level of structureLayer.levels) {
+      const points = [
+        { timestamp: level.fromTimestamp, value: level.price },
+        { timestamp: barOf(level.toTimestamp), value: level.price },
+      ]
+      draw(level.id, OVERLAY.structureLevel, points, { label: level.label, labelSide: level.labelSide, faded: level.faded } satisfies StructureLevelExtendData, 2)
+    }
+    for (const signal of structureLayer.signals) {
+      const point = { timestamp: barOf(signal.timestamp), value: signal.price }
+      draw(signal.id, OVERLAY.signal, [point], { direction: signal.direction, text: signal.text } satisfies SignalExtendData, 3)
+    }
+    for (const id of stale) chart.removeOverlay({ id })
+  }, [structureLayer, timeframe, dataVersion, theme])
 
   // Choosing a price for the order ticket: the next click on this chart gives its price.
   useEffect(() => {

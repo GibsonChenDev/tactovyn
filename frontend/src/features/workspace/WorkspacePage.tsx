@@ -10,6 +10,8 @@ import { ReplayControls } from '@/features/replay/ReplayControls'
 import { useReplay, type Replay } from '@/features/replay/useReplay'
 import { AccountBar } from '@/features/trading/AccountBar'
 import { OrderTicket } from '@/features/trading/OrderTicket'
+import { buildStructureLayer, EMPTY_STRUCTURE } from '@/features/strategy/structureLayer'
+import { useStrategyState } from '@/features/strategy/useStrategyState'
 import { buildTradeLayer, EMPTY_LAYER } from '@/features/trading/tradeLayer'
 import { TradingPanel } from '@/features/trading/TradingPanel'
 import { useTradingUi } from '@/features/trading/tradingStore'
@@ -219,6 +221,15 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
     () => (manual ? buildTradeLayer(trading.data, draftLines, selectedTradeId) : EMPTY_LAYER),
     [manual, trading.data, draftLines, selectedTradeId],
   )
+  const strategyState = useStrategyState(session.id)
+  const showStructure = useWorkspace((s) => s.structure)
+  const structureLayers = useMemo(
+    () => ({
+      anchor: showStructure ? buildStructureLayer(strategyState.data, viewing.anchor) : EMPTY_STRUCTURE,
+      confirm: showStructure ? buildStructureLayer(strategyState.data, viewing.confirm) : EMPTY_STRUCTURE,
+    }),
+    [showStructure, strategyState.data, viewing.anchor, viewing.confirm],
+  )
   // Picking a price and drawing both use chart clicks; only one can be armed.
   useEffect(() => {
     if (pricePick) useDrawings.getState().setTool('cursor')
@@ -286,8 +297,13 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
           New York
         </ToggleChip>
         <div className="mx-1 h-4 w-px shrink-0 bg-border" />
-        <ToggleChip pressed={syncCrosshair} onPressedChange={() => toggle('syncCrosshair')} data-testid="toggle-sync">
-          十字線同步
+        {dual ? (
+          <ToggleChip pressed={syncCrosshair} onPressedChange={() => toggle('syncCrosshair')} data-testid="toggle-sync">
+            十字線同步
+          </ToggleChip>
+        ) : null}
+        <ToggleChip pressed={showStructure} onPressedChange={() => toggle('structure')} color="var(--accent)" data-testid="toggle-structure">
+          策略結構
         </ToggleChip>
         {!dual ? (
           <Segmented
@@ -358,6 +374,7 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
                         hidden={visible !== null && visible !== chartId}
                         canMaximize={dual}
                         tradeLayer={tradeLayer}
+                        structureLayer={structureLayers[chartId]}
                       />
                     </ChartPaneSlot>
                   ))}
@@ -370,6 +387,8 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
             <AccountBar account={trading.data?.account} />
             <TradingPanel
               trading={trading}
+              strategy={strategyState.data}
+              strategyError={strategyState.error}
               open={panelOpen}
               onOpenChange={setPanelOpen}
               onLocate={scrollChartsTo}

@@ -1,6 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { applyAdvance, barFeeds } from '@/features/chart/barFeed'
+import { applyStrategyStep } from '@/features/strategy/useStrategyState'
 import type { Timeframe } from '@/features/chart/timeframes'
 import { api, ApiError, type AdvanceRequest, type BacktestSession } from '@/shared/api/client'
 import type { Speed } from './replayModel'
@@ -69,6 +70,7 @@ export function useReplay(session: BacktestSession, viewing: readonly Timeframe[
       applyAdvance(result)
       queryClient.setQueryData(['session', current.id], result.session)
       queryClient.setQueryData(['trading', current.id], result.trading)
+      applyStrategyStep(queryClient, current.id, result.strategy)
       setError(null)
       return result.session.state !== 'COMPLETED'
     } catch (cause) {
@@ -79,6 +81,7 @@ export function useReplay(session: BacktestSession, viewing: readonly Timeframe[
         // Whatever the reason, show the session as the server has it now.
         await queryClient.invalidateQueries({ queryKey: ['session', current.id] })
         void queryClient.invalidateQueries({ queryKey: ['trading', current.id] })
+        void queryClient.invalidateQueries({ queryKey: ['strategy', current.id] })
         for (const feed of barFeeds.values()) {
           feed.syncedTo = null
           feed.reload()

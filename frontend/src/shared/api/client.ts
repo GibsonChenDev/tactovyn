@@ -80,6 +80,8 @@ export interface AdvanceResult {
   replayed: boolean
   /** The account as of the new position. */
   trading: Trading
+  /** The strategy at the new position; `events` holds only what this step made known. */
+  strategy: StrategyState
 }
 
 export type Side = 'BUY' | 'SELL'
@@ -161,6 +163,59 @@ export interface Trading {
   /** Newest first. */
   orders: Order[]
   trades: Trade[]
+}
+
+export type StrategyEventType =
+  | 'SWING_CONFIRMED'
+  | 'ANCHOR_SETUP'
+  | 'ANCHOR_OTHER_LEVEL_BREAK'
+  | 'CHOCH_CONFIRMED'
+  | 'SIGNAL_READY'
+  | 'SETUP_EXPIRED'
+  | 'SETUP_SUPERSEDED'
+
+export interface StrategySwing {
+  kind: 'HIGH' | 'LOW'
+  /** Open time of the pivot bar. */
+  time_utc_ms: number
+  price: string
+  confirmed_at_utc_ms: number
+}
+
+export interface StrategyEvent {
+  id: string
+  type: StrategyEventType
+  timeframe: string
+  event_time_utc_ms: number
+  /** When it became known; never after the session's clock. */
+  detected_at_utc_ms: number
+  setup_id: string | null
+  direction: 'LONG' | 'SHORT' | null
+  reason_code: string
+  swings: Record<string, StrategySwing>
+  levels: Record<string, string>
+  details: Record<string, unknown>
+}
+
+export interface WaitingSetup {
+  setup_id: string
+  direction: 'LONG' | 'SHORT'
+  created_at_utc_ms: number
+  level: string
+  anchor_bars_waited: number
+  anchor_bars_left: number
+}
+
+export interface StrategyState {
+  strategy_id: string
+  strategy_version: string
+  strategy_status: string
+  anchor_timeframe: string
+  confirm_timeframe: string
+  cursor_utc_ms: number
+  warming_up: boolean
+  waiting_setups: WaitingSetup[]
+  events: StrategyEvent[]
 }
 
 export interface TradingResponse {
@@ -348,6 +403,7 @@ export const api = {
   advance: (id: string, request: AdvanceRequest) =>
     send<AdvanceResult>('POST', `/api/v1/sessions/${id}/advance`, request),
   trading: (id: string) => getJson<TradingResponse>(`/api/v1/sessions/${id}/trading`),
+  strategyState: (id: string) => getJson<StrategyState>(`/api/v1/sessions/${id}/strategy`),
   previewOrder: (id: string, draft: OrderDraft) =>
     send<PreviewResponse>('POST', `/api/v1/sessions/${id}/orders/preview`, draft),
   submitOrder: (id: string, command: CommandEnvelope, order: OrderDraft) =>

@@ -1,0 +1,150 @@
+import { describe, expect, it } from 'vitest'
+import type { StrategyEvent, StrategyState } from '@/shared/api/client'
+import { buildSetupRows, countSignals } from './setupRows'
+import { buildStructureLayer } from './structureLayer'
+import { mergeStep } from './useStrategyState'
+
+const H = 3_600_000
+
+function event(partial: Partial<StrategyEvent> & Pick<StrategyEvent, 'id' | 'type'>): StrategyEvent {
+  return {
+    timeframe: '1H',
+    event_time_utc_ms: 0,
+    detected_at_utc_ms: 0,
+    setup_id: null,
+    direction: null,
+    reason_code: '',
+    swings: {},
+    levels: {},
+    details: {},
+    ...partial,
+  }
+}
+
+const swing = (kind: 'HIGH' | 'LOW', time: number, price: string) => ({ kind, time_utc_ms: time, price, confirmed_at_utc_ms: time + 3 * H })
+
+function state(events: StrategyEvent[], extra: Partial<StrategyState> = {}): StrategyState {
+  return {
+    strategy_id: 'mtf_structure_choch',
+    strategy_version: '0.1.0',
+    strategy_status: 'PROVISIONAL',
+    anchor_timeframe: '1H',
+    confirm_timeframe: '30m',
+    cursor_utc_ms: 100 * H,
+    warming_up: false,
+    waiting_setups: [],
+    events,
+    ...extra,
+  }
+}
+
+const EVENTS: StrategyEvent[] = [
+  event({ id: 'SW-1H-L-1', type: 'SWING_CONFIRMED', detected_at_utc_ms: 4 * H, swings: { swing: swing('LOW', H, '1.08000') } }),
+  event({ id: 'SW-30m-H-2', type: 'SWING_CONFIRMED', timeframe: '30m', detected_at_utc_ms: 5 * H, swings: { swing: swing('HIGH', 2 * H, '1.09000') } }),
+  event({
+    id: 'A:ANCHOR_SETUP',
+    type: 'ANCHOR_SETUP',
+    setup_id: 'A',
+    direction: 'LONG',
+    detected_at_utc_ms: 10 * H,
+    swings: { L1: swing('LOW', H, '1.08000'), L2: swing('LOW', 5 * H, '1.08200'), H: swing('HIGH', 7 * H, '1.09000') },
+    levels: { level: '1.08200', other_level: '1.09000' },
+  }),
+  event({ id: 'A:ANCHOR_OTHER_LEVEL_BREAK', type: 'ANCHOR_OTHER_LEVEL_BREAK', setup_id: 'A', direction: 'LONG', detected_at_utc_ms: 12 * H }),
+  event({
+    id: 'A:CHOCH_CONFIRMED',
+    type: 'CHOCH_CONFIRMED',
+    timeframe: '30m',
+    setup_id: 'A',
+    direction: 'LONG',
+    detected_at_utc_ms: 14 * H,
+    swings: { choch_level: swing('HIGH', 11 * H, '1.08100') },
+    levels: { level: '1.08100', sl_reference: '1.07900', close: '1.08150' },
+  }),
+  event({
+    id: 'A:SIGNAL_READY',
+    type: 'SIGNAL_READY',
+    timeframe: '30m',
+    setup_id: 'A',
+    direction: 'LONG',
+    detected_at_utc_ms: 14 * H,
+    levels: { level: '1.08100', sl_reference: '1.07900', close: '1.08150' },
+  }),
+  event({
+    id: 'B:ANCHOR_SETUP',
+    type: 'ANCHOR_SETUP',
+    setup_id: 'B',
+    direction: 'SHORT',
+    detected_at_utc_ms: 20 * H,
+    swings: { H1: swing('HIGH', 15 * H, '1.09500'), H2: swing('HIGH', 17 * H, '1.09300'), L: swing('LOW', 18 * H, '1.08800') },
+    levels: { level: '1.09300' },
+  }),
+  event({ id: 'B:SETUP_EXPIRED', type: 'SETUP_EXPIRED', setup_id: 'B', direction: 'SHORT', detected_at_utc_ms: 30 * H }),
+  event({
+    id: 'C:ANCHOR_SETUP',
+    type: 'ANCHOR_SETUP',
+    setup_id: 'C',
+    direction: 'LONG',
+    detected_at_utc_ms: 40 * H,
+    swings: { L1: swing('LOW', 31 * H, '1.08000'), L2: swing('LOW', 35 * H, '1.08300'), H: swing('HIGH', 37 * H, '1.09000') },
+    levels: { level: '1.08300' },
+  }),
+]
+
+describe('structure layer', () => {
+  it('draws swings and levels only on the timeframe they belong to, signals everywhere', () => {
+    const anchor = buildStructureLayer(state(EVENTS), '1H')
+    expect(anchor.swings.map((s) => s.id)).toEqual(['swing-SW-1H-L-1'])
+    expect(anchor.levels.map((l) => [l.label, l.price, l.fromTimestamp, l.toTimestamp, l.faded])).toEqual([
+      ['跌破前低 · 多方候選', 1.082, 5 * H, 10 * H, false],
+      ['突破前高 · 空方候選', 1.093, 17 * H, 20 * H, true], // expired without a signal
+      ['跌破前低 · 多方候選', 1.083, 35 * H, 40 * H, false],
+    ])
+    const confirm = buildStructureLayer(state(EVENTS), '30m')
+    expect(confirm.swings.map((s) => s.kind)).toEqual(['HIGH'])
+    expect(confirm.levels.map((l) => [l.label, l.price, l.labelSide])).toEqual([['CHoCH', 1.081, 'above']])
+    expect(anchor.levels.map((l) => l.labelSide)).toEqual(['below', 'above', 'below'])
+    const other = buildStructureLayer(state(EVENTS), '5m')
+    expect(other.swings).toEqual([])
+    expect(other.levels).toEqual([])
+    for (const layer of [anchor, confirm, other]) {
+      expect(layer.signals).toEqual([{ id: 'signal-A:SIGNAL_READY', direction: 'LONG', timestamp: 14 * H, price: 1.0815, text: '多訊號' }])
+    }
+  })
+
+  it('is empty before the strategy state has loaded', () => {
+    expect(buildStructureLayer(undefined, '1H')).toEqual({ swings: [], levels: [], signals: [] })
+  })
+})
+
+describe('setup rows', () => {
+  it('gives one row per setup, newest first, with its outcome', () => {
+    const waiting = [{ setup_id: 'C', direction: 'LONG' as const, created_at_utc_ms: 40 * H, level: '1.08300', anchor_bars_waited: 3, anchor_bars_left: 7 }]
+    const rows = buildSetupRows(state(EVENTS, { waiting_setups: waiting }))
+    expect(rows.map((r) => [r.setupId, r.outcome, r.resolvedAtUtcMs, r.anchorBarsLeft])).toEqual([
+      ['C', 'WAITING', null, 7],
+      ['B', 'EXPIRED', 30 * H, null],
+      ['A', 'SIGNAL', 14 * H, null],
+    ])
+    const signal = rows[2]
+    expect([signal?.chochLevel, signal?.signalClose, signal?.stopReference, signal?.otherLevelBroken]).toEqual(['1.08100', '1.08150', '1.07900', true])
+    expect(countSignals(state(EVENTS))).toBe(1)
+    expect(buildSetupRows(undefined)).toEqual([])
+  })
+})
+
+describe('merging a replay step', () => {
+  it('appends new events once and takes the status of the step', () => {
+    const known = state(EVENTS.slice(0, 3), { cursor_utc_ms: 10 * H, warming_up: true })
+    const step = state(EVENTS.slice(2, 6), { cursor_utc_ms: 14 * H })
+    const merged = mergeStep(known, step)
+    expect(merged?.events.map((e) => e.id)).toEqual(EVENTS.slice(0, 6).map((e) => e.id))
+    expect([merged?.cursor_utc_ms, merged?.warming_up]).toEqual([14 * H, false])
+  })
+
+  it('ignores a step older than what is loaded, and waits for the first load', () => {
+    const known = state(EVENTS, { cursor_utc_ms: 50 * H })
+    expect(mergeStep(known, state([], { cursor_utc_ms: 20 * H }))).toBe(known)
+    expect(mergeStep(undefined, state(EVENTS))).toBeUndefined()
+  })
+})

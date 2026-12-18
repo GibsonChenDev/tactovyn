@@ -57,7 +57,7 @@ function StrategyCard({ strategy }: { strategy: Strategy }) {
         ) : null}
         {!strategy.engine_ready ? (
           <p className="rounded-md border border-border px-3 py-2.5 text-[13px] text-muted" data-testid="strategy-not-ready">
-            這個版本的訊號偵測還在開發中，目前工作台不會顯示策略標記。下方是將要實作的規則。
+            這個版本還沒有可執行的偵測演算法，工作台不會顯示策略標記。
           </p>
         ) : null}
 

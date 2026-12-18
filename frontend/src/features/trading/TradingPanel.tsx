@@ -1,6 +1,8 @@
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
-import type { Order, Trade, Trading } from '@/shared/api/client'
+import { SignalsTab } from '@/features/strategy/SignalsTab'
+import { countSignals } from '@/features/strategy/setupRows'
+import type { Order, StrategyState, Trade, Trading } from '@/shared/api/client'
 import { cn } from '@/shared/lib/cn'
 import { formatDateTime } from '@/shared/lib/time'
 import { Button } from '@/shared/ui/Button'
@@ -11,10 +13,13 @@ import { EXIT_LABEL, ORDER_STATE_LABEL, orderReason, SIDE_LABEL, TYPE_LABEL } fr
 import { useTradingUi } from './tradingStore'
 import type { TradingApi } from './useTrading'
 
-type Tab = 'positions' | 'orders' | 'trades'
+type Tab = 'positions' | 'orders' | 'trades' | 'signals'
 
 interface TradingPanelProps {
   trading: TradingApi
+  /** What the strategy has reported up to the replay clock. */
+  strategy: StrategyState | undefined
+  strategyError: Error | null
   open: boolean
   onOpenChange: (open: boolean) => void
   /** Scroll the charts to a moment. */
@@ -36,8 +41,8 @@ function Empty({ children }: { children: ReactNode }) {
 
 type Confirm = { kind: 'close'; trade: Trade } | { kind: 'cancel'; order: Order }
 
-/** Positions, orders and finished trades of the session, under the charts. */
-export function TradingPanel({ trading, open, onOpenChange, onLocate, completed }: TradingPanelProps) {
+/** Positions, orders, finished trades and strategy signals of the session, under the charts. */
+export function TradingPanel({ trading, strategy, strategyError, open, onOpenChange, onLocate, completed }: TradingPanelProps) {
   const [tab, setTab] = useState<Tab>('positions')
   const [confirm, setConfirm] = useState<Confirm | null>(null)
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null)
@@ -55,6 +60,7 @@ export function TradingPanel({ trading, open, onOpenChange, onLocate, completed 
     { id: 'positions', label: '持倉', count: positions.length },
     { id: 'orders', label: '掛單', count: pending.length },
     { id: 'trades', label: '交易紀錄', count: finished.length },
+    { id: 'signals', label: '策略訊號', count: countSignals(strategy) },
   ]
 
   const pick = (trade: Trade) => {
@@ -112,7 +118,9 @@ export function TradingPanel({ trading, open, onOpenChange, onLocate, completed 
 
       {open ? (
         <div className="tabular h-[168px] overflow-auto border-t border-border text-xs text-text" role="tabpanel">
-          {trading.error && !data ? (
+          {tab === 'signals' ? (
+            <SignalsTab state={strategy} error={strategyError} onLocate={onLocate} />
+          ) : trading.error && !data ? (
             <Empty>無法載入帳戶：{trading.error.message}</Empty>
           ) : tab === 'positions' ? (
             positions.length === 0 ? (
