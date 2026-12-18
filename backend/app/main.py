@@ -7,7 +7,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api.deps import ensure_local_user
-from app.api.routes import auto, market, sessions, strategy, trading
+from app.api.routes import auto, market, reports, sessions, strategy, trading
 from app.application.auto import Worker
 from app.application.errors import AppError
 from app.config import Settings, get_settings
@@ -42,6 +42,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(auto.router)
     app.include_router(market.router)
+    app.include_router(reports.router)
     app.include_router(sessions.router)
     app.include_router(strategy.router)
     app.include_router(trading.router)

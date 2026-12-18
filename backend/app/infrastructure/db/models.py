@@ -192,6 +192,8 @@ class TradeRow(Base):
     pnl_units: Mapped[int | None] = mapped_column(BigInteger)
     end_points: Mapped[int | None] = mapped_column(BigInteger)
     end_unrealized_units: Mapped[int | None] = mapped_column(BigInteger)
+    #: The user's own remark. Not a fact of the trade; the engine never reads or writes it.
+    note: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
 
 class EquitySampleRow(Base):
