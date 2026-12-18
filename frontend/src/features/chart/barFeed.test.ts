@@ -20,6 +20,7 @@ function result(from: number, to: number, bars: AdvanceResult['bars']): AdvanceR
     to_cursor_utc_ms: to,
     bars,
     replayed: false,
+    trading: {} as AdvanceResult['trading'],
   }
 }
 

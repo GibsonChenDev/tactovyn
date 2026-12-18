@@ -3,6 +3,7 @@ import type { ChartId } from '@/features/chart/drawings'
 import { resetChartView } from '@/features/chart/chartRegistry'
 import { KChart } from '@/features/chart/KChart'
 import { TIMEFRAMES, type Timeframe } from '@/features/chart/timeframes'
+import type { TradeLayer } from '@/features/trading/tradeLayer'
 import type { Instrument } from '@/shared/api/client'
 import { cn } from '@/shared/lib/cn'
 import { IconButton } from '@/shared/ui/IconButton'
@@ -24,10 +25,11 @@ interface ChartPaneProps {
   hidden: boolean
   /** In narrow layouts only one chart fits; maximise is then implied and not offered. */
   canMaximize: boolean
+  tradeLayer: TradeLayer
 }
 
 export function ChartPane(props: ChartPaneProps) {
-  const { chartId, sessionId, cursorUtcMs, instrument, timeframe, onTimeframeChange, strategyTimeframe, hidden, canMaximize } = props
+  const { chartId, sessionId, cursorUtcMs, instrument, timeframe, onTimeframeChange, strategyTimeframe, hidden, canMaximize, tradeLayer } = props
   const london = useWorkspace((s) => s.london)
   const newyork = useWorkspace((s) => s.newyork)
   const syncCrosshair = useWorkspace((s) => s.syncCrosshair)
@@ -39,7 +41,7 @@ export function ChartPane(props: ChartPaneProps) {
   return (
     <section
       aria-label={`${ROLE[chartId]}圖表`}
-      className={cn('flex min-w-0 flex-1 flex-col bg-bg', hidden && 'hidden')}
+      className={cn('@container flex min-w-0 flex-1 flex-col bg-bg', hidden && 'hidden')}
       data-testid={`pane-${chartId}`}
     >
       <header className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-2">
@@ -48,7 +50,7 @@ export function ChartPane(props: ChartPaneProps) {
           <span
             tabIndex={0}
             data-testid={`strategy-tf-${chartId}`}
-            className="tabular shrink-0 rounded-sm bg-elevated px-1.5 py-px text-[11px] whitespace-nowrap text-muted"
+            className="tabular hidden shrink-0 rounded-sm bg-elevated px-1.5 py-px text-[11px] whitespace-nowrap text-muted @[520px]:inline"
           >
             策略{ROLE[chartId]} {strategyTimeframe}
           </span>
@@ -112,6 +114,7 @@ export function ChartPane(props: ChartPaneProps) {
           newyork={newyork}
           syncCrosshair={syncCrosshair}
           candleScheme={candleScheme}
+          tradeLayer={tradeLayer}
         />
       </div>
     </section>

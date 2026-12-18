@@ -339,6 +339,43 @@ def test_stop_wins_when_one_tick_satisfies_stop_and_target() -> None:
     assert e.state.trades[1].exit_reason == "SL"
 
 
+@pytest.mark.parametrize(
+    ("ticks", "reason"),
+    [
+        # The same minute, the same extremes; only the order of the ticks differs.
+        ([(109_990, 109_992), (109_700, 109_702), (110_300, 110_302)], "SL"),
+        ([(109_990, 109_992), (110_300, 110_302), (109_700, 109_702)], "TP"),
+    ],
+)
+def test_within_a_minute_the_tick_order_decides_not_the_bar(
+    ticks: list[tuple[int, int]], reason: str
+) -> None:
+    e = engine()
+    quote(e, 110_000, 110_002)
+    buy(e, sl=109_700, tp=110_300, lot_steps=10)
+    feed(e, [(110_000, 110_002)])
+    feed(e, ticks)
+    trade = e.state.trades[1]
+    assert trade.exit_reason == reason
+    last = e.account.last_quote
+    assert last is not None and trade.exit_ts_ms == last.ts_utc_ms - 1000  # the middle tick
+
+
+def test_a_limit_order_is_checked_for_margin_again_when_it_fills() -> None:
+    e = engine(balance="4500", leverage=50)
+    quote(e, 110_000, 110_000)
+    resting = limit(e, "BUY", 109_900, 109_800, 110_500, lot_steps=100)  # fine when placed
+    buy(e, sl=109_880, tp=110_600, lot_steps=100)  # takes 2200 of margin first
+    feed(e, [(110_000, 110_000)])
+    assert usd(EUR, e.used_margin_units()) == Decimal("2200.00")
+    # The open position is down 105 when the limit is reached:
+    # equity 4395 - margin in use 2200 - margin needed 2197.90 < 0.
+    feed(e, [(109_950, 109_950), (109_895, 109_895)])
+    assert e.state.trades[1].state == "OPEN"
+    assert (resting.state, resting.reason) == ("REJECTED", "INSUFFICIENT_MARGIN")
+    assert len(e.state.trades) == 1  # no fill was invented
+
+
 def test_manual_close_and_cancel() -> None:
     e = engine()
     quote(e, 110_000, 110_002)

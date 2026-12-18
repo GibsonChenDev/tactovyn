@@ -1,12 +1,19 @@
 import * as Popover from '@radix-ui/react-popover'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowLeft, Moon, Sun, TriangleAlert } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { ArrowLeft, Moon, ReceiptText, Sun, TriangleAlert, X } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
+import { scrollChartsTo } from '@/features/chart/chartRegistry'
 import { useDrawings, type ChartId } from '@/features/chart/drawings'
 import type { Timeframe } from '@/features/chart/timeframes'
 import { ReplayControls } from '@/features/replay/ReplayControls'
 import { useReplay, type Replay } from '@/features/replay/useReplay'
+import { AccountBar } from '@/features/trading/AccountBar'
+import { OrderTicket } from '@/features/trading/OrderTicket'
+import { buildTradeLayer, EMPTY_LAYER } from '@/features/trading/tradeLayer'
+import { TradingPanel } from '@/features/trading/TradingPanel'
+import { useTradingUi } from '@/features/trading/tradingStore'
+import { useTrading } from '@/features/trading/useTrading'
 import { MODE_LABEL, noticeText, stateLabel, strategyLabel } from '@/features/sessions/labels'
 import { api, ApiError, type BacktestSession, type Dataset, type Instrument, type Strategy } from '@/shared/api/client'
 import { cn } from '@/shared/lib/cn'
@@ -24,10 +31,12 @@ import { ChartPane } from './ChartPane'
 import { useDrawingPersistence, type SaveState } from './useDrawingPersistence'
 import { ToolRail } from './ToolRail'
 import { TOOL_BY_SHORTCUT, TOOLS } from './tools'
-import { useWorkspace } from './workspaceStore'
+import { TICKET_DOCK_MIN_WIDTH, TICKET_WIDTH, useWorkspace } from './workspaceStore'
 
 /** Below this width two professional charts do not fit; show one at a time (spec 05 §5). */
 const DUAL_CHART_MIN_WIDTH = 1100
+/** With the order ticket docked, the two charts still need this much room between them. */
+const DUAL_CHART_MIN_ROOM = 940
 
 function useViewportWidth(): number {
   const [width, setWidth] = useState(() => window.innerWidth)
@@ -71,6 +80,7 @@ function useWorkspaceShortcuts(replay: Replay) {
         replayRef.current.step()
       } else if (event.key === 'Escape') {
         store.setTool('cursor')
+        useTradingUi.getState().cancelPricePick()
       } else if ((event.key === 'Delete' || event.key === 'Backspace') && store.selectedId) {
         event.preventDefault()
         store.remove(store.selectedId)
@@ -173,7 +183,6 @@ interface WorkspaceProps {
 function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps) {
   const config = session.config
   const width = useViewportWidth()
-  const dual = width >= DUAL_CHART_MIN_WIDTH
   const theme = useTheme((s) => s.theme)
   const toggleTheme = useTheme((s) => s.toggle)
   const london = useWorkspace((s) => s.london)
@@ -195,6 +204,29 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
   const [viewing, setViewing] = useState(strategyTimeframes)
   const replay = useReplay(session, [viewing.anchor, viewing.confirm])
   useWorkspaceShortcuts(replay)
+  const manual = session.mode === 'MANUAL'
+  const trading = useTrading(session, replay)
+  const ticketOpen = useWorkspace((s) => s.ticketOpen)
+  const panelOpen = useWorkspace((s) => s.panelOpen)
+  const setPanelOpen = useWorkspace((s) => s.setPanelOpen)
+  const ticketDocked = width >= TICKET_DOCK_MIN_WIDTH
+  const ticketRoom = manual && ticketOpen && ticketDocked ? TICKET_WIDTH : 0
+  const dual = width >= DUAL_CHART_MIN_WIDTH && width - ticketRoom >= DUAL_CHART_MIN_ROOM
+  const pricePick = useTradingUi((s) => s.pricePick)
+  const draftLines = useTradingUi((s) => s.draftLines)
+  const selectedTradeId = useTradingUi((s) => s.selectedTradeId)
+  const tradeLayer = useMemo(
+    () => (manual ? buildTradeLayer(trading.data, draftLines, selectedTradeId) : EMPTY_LAYER),
+    [manual, trading.data, draftLines, selectedTradeId],
+  )
+  // Picking a price and drawing both use chart clicks; only one can be armed.
+  useEffect(() => {
+    if (pricePick) useDrawings.getState().setTool('cursor')
+  }, [pricePick])
+  useEffect(() => {
+    if (activeTool !== 'cursor') useTradingUi.getState().cancelPricePick()
+  }, [activeTool])
+  useEffect(() => () => useTradingUi.setState({ pricePick: null, draftLines: [], selectedTradeId: null }), [])
 
   const visible: ChartId | null = dual ? maximized : (maximized ?? 'anchor')
   const tool = TOOLS.find((t) => t.id === activeTool)
@@ -273,9 +305,26 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
         <div className="hidden xl:block">
           <CandleSchemeSwitch value={candleScheme} onChange={setCandleScheme} />
         </div>
-        <span aria-live="polite" className="ml-3 min-w-0 truncate text-xs text-accent">
-          {tool && tool.id !== 'cursor' ? `${tool.label}：${tool.hint ?? ''}　Esc 取消` : ''}
+        <span aria-live="polite" className="ml-3 min-w-0 truncate text-xs text-accent" data-testid="tool-hint">
+          {pricePick
+            ? `在任一張圖表上點一下，選擇${pricePick.label}　Esc 取消`
+            : tool && tool.id !== 'cursor'
+              ? `${tool.label}：${tool.hint ?? ''}　Esc 取消`
+              : ''}
         </span>
+        {manual && !datasetMissing ? (
+          <Button
+            size="sm"
+            variant={ticketOpen ? 'secondary' : 'primary'}
+            className="ml-auto"
+            aria-pressed={ticketOpen}
+            onClick={() => toggle('ticketOpen')}
+            data-testid="toggle-ticket"
+          >
+            <ReceiptText size={14} />
+            下單
+          </Button>
+        ) : null}
       </div>
 
       {session.mode === 'AUTO' && !datasetMissing ? (
@@ -284,34 +333,69 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
         </p>
       ) : null}
 
-      <div className="flex min-h-0 flex-1">
-        <ToolRail />
-        <main className="flex min-w-0 flex-1">
-          {datasetMissing ? (
-            <PageState
-              title="這個回測的行情資料不在這台電腦上"
-              body={`需要資料集 ${config.dataset_id}。重新下載並匯入相同期間的資料後，重新啟動程式即可繼續。`}
-            />
-          ) : (
+      <div className="relative flex min-h-0 flex-1">
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div className="flex min-h-0 flex-1">
+            <ToolRail />
+            <main className="flex min-w-0 flex-1">
+              {datasetMissing ? (
+                <PageState
+                  title="這個回測的行情資料不在這台電腦上"
+                  body={`需要資料集 ${config.dataset_id}。重新下載並匯入相同期間的資料後，重新啟動程式即可繼續。`}
+                />
+              ) : (
+                <>
+                  {(['anchor', 'confirm'] as const).map((chartId) => (
+                    <ChartPaneSlot key={chartId} divider={chartId === 'confirm' && visible === null}>
+                      <ChartPane
+                        chartId={chartId}
+                        sessionId={session.id}
+                        cursorUtcMs={session.cursor_utc_ms}
+                        instrument={instrument}
+                        timeframe={viewing[chartId]}
+                        onTimeframeChange={(timeframe) => setViewing((v) => ({ ...v, [chartId]: timeframe }))}
+                        strategyTimeframe={strategyTimeframes[chartId]}
+                        hidden={visible !== null && visible !== chartId}
+                        canMaximize={dual}
+                        tradeLayer={tradeLayer}
+                      />
+                    </ChartPaneSlot>
+                  ))}
+                </>
+              )}
+            </main>
+          </div>
+          {manual && !datasetMissing ? (
             <>
-              {(['anchor', 'confirm'] as const).map((chartId) => (
-                <ChartPaneSlot key={chartId} divider={chartId === 'confirm' && visible === null}>
-                  <ChartPane
-                    chartId={chartId}
-                    sessionId={session.id}
-                    cursorUtcMs={session.cursor_utc_ms}
-                    instrument={instrument}
-                    timeframe={viewing[chartId]}
-                    onTimeframeChange={(timeframe) => setViewing((v) => ({ ...v, [chartId]: timeframe }))}
-                    strategyTimeframe={strategyTimeframes[chartId]}
-                    hidden={visible !== null && visible !== chartId}
-                    canMaximize={dual}
-                  />
-                </ChartPaneSlot>
-              ))}
+            <AccountBar account={trading.data?.account} />
+            <TradingPanel
+              trading={trading}
+              open={panelOpen}
+              onOpenChange={setPanelOpen}
+              onLocate={scrollChartsTo}
+              completed={session.state === 'COMPLETED'}
+            />
             </>
-          )}
-        </main>
+          ) : null}
+        </div>
+        {manual && !datasetMissing && ticketOpen ? (
+          <aside
+            aria-label="模擬下單"
+            className={cn(
+              'w-[300px] shrink-0 border-l border-border bg-surface',
+              !ticketDocked && 'absolute inset-y-0 right-0 z-20 shadow-pop',
+            )}
+            data-testid="ticket-panel"
+            data-docked={ticketDocked}
+          >
+            {!ticketDocked ? (
+              <IconButton label="關閉下單面板" className="absolute top-0.5 right-1 z-10 size-8" onClick={() => toggle('ticketOpen')}>
+                <X size={15} />
+              </IconButton>
+            ) : null}
+            <OrderTicket session={session} instrument={instrument} trading={trading} floating={!ticketDocked} />
+          </aside>
+        ) : null}
       </div>
 
       <footer className="tabular flex h-7 shrink-0 items-center gap-3 overflow-hidden border-t border-border bg-surface px-3 text-[11px] whitespace-nowrap text-muted">

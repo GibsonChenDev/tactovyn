@@ -2,18 +2,26 @@ import { dispose, init, type Chart, type Crosshair, type KLineData, type Overlay
 import { useEffect, useRef, useState } from 'react'
 import { api, type Instrument } from '@/shared/api/client'
 import { DISPLAY_TIME_ZONE } from '@/shared/lib/time'
+import type { TradeLayer } from '@/features/trading/tradeLayer'
+import { useTradingUi } from '@/features/trading/tradingStore'
 import { useTheme } from '@/shared/theme/theme'
 import { Button } from '@/shared/ui/Button'
 import { TOOL_OVERLAY, useDrawings, type ChartId, type DrawingPoint } from './drawings'
 import { OVERLAY } from './overlays/names'
-import { registerOverlays, type SessionsExtendData } from './overlays/register'
+import {
+  registerOverlays,
+  type SessionsExtendData,
+  type TradeLineExtendData,
+  type TradeMarkExtendData,
+} from './overlays/register'
 import { barFeeds, type BarFeed } from './barFeed'
 import { charts } from './chartRegistry'
 import { chartStyles, refreshPalette, type CandleScheme } from './palette'
-import { TIMEFRAME_MS, TIMEFRAME_PERIOD, type Timeframe } from './timeframes'
+import { bucketOpenMs, TIMEFRAME_MS, TIMEFRAME_PERIOD, type Timeframe } from './timeframes'
 
 const PAGE_SIZE = 800
 const DRAWINGS_GROUP = 'drawings'
+const TRADES_GROUP = 'trades'
 const SESSIONS_ID = 'sessions'
 const CANDLE_PANE = 'candle_pane'
 
@@ -37,6 +45,8 @@ interface KChartProps {
   newyork: boolean
   syncCrosshair: boolean
   candleScheme: CandleScheme
+  /** Price levels and fills of the simulated account. */
+  tradeLayer: TradeLayer
 }
 
 function toKLine(bar: { open_utc_ms: number; open: string; high: string; low: string; close: string }): KLineData {
@@ -60,7 +70,7 @@ function overlayPoints(event: OverlayEvent<unknown>): DrawingPoint[] | null {
 }
 
 export function KChart(props: KChartProps) {
-  const { chartId, sessionId, cursorUtcMs, instrument, timeframe, london, newyork, syncCrosshair, candleScheme } =
+  const { chartId, sessionId, cursorUtcMs, instrument, timeframe, london, newyork, syncCrosshair, candleScheme, tradeLayer } =
     props
   const containerRef = useRef<HTMLDivElement>(null)
   const chartRef = useRef<Chart | null>(null)
@@ -73,6 +83,7 @@ export function KChart(props: KChartProps) {
   const drawings = useDrawings((s) => s.drawings)
   const hidden = useDrawings((s) => s.hidden)
   const activeTool = useDrawings((s) => s.activeTool)
+  const pricePick = useTradingUi((s) => s.pricePick)
 
   // The data loader reads the latest request target from a ref so one loader serves all changes.
   // Declared before the effects that trigger loads, so it is up to date when they run.
@@ -272,6 +283,47 @@ export function KChart(props: KChartProps) {
     }
   }, [drawings, hidden, chartId, instrument.symbol, dataVersion])
 
+  // The account's levels and fills. Rebuilt from the given layer; the user cannot move them.
+  useEffect(() => {
+    const chart = chartRef.current
+    if (!chart) return
+    const stale = new Set(chart.getOverlays({ groupId: TRADES_GROUP }).map((o) => o.id))
+    const draw = (id: string, name: string, point: { timestamp: number; value: number }, extendData: unknown, zLevel: number) => {
+      if (stale.delete(id)) chart.overrideOverlay({ id, points: [point], extendData })
+      else chart.createOverlay({ name, id, groupId: TRADES_GROUP, lock: true, zLevel, points: [point], extendData })
+    }
+    for (const line of tradeLayer.lines) {
+      const extendData: TradeLineExtendData = { kind: line.kind, label: line.label, draft: line.draft, dim: line.dim }
+      draw(line.id, OVERLAY.tradeLine, { timestamp: 0, value: line.price }, extendData, 5)
+    }
+    for (const mark of tradeLayer.marks) {
+      const extendData: TradeMarkExtendData = { kind: mark.kind, side: mark.side, text: mark.text, tone: mark.tone, dim: mark.dim }
+      // A fill happens inside a bar; the mark sits on that bar at the fill price.
+      draw(mark.id, OVERLAY.tradeMark, { timestamp: bucketOpenMs(mark.timestamp, timeframe), value: mark.price }, extendData, 6)
+    }
+    for (const id of stale) chart.removeOverlay({ id })
+  }, [tradeLayer, timeframe, dataVersion, theme])
+
+  // Choosing a price for the order ticket: the next click on this chart gives its price.
+  useEffect(() => {
+    const container = containerRef.current
+    const chart = chartRef.current
+    if (!pricePick || !container || !chart) return
+    const onClick = (event: MouseEvent) => {
+      event.stopPropagation()
+      event.preventDefault()
+      const box = container.getBoundingClientRect()
+      const point = [
+        chart.convertFromPixel([{ x: event.clientX - box.left, y: event.clientY - box.top }], { paneId: CANDLE_PANE }),
+      ].flat()[0]
+      if (point?.value === undefined || !Number.isFinite(point.value) || point.value <= 0) return
+      pricePick.onPick(point.value)
+      useTradingUi.getState().cancelPricePick()
+    }
+    container.addEventListener('click', onClick, true)
+    return () => container.removeEventListener('click', onClick, true)
+  }, [pricePick])
+
   // Arm the active drawing tool on this chart; whichever chart is clicked first takes the drawing.
   useEffect(() => {
     const chart = chartRef.current
@@ -313,7 +365,7 @@ export function KChart(props: KChartProps) {
     <div className="relative size-full min-h-0">
       <div
         ref={containerRef}
-        className="size-full"
+        className={pricePick ? 'size-full cursor-crosshair' : 'size-full'}
         data-testid={`chart-${chartId}`}
         data-status={status}
         role="img"

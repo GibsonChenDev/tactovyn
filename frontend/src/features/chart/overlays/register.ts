@@ -22,6 +22,21 @@ export interface SessionsExtendData {
   newyork: boolean
 }
 
+export interface TradeLineExtendData {
+  kind: 'entry' | 'sl' | 'tp' | 'limit'
+  label: string
+  draft: boolean
+  dim: boolean
+}
+
+export interface TradeMarkExtendData {
+  kind: 'entry' | 'exit'
+  side: 'BUY' | 'SELL'
+  text: string
+  tone: 'profit' | 'loss' | 'neutral'
+  dim: boolean
+}
+
 export interface MarkerExtendData {
   text: string
   position: 'above' | 'below'
@@ -387,6 +402,113 @@ export function registerOverlays(): void {
           ignoreEvent: true,
         },
       ]
+    },
+  })
+  // A price level of the simulated account: entry, stop, target or a resting limit order.
+  registerOverlay<TradeLineExtendData>({
+    name: OVERLAY.tradeLine,
+    totalStep: 2,
+    lock: true,
+    needDefaultPointFigure: false,
+    needDefaultXAxisFigure: false,
+    needDefaultYAxisFigure: false,
+    createPointFigures: ({ chart, coordinates, overlay, bounding }) => {
+      const point = coordinates[0]
+      const value = overlay.points[0]?.value
+      if (!point || value === undefined) return []
+      const p = palette()
+      const data = overlay.extendData
+      const base = data.kind === 'sl' ? p.loss : data.kind === 'tp' ? p.profit : data.kind === 'limit' ? p.accent : p.muted
+      const alpha = data.dim ? 0.28 : 1
+      const color = withAlpha(base, alpha)
+      return [
+        {
+          type: 'line',
+          attrs: { coordinates: [{ x: 0, y: point.y }, { x: bounding.width, y: point.y }] },
+          styles: { style: 'dashed', dashedValue: data.draft ? [2, 4] : [6, 4], size: 1, color },
+          ignoreEvent: true,
+        },
+        {
+          type: 'text',
+          attrs: {
+            x: 8,
+            // Near the top the label goes under the line, clear of the price legend.
+            y: point.y < 40 ? point.y + 3 : point.y - 3,
+            text: `${data.label}  ${value.toFixed(precisionOf(chart))}`,
+            align: 'left',
+            baseline: point.y < 40 ? 'top' : 'bottom',
+          },
+          styles: {
+            color,
+            size: 11,
+            family: FONT_FAMILY,
+            backgroundColor: withAlpha(p.bg, data.dim ? 0.4 : 0.78),
+            borderColor: 'transparent',
+            paddingLeft: 4,
+            paddingRight: 4,
+            paddingTop: 1,
+            paddingBottom: 1,
+            borderRadius: 3,
+          },
+          ignoreEvent: true,
+        },
+      ]
+    },
+  })
+
+  // Where a trade was filled or closed. Entries point in the trade's direction.
+  registerOverlay<TradeMarkExtendData>({
+    name: OVERLAY.tradeMark,
+    totalStep: 2,
+    lock: true,
+    needDefaultPointFigure: false,
+    needDefaultXAxisFigure: false,
+    needDefaultYAxisFigure: false,
+    createPointFigures: ({ coordinates, overlay }) => {
+      const point = coordinates[0]
+      if (!point) return []
+      const p = palette()
+      const data = overlay.extendData
+      const alpha = data.dim ? 0.3 : 1
+      const toned = withAlpha(data.tone === 'profit' ? p.profit : data.tone === 'loss' ? p.loss : p.text, alpha)
+      const figures: OverlayFigure[] = []
+      // Buys are marked from below, sells from above, so the mark never covers the price.
+      const direction = data.side === 'BUY' ? 1 : -1
+      if (data.kind === 'entry') {
+        const color = withAlpha(data.side === 'BUY' ? p.profit : p.loss, alpha)
+        const tip = point.y + direction * 4
+        const base = point.y + direction * 13
+        figures.push(
+          {
+            type: 'polygon',
+            attrs: { coordinates: [{ x: point.x, y: tip }, { x: point.x - 5, y: base }, { x: point.x + 5, y: base }] },
+            styles: { style: 'fill', color },
+            ignoreEvent: true,
+          },
+          {
+            type: 'text',
+            attrs: { x: point.x, y: base + direction * 3, text: data.text, align: 'center', baseline: direction === 1 ? 'top' : 'bottom' },
+            styles: { ...labelStyle(color), size: 10 },
+            ignoreEvent: true,
+          },
+        )
+      } else {
+        figures.push(
+          {
+            type: 'circle',
+            attrs: { x: point.x, y: point.y, r: 4 },
+            styles: { style: 'stroke_fill', color: withAlpha(p.bg, alpha), borderColor: toned, borderSize: 1.5 },
+            ignoreEvent: true,
+          },
+          {
+            type: 'text',
+            attrs: { x: point.x, y: point.y - direction * 9, text: data.text, align: 'center', baseline: direction === 1 ? 'bottom' : 'top' },
+            styles: { ...labelStyle(toned), size: 10 },
+            ignoreEvent: true,
+          },
+        )
+      }
+      return figures
     },
   })
 }

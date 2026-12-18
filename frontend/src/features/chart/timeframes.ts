@@ -24,3 +24,12 @@ export const TIMEFRAME_PERIOD: Record<Timeframe, Period> = {
   '1D': { type: 'day', span: 1 },
   '1W': { type: 'week', span: 1 },
 }
+
+const MONDAY_OFFSET_MS = 4 * 86_400_000 // 1970-01-05 was a Monday
+
+/** Open time of the bar containing `utcMs` (the server's `utc-midnight-monday` calendar). */
+export function bucketOpenMs(utcMs: number, timeframe: Timeframe): number {
+  const duration = TIMEFRAME_MS[timeframe]
+  if (timeframe === '1W') return Math.floor((utcMs - MONDAY_OFFSET_MS) / duration) * duration + MONDAY_OFFSET_MS
+  return Math.floor(utcMs / duration) * duration
+}

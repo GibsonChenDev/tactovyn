@@ -18,6 +18,8 @@ export interface Replay {
   play: () => void
   pause: () => void
   step: () => void
+  /** Stops playing and resolves once no step is in flight, so a command can follow safely. */
+  halt: () => Promise<void>
 }
 
 /**
@@ -41,6 +43,7 @@ export function useReplay(session: BacktestSession, viewing: readonly Timeframe[
     latest.current = { session, viewing, unit, speed }
   })
   const inFlight = useRef(false)
+  const running = useRef<Promise<unknown>>(Promise.resolve())
   /** The last command that got no definite answer; resent as-is before anything new. */
   const unanswered = useRef<AdvanceRequest | null>(null)
 
@@ -65,6 +68,7 @@ export function useReplay(session: BacktestSession, viewing: readonly Timeframe[
       unanswered.current = null
       applyAdvance(result)
       queryClient.setQueryData(['session', current.id], result.session)
+      queryClient.setQueryData(['trading', current.id], result.trading)
       setError(null)
       return result.session.state !== 'COMPLETED'
     } catch (cause) {
@@ -74,6 +78,7 @@ export function useReplay(session: BacktestSession, viewing: readonly Timeframe[
         unanswered.current = null
         // Whatever the reason, show the session as the server has it now.
         await queryClient.invalidateQueries({ queryKey: ['session', current.id] })
+        void queryClient.invalidateQueries({ queryKey: ['trading', current.id] })
         for (const feed of barFeeds.values()) {
           feed.syncedTo = null
           feed.reload()
@@ -99,7 +104,9 @@ export function useReplay(session: BacktestSession, viewing: readonly Timeframe[
     let timer: ReturnType<typeof setTimeout> | undefined
     const tick = async () => {
       const started = performance.now()
-      const more = await stepOnce()
+      const step = stepOnce()
+      running.current = step
+      const more = await step
       if (cancelled) return
       if (!more) {
         setPlaying(false)
@@ -127,7 +134,11 @@ export function useReplay(session: BacktestSession, viewing: readonly Timeframe[
     play: () => canAdvance && setPlaying(true),
     pause: () => setPlaying(false),
     step: () => {
-      if (!playing) void stepOnce()
+      if (!playing) running.current = stepOnce()
+    },
+    halt: async () => {
+      setPlaying(false)
+      await running.current.catch(() => undefined)
     },
   }
 }

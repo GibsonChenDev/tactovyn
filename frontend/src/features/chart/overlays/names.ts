@@ -7,4 +7,6 @@ export const OVERLAY = {
   measure: 'tvMeasure',
   sessions: 'tvSessions',
   marker: 'tvMarker',
+  tradeLine: 'tvTradeLine',
+  tradeMark: 'tvTradeMark',
 } as const

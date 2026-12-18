@@ -24,7 +24,7 @@ export function Segmented<T extends string>({ label, value, options, onChange, s
           data-testid={option.testId}
           className={cn(
             'flex flex-1 items-center justify-center gap-1.5 rounded-sm px-2 text-muted transition-colors duration-150 hover:text-text',
-            size === 'sm' ? 'h-6 text-xs' : 'h-8 px-3 text-[13px]',
+            size === 'sm' ? 'h-6 text-xs' : 'h-8 px-2 text-[13px] whitespace-nowrap',
             option.value === value && 'bg-elevated font-medium text-text',
           )}
         >

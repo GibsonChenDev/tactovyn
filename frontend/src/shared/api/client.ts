@@ -78,6 +78,134 @@ export interface AdvanceResult {
   bars: Record<string, { closed: Bar[]; partial: Bar | null }>
   /** True when the command had already been applied and nothing moved now. */
   replayed: boolean
+  /** The account as of the new position. */
+  trading: Trading
+}
+
+export type Side = 'BUY' | 'SELL'
+export type OrderType = 'MARKET' | 'LIMIT'
+
+export interface Quote {
+  ts_utc_ms: number
+  bid: string
+  ask: string
+  spread_pips: string
+}
+
+export interface Account {
+  currency: string
+  balance: string
+  equity: string
+  used_margin: string
+  free_margin: string
+  /** Planned loss if every open trade hit its stop. */
+  open_risk: string
+  open_risk_pct: string | null
+  risk_pct: string
+  risk_budget: string
+  leverage: number
+  max_equity_drawdown: string
+  max_equity_drawdown_pct: number
+  max_balance_drawdown: string
+  max_balance_drawdown_pct: number
+  new_exposure_blocked: boolean
+}
+
+export interface Order {
+  id: number
+  side: Side
+  type: OrderType
+  state: 'PENDING' | 'FILLED' | 'CANCELLED' | 'REJECTED' | 'EXPIRED_AT_END'
+  reason: string | null
+  lots: string
+  limit_price: string | null
+  sl_price: string
+  tp_price: string
+  expected_entry_price: string
+  ref_bid: string
+  ref_ask: string
+  planned_risk: string
+  submitted_at_ms: number
+  resolved_at_ms: number | null
+  trade_id: number | null
+}
+
+export interface Trade {
+  id: number
+  order_id: number
+  side: Side
+  state: 'OPEN' | 'CLOSED' | 'OPEN_AT_BACKTEST_END'
+  lots: string
+  entry_price: string
+  entry_ts_ms: number
+  sl_price: string
+  tp_price: string
+  margin: string
+  initial_risk: string | null
+  close_requested: boolean
+  exit_price: string | null
+  exit_ts_ms: number | null
+  exit_reason: 'SL' | 'TP' | 'MANUAL' | null
+  pnl: string | null
+  pips: string | null
+  r_multiple: string | null
+  unrealized_pnl: string | null
+  end_price: string | null
+  end_unrealized_pnl: string | null
+}
+
+export interface Trading {
+  /** The last quote before the replay position; null before the first tick of the data. */
+  quote: Quote | null
+  account: Account
+  /** Newest first. */
+  orders: Order[]
+  trades: Trade[]
+}
+
+export interface TradingResponse {
+  session: BacktestSession
+  trading: Trading
+  replayed: boolean
+}
+
+export interface OrderDraft {
+  side: Side
+  type: OrderType
+  limit_price: string | null
+  sl_price: string
+  tp_price: string
+  /** Null uses the largest size the risk budget allows. */
+  lots: string | null
+}
+
+export interface OrderPreview {
+  expected_entry_price: string
+  stop_pips: string
+  target_pips: string
+  reward_to_risk: string
+  risk_budget: string
+  max_lots: string
+  lots: string
+  planned_risk: string
+  planned_reward: string
+  margin: string
+  free_margin: string
+  free_margin_after: string
+  open_risk_after: string
+  open_risk_after_pct: string | null
+}
+
+export interface PreviewResponse {
+  quote: Quote | null
+  preview: OrderPreview | null
+  rejection: { code: string; message: string } | null
+}
+
+/** A command the server applies at most once per `command_id`. */
+export interface CommandEnvelope {
+  command_id: string
+  expected_revision: number
 }
 
 export interface Strategy {
@@ -219,6 +347,15 @@ export const api = {
     getJson<BarsPage>(`/api/v1/sessions/${id}/bars`, { timeframe, before, limit }),
   advance: (id: string, request: AdvanceRequest) =>
     send<AdvanceResult>('POST', `/api/v1/sessions/${id}/advance`, request),
+  trading: (id: string) => getJson<TradingResponse>(`/api/v1/sessions/${id}/trading`),
+  previewOrder: (id: string, draft: OrderDraft) =>
+    send<PreviewResponse>('POST', `/api/v1/sessions/${id}/orders/preview`, draft),
+  submitOrder: (id: string, command: CommandEnvelope, order: OrderDraft) =>
+    send<TradingResponse>('POST', `/api/v1/sessions/${id}/orders`, { ...command, order }),
+  cancelOrder: (id: string, orderId: number, command: CommandEnvelope) =>
+    send<TradingResponse>('POST', `/api/v1/sessions/${id}/orders/${orderId}/cancel`, command),
+  closeTrade: (id: string, tradeId: number, command: CommandEnvelope) =>
+    send<TradingResponse>('POST', `/api/v1/sessions/${id}/trades/${tradeId}/close`, command),
   drawings: (id: string) => getJson<{ drawings: StoredDrawing[] }>(`/api/v1/sessions/${id}/drawings`),
   saveDrawings: (id: string, drawings: StoredDrawing[]) =>
     send<{ drawings: StoredDrawing[] }>('PUT', `/api/v1/sessions/${id}/drawings`, { drawings }),

@@ -9,6 +9,11 @@ export function resetChartView(chartId: ChartId): void {
   charts.get(chartId)?.scrollToRealTime(160)
 }
 
+/** Bring a moment of history into view on every chart. */
+export function scrollChartsTo(utcMs: number): void {
+  for (const chart of charts.values()) chart.scrollToTimestamp(utcMs, 200)
+}
+
 // Development builds expose the chart instances so end-to-end tests can compare what is
 // drawn with what the API serves. Production builds do not include this.
 if (import.meta.env.DEV) {
