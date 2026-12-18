@@ -7,7 +7,7 @@ ticks or a command, and stores what changed. All trading rules live in the engin
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
+from dataclasses import asdict, dataclass, fields
 from decimal import Decimal
 from fractions import Fraction
 from typing import Any, Literal
@@ -21,6 +21,7 @@ from app.application.sessions import get_session, session_config
 from app.domain.backtesting.config import SessionConfig
 from app.domain.backtesting.engine import (
     Account,
+    Bracket,
     Engine,
     EngineState,
     Order,
@@ -114,9 +115,9 @@ def load_engine(
         for order_row in db.scalars(
             select(OrderRow).where(OrderRow.session_id == session.id, OrderRow.state == "PENDING")
         ):
-            state.orders[order_row.seq] = Order(
-                **{name: getattr(order_row, name) for name in _ORDER_FIELDS}
-            )
+            values = {name: getattr(order_row, name) for name in _ORDER_FIELDS}
+            values["bracket"] = Bracket(**values["bracket"]) if values["bracket"] else None
+            state.orders[order_row.seq] = Order(**values)
         for trade_row in db.scalars(
             select(TradeRow).where(TradeRow.session_id == session.id, TradeRow.state == "OPEN")
         ):
@@ -125,7 +126,7 @@ def load_engine(
             )
     # The quote known at the clock: the last tick strictly before it.
     cursor = session.cursor_utc_ms if cursor_utc_ms is None else cursor_utc_ms
-    account.last_quote = _quote_at(store, config, cursor)
+    account.last_quote = quote_at(store, config, cursor)
     return Engine(
         spec,
         risk_pct=Fraction(config.account.risk_pct),
@@ -175,7 +176,8 @@ def _upsert(
             target = model(session_id=session_id)
             db.add(target)
         for name in names:
-            setattr(target, name, getattr(item, name))
+            value = getattr(item, name)
+            setattr(target, name, asdict(value) if isinstance(value, Bracket) else value)
 
 
 def advance_engine(
@@ -196,24 +198,36 @@ def advance_engine(
     """
     engine = load_engine(db, store, session, config, from_utc_ms)
     if engine.has_work():
-        window_start = from_utc_ms
-        while window_start < to_utc_ms and engine.has_work():
-            window_end = min(window_start + _TICK_WINDOW_MS, to_utc_ms)
-            ticks = store.read_ticks(
-                config.dataset_id, from_utc_ms=window_start, before_utc_ms=window_end
-            )
-            if len(ticks):
-                engine.process(ticks.ts_utc_ms, ticks.seq, ticks.bid, ticks.ask)
-            window_start = window_end
+        feed_ticks(store, config, engine, from_utc_ms, to_utc_ms)
         if completed:
             engine.finish(config.end_exclusive_utc_ms)
         save_engine(db, session, engine)
     # The engine stops reading once nothing is open, so take the quote at the new clock.
-    engine.account.last_quote = _quote_at(store, config, to_utc_ms)
+    engine.account.last_quote = quote_at(store, config, to_utc_ms)
     return engine
 
 
-def _quote_at(store: MarketDataStore, config: SessionConfig, utc_ms: int) -> Quote | None:
+def feed_ticks(
+    store: MarketDataStore,
+    config: SessionConfig,
+    engine: Engine,
+    from_utc_ms: int,
+    to_utc_ms: int,
+) -> None:
+    """Give the engine every tick in ``[from, to)``. Manual steps and automatic runs both
+    come through here, so there is one way ticks reach an account."""
+    window_start = from_utc_ms
+    while window_start < to_utc_ms and engine.has_work():
+        window_end = min(window_start + _TICK_WINDOW_MS, to_utc_ms)
+        ticks = store.read_ticks(
+            config.dataset_id, from_utc_ms=window_start, before_utc_ms=window_end
+        )
+        if len(ticks):
+            engine.process(ticks.ts_utc_ms, ticks.seq, ticks.bid, ticks.ask)
+        window_start = window_end
+
+
+def quote_at(store: MarketDataStore, config: SessionConfig, utc_ms: int) -> Quote | None:
     tick = store.last_tick_before(config.dataset_id, utc_ms)
     return Quote(tick.ts_utc_ms, tick.seq, tick.bid, tick.ask) if tick else None
 

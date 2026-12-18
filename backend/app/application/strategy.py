@@ -36,7 +36,7 @@ class StrategyView:
     events: list[StrategyEventRow]
 
 
-def _build(config: SessionConfig, state: v0_1_0.State | None) -> v0_1_0.MtfStructureChoch:
+def build(config: SessionConfig, state: v0_1_0.State | None) -> v0_1_0.MtfStructureChoch:
     if (config.strategy_id, config.strategy_version) != (v0_1_0.STRATEGY_ID, v0_1_0.VERSION):
         raise NotFound("這個策略版本沒有可執行的演算法。", code="STRATEGY_NOT_RUNNABLE")
     return v0_1_0.MtfStructureChoch(
@@ -52,7 +52,7 @@ def _bar(row: BarRow) -> Bar:
     return Bar(row.open_utc_ms, row.close_utc_ms, row.open, row.high, row.low, row.close)
 
 
-def _feed(
+def feed(
     strategy: v0_1_0.MtfStructureChoch, anchor: list[BarRow], confirm: list[BarRow]
 ) -> list[StrategyEvent]:
     """Both timeframes in order of close time; the anchor bar first on a tie."""
@@ -66,7 +66,7 @@ def _feed(
     return events
 
 
-def _row(session_id: str, event: StrategyEvent) -> StrategyEventRow:
+def event_row(session_id: str, event: StrategyEvent) -> StrategyEventRow:
     return StrategyEventRow(
         session_id=session_id,
         event_id=event.event_id,
@@ -98,7 +98,7 @@ def sync(
     saved = db.get(StrategyStateRow, session.id)
     events: list[StrategyEvent] = []
     if saved is None:
-        strategy = _build(config, None)
+        strategy = build(config, None)
         # Warm-up: history before the start builds structure and can start nothing.
         warmup = {
             timeframe: store.read_bars(
@@ -109,24 +109,24 @@ def sync(
             )
             for timeframe in (anchor_tf, confirm_tf)
         }
-        events += _feed(strategy, warmup[anchor_tf], warmup[confirm_tf])
+        events += feed(strategy, warmup[anchor_tf], warmup[confirm_tf])
         fed_until = config.start_utc_ms
     else:
-        strategy = _build(config, v0_1_0.State.from_json(saved.state))
+        strategy = build(config, v0_1_0.State.from_json(saved.state))
         fed_until = saved.fed_until_utc_ms
 
     target = min(to_utc_ms, config.end_exclusive_utc_ms)
     if saved is not None and target <= fed_until:
         return strategy, []
     if target > fed_until:
-        events += _feed(
+        events += feed(
             strategy,
             _closed(store, config, anchor_tf, fed_until, target),
             _closed(store, config, confirm_tf, fed_until, target),
         )
         fed_until = target
 
-    rows = [_row(session.id, event) for event in events]
+    rows = [event_row(session.id, event) for event in events]
     db.add_all(rows)
     state = strategy.state.to_json()
     if saved is None:
@@ -173,9 +173,24 @@ def view_of(
 ) -> StrategyView:
     """The strategy at the session's cursor, with the events known by then (only those
     that became known after ``after_utc_ms`` when it is given)."""
-    strategy, _ = sync(db, store, session, config, session.cursor_utc_ms)
-    floor = -(2**62) if after_utc_ms is None else after_utc_ms
-    events = events_between(db, session, floor, session.cursor_utc_ms)
+    if session.mode == "AUTO" and db.get(StrategyStateRow, session.id) is None:
+        # Not run yet: show the warm-up structure without storing anything. The run
+        # writes the session's events itself, all at once, when it completes.
+        strategy = build(config, None)
+        warmup = [
+            store.read_bars(
+                config.dataset_id,
+                timeframe,
+                closed_by_utc_ms=config.start_utc_ms,
+                limit=WARMUP_TARGET_BARS,
+            )
+            for timeframe in (config.anchor_timeframe, config.confirm_timeframe)
+        ]
+        events = [event_row(session.id, event) for event in feed(strategy, *warmup)]
+    else:
+        strategy, _ = sync(db, store, session, config, session.cursor_utc_ms)
+        floor = -(2**62) if after_utc_ms is None else after_utc_ms
+        events = events_between(db, session, floor, session.cursor_utc_ms)
     spec = get_instrument(config.symbol, config.instrument_spec_version)
     return StrategyView(
         session, config, spec, strategy.warming_up(), strategy.waiting_setups(), events

@@ -109,6 +109,9 @@ class OrderOut(BaseModel):
     submitted_at_ms: int
     resolved_at_ms: int | None
     trade_id: int | None
+    #: MANUAL, or AUTO for an order the execution policy placed for ``signal_id``.
+    source: str
+    signal_id: str | None
 
 
 class TradeOut(BaseModel):
@@ -235,6 +238,8 @@ def _order(row: OrderRow, fmt: _Format) -> OrderOut:
         submitted_at_ms=row.submitted_at_ms,
         resolved_at_ms=row.resolved_at_ms,
         trade_id=row.trade_seq,
+        source=row.source,
+        signal_id=row.signal_id,
     )
 
 

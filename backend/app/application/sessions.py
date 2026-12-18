@@ -21,6 +21,8 @@ from app.domain.backtesting.config import (
     date_range_utc_ms,
     local_date_of,
 )
+from app.domain.backtesting.policy import PolicyRejected, check_policy
+from app.domain.market.instrument import get_instrument
 from app.domain.market.timeframe import Timeframe
 from app.domain.strategy.registry import get_strategy
 from app.infrastructure.db.models import BacktestSession, SessionDrawings, User
@@ -71,6 +73,10 @@ def build_config(request: SessionRequest, store: MarketDataStore) -> SessionConf
     execution = request.execution or ExecutionPolicy(
         sl_mode="FIXED_PIPS", sl_pips=DEFAULT_FIXED_SL_PIPS[request.symbol]
     )
+    try:
+        check_policy(execution, get_instrument(request.symbol, manifest.instrument_spec_version))
+    except PolicyRejected as refused:
+        raise Invalid(refused.message, code=refused.code) from None
     return SessionConfig(
         mode=request.mode,
         symbol=request.symbol,

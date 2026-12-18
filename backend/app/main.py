@@ -7,7 +7,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api.deps import ensure_local_user
-from app.api.routes import market, sessions, strategy, trading
+from app.api.routes import auto, market, sessions, strategy, trading
+from app.application.auto import Worker
 from app.application.errors import AppError
 from app.config import Settings, get_settings
 from app.infrastructure.db.engine import make_engine, make_session_factory, run_migrations
@@ -27,6 +28,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     with app.state.session_factory() as db:
         ensure_local_user(db)
         db.commit()
+    if settings.auto_worker:
+        app.state.auto_worker = Worker(app.state.session_factory, app.state.market_store)
+        app.state.auto_worker.start()
 
     @app.exception_handler(AppError)
     def app_error(_request: Request, exc: AppError) -> JSONResponse:
@@ -36,6 +40,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
+    app.include_router(auto.router)
     app.include_router(market.router)
     app.include_router(sessions.router)
     app.include_router(strategy.router)

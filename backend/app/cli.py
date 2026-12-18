@@ -131,6 +131,28 @@ def cmd_download_exness(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_worker(args: argparse.Namespace) -> int:
+    """Run queued automatic backtests until interrupted (for a separate worker process)."""
+    import time
+
+    from app.application.auto import Worker
+    from app.infrastructure.db.engine import make_engine, make_session_factory, run_migrations
+    from app.infrastructure.marketdata.reader import MarketDataStore
+
+    settings = get_settings()
+    run_migrations(settings.resolved_database_url)
+    sessions = make_session_factory(make_engine(settings.resolved_database_url))
+    worker = Worker(sessions, MarketDataStore(settings.market_data_dir))
+    print(f"worker {worker.worker_id} started")
+    try:
+        while True:
+            worker.fail_abandoned()
+            if not worker.run_next():
+                time.sleep(args.poll)
+    except KeyboardInterrupt:
+        return 0
+
+
 def cmd_verify(args: argparse.Namespace) -> int:
     root: Path = args.out or get_settings().market_data_dir
     dataset_dir = root / args.dataset_id
@@ -179,6 +201,10 @@ def build_parser() -> argparse.ArgumentParser:
     verify.add_argument("dataset_id")
     verify.add_argument("--out", type=Path)
     verify.set_defaults(func=cmd_verify)
+
+    worker = sub.add_parser("worker", help="run queued automatic backtests")
+    worker.add_argument("--poll", type=float, default=1.0, help="seconds between checks")
+    worker.set_defaults(func=cmd_worker)
     return parser
 
 

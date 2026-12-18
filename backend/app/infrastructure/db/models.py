@@ -155,6 +155,8 @@ class OrderRow(Base):
     reason: Mapped[str | None] = mapped_column(String(32))
     resolved_at_ms: Mapped[int | None] = mapped_column(BigInteger)
     trade_seq: Mapped[int | None] = mapped_column(Integer)
+    #: Policy orders only: how stop and target follow the fill (engine ``Bracket``).
+    bracket: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 
 
 class TradeRow(Base):
@@ -241,3 +243,52 @@ class StrategyEventRow(Base):
     reason_code: Mapped[str] = mapped_column(String(48))
     #: referenced_swings, price_levels (points) and details, as the strategy reported them.
     payload: Mapped[dict[str, Any]] = mapped_column(JSON)
+
+
+class AutoJob(Base):
+    """The run of an automatic backtest. One row per session; a retry reuses the row.
+
+    A run keeps its work in memory and writes the result in one transaction when it
+    completes, so a cancelled or failed run leaves no partial result behind (spec 02 §5).
+    """
+
+    __tablename__ = "auto_jobs"
+
+    session_id: Mapped[str] = mapped_column(
+        ForeignKey("backtest_sessions.id", ondelete="CASCADE"), primary_key=True
+    )
+    state: Mapped[str] = mapped_column(String(12), index=True)  # QUEUED RUNNING COMPLETED ...
+    attempt: Mapped[int] = mapped_column(Integer, default=1)
+    #: Replay time the run has reached; progress is measured on the session's period.
+    progress_utc_ms: Mapped[int] = mapped_column(BigInteger)
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)
+    #: Identifies the worker that claimed the run, so only it can report on it.
+    worker_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    heartbeat_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(48), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    queued_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    started_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class SignalIntent(Base):
+    """What the execution policy did with one strategy signal in an automatic backtest:
+    an order, or a refusal with its reason. Every signal has exactly one row."""
+
+    __tablename__ = "signal_intents"
+    __table_args__ = (
+        UniqueConstraint("session_id", "signal_id", name="uq_signal_intent_session_signal"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    session_id: Mapped[str] = mapped_column(
+        ForeignKey("backtest_sessions.id", ondelete="CASCADE"), index=True
+    )
+    signal_id: Mapped[str] = mapped_column(String(96))
+    at_utc_ms: Mapped[int] = mapped_column(BigInteger)
+    side: Mapped[str] = mapped_column(String(4))
+    outcome: Mapped[str] = mapped_column(String(12))  # ORDER | REJECTED
+    order_seq: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    reason_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    reason_message: Mapped[str | None] = mapped_column(String(200), nullable=True)

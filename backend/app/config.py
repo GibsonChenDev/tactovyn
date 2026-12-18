@@ -20,6 +20,9 @@ class Settings(BaseSettings):
     database_url: str = ""
     # Directory of the built SPA; served by the API when it exists (single-origin deploy).
     frontend_dist_dir: Path = _REPO_ROOT / "frontend" / "dist"
+    # Run queued automatic backtests inside this process. A deployment with a separate
+    # worker process (`tactovyn worker`) turns this off for the API.
+    auto_worker: bool = True
 
     @property
     def resolved_database_url(self) -> str:

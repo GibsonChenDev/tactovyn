@@ -46,6 +46,7 @@ def make_client(market_root: Path, data_dir: Path) -> TestClient:
         data_dir=data_dir,
         database_url=database_url(data_dir),
         frontend_dist_dir=data_dir / "none",
+        auto_worker=False,  # tests drive the worker themselves
     )
     return TestClient(create_app(settings))
 

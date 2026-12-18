@@ -65,6 +65,26 @@ class Quote:
     ask: int
 
 
+@dataclass(frozen=True, slots=True)
+class Bracket:
+    """Stop and target taken from the actual fill, for orders an execution policy places
+    from a strategy signal (spec 03 §4, spec 04 §2). Manual orders have none: their
+    prices are absolute and never move.
+
+    * ``stop_distance_points`` set: the stop is that far from the fill (fixed-pips stop).
+      ``None``: the stop is the order's absolute ``sl_points`` (structure stop).
+    * The target is ``rr`` times the actual fill-to-stop distance, rounded away from the
+      entry to the tick grid.
+    """
+
+    stop_distance_points: int | None
+    rr_num: int
+    rr_den: int
+
+    def target_points(self, stop_points: int) -> int:
+        return math.ceil(Fraction(stop_points * self.rr_num, self.rr_den))
+
+
 @dataclass(slots=True)
 class Order:
     seq: int  # position in the session's command order; also the order's id
@@ -86,6 +106,9 @@ class Order:
     reason: str | None = None
     resolved_at_ms: int | None = None
     trade_seq: int | None = None
+    #: Only for policy orders; until the fill ``sl_points``/``tp_points`` are the levels
+    #: expected from the reference quote.
+    bracket: Bracket | None = None
 
 
 @dataclass(slots=True)
@@ -397,6 +420,52 @@ class Engine:
         self.touched_orders[order.seq] = order
         return order
 
+    def submit_signal_order(
+        self,
+        *,
+        at_ms: int,
+        side: Side,
+        stop_distance_points: int | None,
+        sl_points: int | None,
+        rr: Fraction,
+        signal_id: str,
+    ) -> Order:
+        """Accept a market order placed by an execution policy for a strategy signal.
+
+        Exactly one of ``stop_distance_points`` (fixed stop, measured from the fill) and
+        ``sl_points`` (absolute structure stop) is given. The order is validated and sized
+        like any other, on the reference quote known now; its stop and target are then
+        settled from the actual fill (see :class:`Bracket`).
+        """
+        if (stop_distance_points is None) == (sl_points is None):
+            raise ValueError("give either a stop distance or an absolute stop")
+        quote = self.account.last_quote
+        if quote is None:
+            raise OrderRejected("NO_QUOTE", "還沒有任何報價，請先讓回放前進。")
+        direction = 1 if side == "BUY" else -1
+        entry = quote.ask if side == "BUY" else quote.bid
+        if stop_distance_points is not None:
+            if stop_distance_points <= 0:
+                raise OrderRejected("SL_TP_REQUIRED", "停損距離必須大於 0。")
+            sl_points = entry - direction * stop_distance_points
+        assert sl_points is not None
+        bracket = Bracket(stop_distance_points, rr.numerator, rr.denominator)
+        stop_points = (entry - sl_points) * direction
+        # A stop on the wrong side is reported by preview(); the target then does not matter.
+        expected_tp = entry + direction * bracket.target_points(max(stop_points, 1))
+        order = self.submit_order(
+            at_ms=at_ms,
+            side=side,
+            type="MARKET",
+            limit_points=None,
+            sl_points=sl_points,
+            tp_points=expected_tp,
+            source="AUTO",
+            signal_id=signal_id,
+        )
+        order.bracket = bracket
+        return order
+
     def cancel_order(self, order_seq: int, *, at_ms: int) -> Order:
         order = self.state.orders.get(order_seq)
         if order is None or order.state != "PENDING":
@@ -577,6 +646,18 @@ class Engine:
             return
         direction = 1 if order.side == "BUY" else -1
         exit_side = quote.bid if order.side == "BUY" else quote.ask
+        if order.bracket is not None:
+            # A policy order: stop and target follow the actual fill. Volume does not;
+            # it was frozen at submission.
+            distance = order.bracket.stop_distance_points
+            if distance is not None:
+                order.sl_points = entry - direction * distance
+            stop = (entry - order.sl_points) * direction
+            if stop > 0:
+                order.tp_points = entry + direction * order.bracket.target_points(stop)
+            # Otherwise the market gapped through a structure stop before the fill: there
+            # is no valid target distance, the expected target is kept only as a record,
+            # and the stop check below closes the trade on this same tick.
         risk = (entry - order.sl_points) * direction * order.lot_steps
         trade = Trade(
             seq=self.state.next_trade_seq,
