@@ -10,14 +10,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from sqlalchemy import func, select, update
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.application.errors import Conflict, Invalid, NotFound
+from app.application import commands, trading
+from app.application.errors import Invalid
 from app.application.sessions import get_session, session_config
 from app.domain.market.timeframe import Timeframe
-from app.infrastructure.db.models import BacktestSession, SessionEvent, User
+from app.infrastructure.db.models import BacktestSession, User
 from app.infrastructure.marketdata.reader import BarRow, MarketDataStore
 
 MAX_STEP_COUNT = 500
@@ -101,63 +100,27 @@ def advance(
     config = session_config(session)
     payload = {"unit": unit.value, "count": count}
 
-    previous = db.scalar(
-        select(SessionEvent).where(
-            SessionEvent.session_id == session.id, SessionEvent.command_id == command_id
-        )
-    )
+    previous = commands.find_applied(db, session, command_id, ADVANCE, payload)
     if previous is not None:
-        if previous.type != ADVANCE or {k: previous.payload.get(k) for k in payload} != payload:
-            raise Conflict("同一個 command_id 已用於不同的內容。", code="COMMAND_ID_REUSED")
         start, end = int(previous.payload["from"]), previous.cursor_utc_ms
         bars = _delta(store, config.dataset_id, timeframes, start, end)
         return AdvanceResult(session, start, end, bars, replayed=True)
 
-    if session.mode != "MANUAL":
-        raise Conflict("只有人工回放可以逐步前進。", code="NOT_A_MANUAL_SESSION")
-    if session.state == "COMPLETED":
-        raise Conflict("這個回測已經到達迄日。", code="SESSION_COMPLETED")
-    manifest = store.get_dataset(config.dataset_id)
-    if manifest is None:
-        raise NotFound("這個回測使用的資料集已不存在。", code="DATASET_MISSING")
-    if manifest.content_hash() != config.dataset_content_hash:
-        # Continuing on different data would mix two histories in one result.
-        raise Conflict("行情資料在建立回測之後有變動，無法繼續。", code="DATASET_CHANGED")
-    if session.revision != expected_revision:
-        raise Conflict("回測已在別處前進，請重新載入。", code="REVISION_CONFLICT")
-
+    commands.require_open_manual_session(session, config, store)
     start = session.cursor_utc_ms
     end = _target_cursor(store, config.dataset_id, start, config.end_exclusive_utc_ms, unit, count)
-    state = "COMPLETED" if end >= config.end_exclusive_utc_ms else "PAUSED"
-
-    # Compare-and-set on the revision: of two racing commands exactly one applies.
-    applied = db.execute(
-        update(BacktestSession)
-        .where(BacktestSession.id == session.id, BacktestSession.revision == expected_revision)
-        .values(cursor_utc_ms=end, revision=expected_revision + 1, state=state)
-        .execution_options(synchronize_session=False)
+    completed = end >= config.end_exclusive_utc_ms
+    commands.claim_revision(
+        db,
+        session,
+        expected_revision,
+        cursor_utc_ms=end,
+        state="COMPLETED" if completed else "PAUSED",
     )
-    if applied.rowcount != 1:  # type: ignore[attr-defined]
-        db.rollback()
-        raise Conflict("回測已在別處前進，請重新載入。", code="REVISION_CONFLICT")
-    last_seq = db.scalar(
-        select(func.max(SessionEvent.seq)).where(SessionEvent.session_id == session.id)
+    # Every tick of the step reaches the account, whatever the step size (spec 04 §1).
+    trading.advance_engine(
+        db, store, session, config, from_utc_ms=start, to_utc_ms=end, completed=completed
     )
-    db.add(
-        SessionEvent(
-            session_id=session.id,
-            seq=(last_seq or 0) + 1,
-            command_id=command_id,
-            type=ADVANCE,
-            cursor_utc_ms=end,
-            payload={**payload, "from": start},
-        )
-    )
-    try:
-        db.flush()
-    except IntegrityError:
-        db.rollback()
-        raise Conflict("回測已在別處前進，請重新載入。", code="REVISION_CONFLICT") from None
-    db.refresh(session)
+    commands.record(db, session, command_id, ADVANCE, end, {**payload, "from": start})
     bars = _delta(store, config.dataset_id, timeframes, start, end)
     return AdvanceResult(session, start, end, bars, replayed=False)

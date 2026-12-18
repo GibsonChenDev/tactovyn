@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import duckdb
+import numpy as np
+from numpy.typing import NDArray
 
 from app.domain.market.timeframe import Timeframe, bucket_open_ms
 from app.infrastructure.marketdata.manifest import (
@@ -25,6 +27,27 @@ class BarRow:
     close: int
     tick_count: int
     status: str
+
+
+@dataclass(frozen=True, slots=True)
+class TickBatch:
+    """Consecutive ticks, oldest first, as parallel integer arrays (prices in points)."""
+
+    ts_utc_ms: NDArray[np.int64]
+    seq: NDArray[np.int64]
+    bid: NDArray[np.int64]
+    ask: NDArray[np.int64]
+
+    def __len__(self) -> int:
+        return len(self.ts_utc_ms)
+
+
+@dataclass(frozen=True, slots=True)
+class TickRow:
+    ts_utc_ms: int
+    seq: int
+    bid: int
+    ask: int
 
 
 class MarketDataStore:
@@ -174,6 +197,57 @@ class MarketDataStore:
             tick_count=int(row[4]),
             status="PARTIAL",
         )
+
+    def read_ticks(self, dataset_id: str, *, from_utc_ms: int, before_utc_ms: int) -> TickBatch:
+        """Ticks with ``from_utc_ms <= time < before_utc_ms`` in their source order.
+
+        A replay step from cursor A to cursor B processes exactly this half-open range:
+        a tick stamped exactly on B belongs to the next step.
+        """
+        columns = (
+            self._db.cursor()
+            .execute(
+                "SELECT ts_utc_ms, seq, bid, ask FROM read_parquet(?) "
+                "WHERE ts_utc_ms >= ? AND ts_utc_ms < ? ORDER BY ts_utc_ms, seq",
+                [self._ticks_glob(dataset_id), from_utc_ms, before_utc_ms],
+            )
+            .fetchnumpy()
+        )
+        return TickBatch(
+            *(
+                np.asarray(columns[name], dtype=np.int64)
+                for name in ("ts_utc_ms", "seq", "bid", "ask")
+            )
+        )
+
+    def last_tick_before(self, dataset_id: str, utc_ms: int) -> TickRow | None:
+        """The latest tick strictly before ``utc_ms``: the quote known at that instant."""
+        # The one-minute bars say where the last tick is without scanning the ticks.
+        bar = (
+            self._db.cursor()
+            .execute(
+                "SELECT max(open_utc_ms) FROM read_parquet(?) WHERE open_utc_ms < ?",
+                [str(self._bars_path(dataset_id, Timeframe.M1)), utc_ms],
+            )
+            .fetchone()
+        )
+        if bar is None or bar[0] is None:
+            return None
+        row = (
+            self._db.cursor()
+            .execute(
+                "SELECT ts_utc_ms, seq, bid, ask FROM read_parquet(?) "
+                "WHERE ts_utc_ms >= ? AND ts_utc_ms < ? ORDER BY ts_utc_ms DESC, seq DESC LIMIT 1",
+                [self._ticks_glob(dataset_id), int(bar[0]), utc_ms],
+            )
+            .fetchone()
+        )
+        return TickRow(*(int(v) for v in row)) if row else None
+
+    def _ticks_glob(self, dataset_id: str) -> str:
+        if dataset_id not in self._manifests:
+            raise KeyError(dataset_id)
+        return str(self._root / dataset_id / "ticks" / "*" / "*" / "ticks.parquet")
 
     def _bars_path(self, dataset_id: str, timeframe: Timeframe) -> Path:
         if dataset_id not in self._manifests:
