@@ -8,11 +8,11 @@ same hour ends at the same instant with the same bars (spec 04 §1, test T03).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from sqlalchemy.orm import Session
 
-from app.application import commands, trading
+from app.application import commands, strategy, trading
 from app.application.errors import Invalid
 from app.application.sessions import get_session, session_config
 from app.domain.backtesting.engine import Engine
@@ -39,6 +39,8 @@ class AdvanceResult:
     from_cursor_utc_ms: int
     to_cursor_utc_ms: int
     bars: dict[Timeframe, BarDelta]
+    #: The strategy at the new position and the events this step made known.
+    strategy: strategy.StrategyView
     #: True when this command id had already been applied and nothing changed now.
     replayed: bool
     #: The account's engine as left by this step (None when the step was a resend).
@@ -107,7 +109,9 @@ def advance(
     if previous is not None:
         start, end = int(previous.payload["from"]), previous.cursor_utc_ms
         bars = _delta(store, config.dataset_id, timeframes, start, end)
-        return AdvanceResult(session, start, end, bars, replayed=True)
+        known = strategy.view_of(db, store, session, config, after_utc_ms=start)
+        known = replace(known, events=[e for e in known.events if e.detected_at_utc_ms <= end])
+        return AdvanceResult(session, start, end, bars, known, replayed=True)
 
     commands.require_open_manual_session(session, config, store)
     start = session.cursor_utc_ms
@@ -124,6 +128,9 @@ def advance(
     engine = trading.advance_engine(
         db, store, session, config, from_utc_ms=start, to_utc_ms=end, completed=completed
     )
+    # The strategy gets the bars that closed in the step, in the same transaction.
+    strategy.sync(db, store, session, config, end)
     commands.record(db, session, command_id, ADVANCE, end, {**payload, "from": start})
     bars = _delta(store, config.dataset_id, timeframes, start, end)
-    return AdvanceResult(session, start, end, bars, replayed=False, engine=engine)
+    known = strategy.view_of(db, store, session, config, after_utc_ms=start)
+    return AdvanceResult(session, start, end, bars, known, replayed=False, engine=engine)

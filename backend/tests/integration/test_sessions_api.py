@@ -256,7 +256,7 @@ def test_strategies_are_listed_as_provisional(api: TestClient) -> None:
     ]
     assert all(section["items"] for section in strategy["rules"])
     assert strategy["parameters"]
-    assert strategy["engine_ready"] is False  # detection lands with M4
+    assert strategy["engine_ready"] is True
 
 
 def test_a_write_is_committed_before_its_response_is_sent(api: TestClient) -> None:

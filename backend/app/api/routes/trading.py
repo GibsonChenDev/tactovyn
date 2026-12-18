@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.deps import DbDep, StoreDep, UserDep
 from app.api.routes.sessions import SessionOut, session_out
+from app.api.routes.strategy import StrategyOut, strategy_out
 from app.api.schemas import BarOut
 from app.application import replay, trading
 from app.application.errors import Invalid
@@ -443,6 +444,8 @@ class BarDeltaOut(BaseModel):
 class AdvanceOut(BaseModel):
     session: SessionOut
     trading: TradingOut
+    #: The strategy at the new position; ``events`` holds only what this step made known.
+    strategy: StrategyOut
     from_cursor_utc_ms: int
     to_cursor_utc_ms: int
     bars: dict[str, BarDeltaOut]
@@ -468,6 +471,7 @@ def advance_session(
     return AdvanceOut(
         session=session_out(result.session, store),
         trading=trading_out(trading.view_of(db, store, result.session, result.engine)),
+        strategy=strategy_out(result.strategy),
         from_cursor_utc_ms=result.from_cursor_utc_ms,
         to_cursor_utc_ms=result.to_cursor_utc_ms,
         bars={

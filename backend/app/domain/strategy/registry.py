@@ -107,6 +107,7 @@ _STRATEGIES: tuple[StrategyDescriptor, ...] = (
                 "暖機 K 線", "最多 100 根", "起日之前的歷史，只用來累積結構，不產生交易。"
             ),
         ),
+        engine_ready=True,
     ),
 )
 
