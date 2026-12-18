@@ -1,0 +1,126 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/inter';
+
+/*
+ * Design tokens (spec 05 §2, harmonised with the Tactovyn brand sheet: decision X05).
+ * Components use the semantic names below; no page hard-codes its own colours.
+ */
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #0b0e14;
+  --surface: #11151d;
+  --elevated: #181d27;
+  --border: #242b37;
+  --border-strong: #343d4c;
+  --text: #e8ebf0;
+  --text-muted: #98a2b3;
+  --text-faint: #6b7586;
+  --accent: #e9c991;
+  --accent-soft: rgb(233 201 145 / 0.12);
+  --primary-bg: #e9c991;
+  --primary-fg: #0b0e14;
+  --primary-hover: #f1d8ab;
+  --profit: #2dd4bf;
+  --loss: #f87171;
+  --warning: #f59e0b;
+  --warning-soft: rgb(245 158 11 / 0.12);
+  --london: #60a5fa;
+  --newyork: #a78bfa;
+  --hover: rgb(255 255 255 / 0.05);
+  --active: rgb(255 255 255 / 0.09);
+  --shadow-pop: 0 8px 28px rgb(0 0 0 / 0.5);
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+  --bg: #f5f6f8;
+  --surface: #ffffff;
+  --elevated: #eef0f4;
+  --border: #dde1e8;
+  --border-strong: #c5ccd6;
+  --text: #161b24;
+  --text-muted: #536074;
+  --text-faint: #7b8697;
+  --accent: #7a5a1c;
+  --accent-soft: rgb(122 90 28 / 0.1);
+  --primary-bg: #0b0e14;
+  --primary-fg: #f3dfb9;
+  --primary-hover: #1c222e;
+  --profit: #087f70;
+  --loss: #b42332;
+  --warning: #9a5b00;
+  --warning-soft: rgb(154 91 0 / 0.1);
+  --london: #2563eb;
+  --newyork: #7c3aed;
+  --hover: rgb(11 14 20 / 0.05);
+  --active: rgb(11 14 20 / 0.09);
+  --shadow-pop: 0 8px 28px rgb(22 27 36 / 0.16);
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-elevated: var(--elevated);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-text: var(--text);
+  --color-muted: var(--text-muted);
+  --color-faint: var(--text-faint);
+  --color-accent: var(--accent);
+  --color-accent-soft: var(--accent-soft);
+  --color-primary: var(--primary-bg);
+  --color-primary-fg: var(--primary-fg);
+  --color-primary-hover: var(--primary-hover);
+  --color-profit: var(--profit);
+  --color-loss: var(--loss);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-london: var(--london);
+  --color-newyork: var(--newyork);
+  --color-hover: var(--hover);
+  --color-active: var(--active);
+  --shadow-pop: var(--shadow-pop);
+  --font-sans:
+    'Inter Variable', 'Inter', 'PingFang TC', 'Microsoft JhengHei', 'Noto Sans TC', system-ui,
+    sans-serif;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.45;
+  font-feature-settings: 'cv11', 'ss01';
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

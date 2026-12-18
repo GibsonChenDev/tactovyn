@@ -1,0 +1,39 @@
+import { Check } from 'lucide-react'
+import type { ReactNode } from 'react'
+import { cn } from '@/shared/lib/cn'
+
+interface ToggleChipProps {
+  pressed: boolean
+  onPressedChange: (pressed: boolean) => void
+  /** Token colour shown in the check box, e.g. `var(--london)`. */
+  color?: string
+  children: ReactNode
+  'data-testid'?: string
+}
+
+/** A labelled on/off control. State is shown by the check mark, not by colour alone. */
+export function ToggleChip({ pressed, onPressedChange, color, children, ...rest }: ToggleChipProps) {
+  return (
+    <button
+      type="button"
+      aria-pressed={pressed}
+      onClick={() => onPressedChange(!pressed)}
+      className={cn(
+        'inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs transition-colors duration-150 hover:bg-hover',
+        pressed ? 'text-text' : 'text-muted',
+      )}
+      {...rest}
+    >
+      <span
+        className={cn(
+          'flex size-3.5 items-center justify-center rounded-[3px] border',
+          pressed ? 'border-transparent' : 'border-border-strong',
+        )}
+        style={pressed ? { backgroundColor: color ?? 'var(--accent)' } : undefined}
+      >
+        {pressed ? <Check size={11} strokeWidth={3} className="text-bg" /> : null}
+      </span>
+      {children}
+    </button>
+  )
+}

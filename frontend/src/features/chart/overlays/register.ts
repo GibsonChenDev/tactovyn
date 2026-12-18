@@ -1,0 +1,392 @@
+/**
+ * Custom chart overlays. Each overlay only turns time/price points into canvas
+ * figures; the numbers come from `drawingMath` and `sessions`.
+ */
+import { registerOverlay, type Chart, type OverlayFigure } from 'klinecharts'
+import { withAlpha } from '@/shared/theme/theme'
+import {
+  FIB_EXTENSION_LEVELS,
+  FIB_RETRACEMENT_LEVELS,
+  fibExtension,
+  fibRetracement,
+  formatDuration,
+  formatSigned,
+  measure,
+} from '../drawingMath'
+import { FONT_FAMILY, palette } from '../palette'
+import { SESSIONS, sessionWindows, type SessionId } from '../sessions'
+import { OVERLAY } from './names'
+
+export interface SessionsExtendData {
+  london: boolean
+  newyork: boolean
+}
+
+export interface MarkerExtendData {
+  text: string
+  position: 'above' | 'below'
+}
+
+function precisionOf(chart: Chart): number {
+  return chart.getSymbol()?.pricePrecision ?? 2
+}
+
+function pipSizeOf(chart: Chart): number {
+  const value = chart.getSymbol()?.pipSize
+  return typeof value === 'number' ? value : 0.0001
+}
+
+const labelStyle = (color: string) => ({
+  color,
+  size: 11,
+  family: FONT_FAMILY,
+  backgroundColor: 'transparent',
+  borderColor: 'transparent',
+})
+
+/** Index of the first bar at or after `timestamp`. */
+function barIndexAt(chart: Chart, timestamp: number): number {
+  const bars = chart.getDataList()
+  let lo = 0
+  let hi = bars.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if ((bars[mid]?.timestamp ?? 0) < timestamp) lo = mid + 1
+    else hi = mid
+  }
+  return lo
+}
+
+let registered = false
+
+export function registerOverlays(): void {
+  if (registered) return
+  registered = true
+
+  registerOverlay({
+    name: OVERLAY.horizontalLine,
+    totalStep: 2,
+    needDefaultPointFigure: true,
+    needDefaultXAxisFigure: false,
+    needDefaultYAxisFigure: false,
+    createPointFigures: ({ chart, coordinates, overlay, bounding }) => {
+      const point = coordinates[0]
+      const value = overlay.points[0]?.value
+      if (!point || value === undefined) return []
+      return [
+        {
+          type: 'line',
+          attrs: { coordinates: [{ x: 0, y: point.y }, { x: bounding.width, y: point.y }] },
+        },
+        {
+          type: 'text',
+          attrs: {
+            x: bounding.width - 6,
+            y: point.y - 3,
+            text: value.toFixed(precisionOf(chart)),
+            align: 'right',
+            baseline: 'bottom',
+          },
+          styles: labelStyle(palette().accent),
+          ignoreEvent: true,
+        },
+      ]
+    },
+  })
+
+  registerOverlay({
+    name: OVERLAY.rect,
+    totalStep: 3,
+    needDefaultPointFigure: true,
+    needDefaultXAxisFigure: false,
+    needDefaultYAxisFigure: false,
+    createPointFigures: ({ coordinates }) => {
+      const [a, b] = coordinates
+      if (!a || !b) return []
+      return [
+        {
+          type: 'rect',
+          attrs: {
+            x: Math.min(a.x, b.x),
+            y: Math.min(a.y, b.y),
+            width: Math.abs(b.x - a.x),
+            height: Math.abs(b.y - a.y),
+          },
+          styles: { style: 'stroke_fill' },
+        },
+      ]
+    },
+  })
+
+  registerOverlay({
+    name: OVERLAY.fibRetracement,
+    totalStep: 3,
+    needDefaultPointFigure: true,
+    needDefaultXAxisFigure: false,
+    needDefaultYAxisFigure: false,
+    createPointFigures: ({ chart, coordinates, overlay, bounding }) => {
+      const [ca, cb] = coordinates
+      const a = overlay.points[0]?.value
+      const b = overlay.points[1]?.value
+      if (!ca || !cb || a === undefined || b === undefined) return []
+      const p = palette()
+      const precision = precisionOf(chart)
+      const startX = Math.min(ca.x, cb.x)
+      const figures: OverlayFigure[] = [
+        {
+          type: 'line',
+          attrs: { coordinates: [ca, cb] },
+          styles: { style: 'dashed', color: withAlpha(p.accent, 0.6), size: 1 },
+          ignoreEvent: true,
+        },
+      ]
+      for (const { level, price } of fibRetracement(a, b, FIB_RETRACEMENT_LEVELS)) {
+        const y = cb.y + (ca.y - cb.y) * level
+        const major = level === 0 || level === 0.5 || level === 0.618 || level === 1
+        figures.push({
+          type: 'line',
+          attrs: { coordinates: [{ x: startX, y }, { x: bounding.width, y }] },
+          styles: { color: withAlpha(p.accent, major ? 0.95 : 0.55), size: 1 },
+        })
+        figures.push({
+          type: 'text',
+          attrs: {
+            x: startX + 4,
+            y: y - 3,
+            text: `${level}  ${price.toFixed(precision)}`,
+            baseline: 'bottom',
+          },
+          styles: labelStyle(p.accent),
+          ignoreEvent: true,
+        })
+      }
+      return figures
+    },
+  })
+
+  registerOverlay({
+    name: OVERLAY.fibExtension,
+    totalStep: 4,
+    needDefaultPointFigure: true,
+    needDefaultXAxisFigure: false,
+    needDefaultYAxisFigure: false,
+    createPointFigures: ({ chart, coordinates, overlay, bounding, yAxis }) => {
+      const p = palette()
+      const [ca, cb, cc] = coordinates
+      if (!ca || !cb) return []
+      const guides: OverlayFigure[] = [
+        {
+          type: 'line',
+          attrs: { coordinates: cc ? [ca, cb, cc] : [ca, cb] },
+          styles: { style: 'dashed', color: withAlpha(p.accent, 0.6), size: 1 },
+          ignoreEvent: true,
+        },
+      ]
+      const a = overlay.points[0]?.value
+      const b = overlay.points[1]?.value
+      const c = overlay.points[2]?.value
+      if (!cc || !yAxis || a === undefined || b === undefined || c === undefined) return guides
+      const precision = precisionOf(chart)
+      const figures = guides
+      for (const { level, price } of fibExtension(a, b, c, FIB_EXTENSION_LEVELS)) {
+        const y = yAxis.convertToPixel(price)
+        figures.push({
+          type: 'line',
+          attrs: { coordinates: [{ x: cc.x, y }, { x: bounding.width, y }] },
+          styles: { color: withAlpha(p.accent, level === 1 || level === 1.618 ? 0.95 : 0.55), size: 1 },
+        })
+        figures.push({
+          type: 'text',
+          attrs: { x: cc.x + 4, y: y - 3, text: `${level}  ${price.toFixed(precision)}`, baseline: 'bottom' },
+          styles: labelStyle(p.accent),
+          ignoreEvent: true,
+        })
+      }
+      return figures
+    },
+  })
+
+  registerOverlay({
+    name: OVERLAY.measure,
+    totalStep: 3,
+    needDefaultPointFigure: true,
+    needDefaultXAxisFigure: false,
+    needDefaultYAxisFigure: false,
+    createPointFigures: ({ chart, coordinates, overlay, bounding }) => {
+      const [ca, cb] = coordinates
+      const [pa, pb] = overlay.points
+      if (!ca || !cb || !pa || !pb) return []
+      if (pa.value === undefined || pb.value === undefined) return []
+      const p = palette()
+      const result = measure(
+        { price: pa.value, timestamp: pa.timestamp ?? 0, index: barIndexAt(chart, pa.timestamp ?? 0) },
+        { price: pb.value, timestamp: pb.timestamp ?? 0, index: barIndexAt(chart, pb.timestamp ?? 0) },
+        pipSizeOf(chart),
+      )
+      const color = result.priceDelta >= 0 ? p.profit : p.loss
+      const arrow = result.priceDelta >= 0 ? '▲' : '▼'
+      const precision = precisionOf(chart)
+      const lines = [
+        `${arrow} ${formatSigned(result.priceDelta, precision)}  (${formatSigned(result.percent, 2)}%)`,
+        `${formatSigned(result.pips, 1)} pips`,
+        `${Math.abs(result.bars)} bars · ${formatDuration(result.durationMs)}`,
+      ]
+      const boxWidth = 168
+      const boxHeight = 58
+      const centerX = (ca.x + cb.x) / 2
+      const boxX = Math.max(4, Math.min(bounding.width - boxWidth - 4, centerX - boxWidth / 2))
+      const below = cb.y >= ca.y
+      const rawY = below ? Math.max(ca.y, cb.y) + 8 : Math.min(ca.y, cb.y) - boxHeight - 8
+      const boxY = Math.max(4, Math.min(bounding.height - boxHeight - 4, rawY))
+      return [
+        {
+          type: 'rect',
+          attrs: {
+            x: Math.min(ca.x, cb.x),
+            y: Math.min(ca.y, cb.y),
+            width: Math.abs(cb.x - ca.x),
+            height: Math.abs(cb.y - ca.y),
+          },
+          styles: { style: 'stroke_fill', color: withAlpha(color, 0.12), borderColor: withAlpha(color, 0.7) },
+        },
+        {
+          type: 'rect',
+          attrs: { x: boxX, y: boxY, width: boxWidth, height: boxHeight },
+          styles: { style: 'stroke_fill', color: p.elevated, borderColor: p.border, borderRadius: 6 },
+          ignoreEvent: true,
+        },
+        ...lines.map(
+          (text, i): OverlayFigure => ({
+            type: 'text',
+            attrs: { x: boxX + 10, y: boxY + 9 + i * 15, text, baseline: 'top' },
+            styles: labelStyle(i === 0 ? color : p.text),
+            ignoreEvent: true,
+          }),
+        ),
+      ]
+    },
+  })
+
+  // Session shading: one locked overlay per chart, drawn from the visible bars.
+  registerOverlay<SessionsExtendData>({
+    name: OVERLAY.sessions,
+    totalStep: 1,
+    lock: true,
+    needDefaultPointFigure: false,
+    needDefaultXAxisFigure: false,
+    needDefaultYAxisFigure: false,
+    createPointFigures: ({ chart, overlay, bounding, xAxis }) => {
+      const toggles = overlay.extendData
+      const bars = chart.getDataList()
+      const range = chart.getVisibleRange()
+      const first = bars[Math.max(0, range.from)]
+      const last = bars[Math.min(bars.length - 1, Math.max(0, range.to - 1))]
+      if (!xAxis || !first || !last) return []
+      const p = palette()
+      const halfBar = chart.getBarSpace().halfBar
+      const figures: OverlayFigure[] = []
+      const ids: SessionId[] = ['london', 'newyork']
+      for (const id of ids) {
+        if (!toggles[id]) continue
+        const color = id === 'london' ? p.london : p.newyork
+        const definition = SESSIONS[id]
+        const windows = sessionWindows(definition, first.timestamp, last.timestamp)
+        for (const window of windows) {
+          const openIndex = barIndexAt(chart, window.openUtcMs)
+          const closeIndex = barIndexAt(chart, window.closeUtcMs)
+          if (closeIndex <= openIndex) continue // no bars in this session (holiday / gap)
+          const x1 = xAxis.convertToPixel(openIndex) - halfBar
+          const x2 = xAxis.convertToPixel(closeIndex) - halfBar
+          const width = x2 - x1
+          figures.push({
+            type: 'rect',
+            attrs: { x: x1, y: 0, width, height: bounding.height },
+            styles: { style: 'fill', color: withAlpha(color, p.sessionFillAlpha) },
+            ignoreEvent: true,
+          })
+          for (const x of [x1, x2]) {
+            figures.push({
+              type: 'line',
+              attrs: { coordinates: [{ x, y: 0 }, { x, y: bounding.height }] },
+              styles: { style: 'dashed', color: withAlpha(color, 0.55), size: 1, dashedValue: [4, 4] },
+              ignoreEvent: true,
+            })
+          }
+          // Labels sit on two rows (London below, NY above) and shorten as the session
+          // narrows, so they never collide when zoomed out.
+          const y = bounding.height - (id === 'london' ? 6 : 20)
+          const style = { ...labelStyle(color), size: 10 }
+          if (width >= 170) {
+            figures.push(
+              {
+                type: 'text',
+                attrs: { x: x1 + 4, y, text: `${definition.label} Open`, align: 'left', baseline: 'bottom' },
+                styles: style,
+                ignoreEvent: true,
+              },
+              {
+                type: 'text',
+                attrs: { x: x2 - 4, y, text: `${definition.label} Close`, align: 'right', baseline: 'bottom' },
+                styles: style,
+                ignoreEvent: true,
+              },
+            )
+          } else if (width >= 48) {
+            figures.push({
+              type: 'text',
+              attrs: { x: x1 + 4, y, text: definition.label, align: 'left', baseline: 'bottom' },
+              styles: style,
+              ignoreEvent: true,
+            })
+          }
+        }
+      }
+      return figures
+    },
+  })
+
+  // A locked label anchored to a time/price: the primitive strategy events will use.
+  registerOverlay<MarkerExtendData>({
+    name: OVERLAY.marker,
+    totalStep: 2,
+    lock: true,
+    needDefaultPointFigure: false,
+    needDefaultXAxisFigure: false,
+    needDefaultYAxisFigure: false,
+    createPointFigures: ({ coordinates, overlay }) => {
+      const point = coordinates[0]
+      if (!point) return []
+      const p = palette()
+      const above = overlay.extendData.position === 'above'
+      const direction = above ? -1 : 1
+      const tip = point.y + direction * 5
+      const base = point.y + direction * 12
+      return [
+        {
+          type: 'polygon',
+          attrs: {
+            coordinates: [
+              { x: point.x, y: tip },
+              { x: point.x - 4.5, y: base },
+              { x: point.x + 4.5, y: base },
+            ],
+          },
+          styles: { style: 'fill', color: p.warning },
+          ignoreEvent: true,
+        },
+        {
+          type: 'text',
+          attrs: {
+            x: point.x,
+            y: base + direction * 3,
+            text: overlay.extendData.text,
+            align: 'center',
+            baseline: above ? 'bottom' : 'top',
+          },
+          styles: { ...labelStyle(p.warning), size: 10 },
+          ignoreEvent: true,
+        },
+      ]
+    },
+  })
+}

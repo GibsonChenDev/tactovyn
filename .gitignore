@@ -1,0 +1,17 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+# Node
+node_modules/
+dist/
+# Generated market data (rebuild with: tactovyn data seed-synthetic)
+/data/
+# Local
+.env
+*.log
+/frontend/test-results/
+/frontend/playwright-report/

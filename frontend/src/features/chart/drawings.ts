@@ -1,0 +1,111 @@
+import { create } from 'zustand'
+import { OVERLAY } from './overlays/names'
+
+export type ChartId = 'anchor' | 'confirm'
+
+export type ToolId =
+  | 'cursor'
+  | 'trend'
+  | 'ray'
+  | 'hray'
+  | 'hline'
+  | 'vline'
+  | 'channel'
+  | 'rect'
+  | 'fibRetracement'
+  | 'fibExtension'
+  | 'measure'
+
+/** Chart overlay drawn by each tool. */
+export const TOOL_OVERLAY: Record<Exclude<ToolId, 'cursor'>, string> = {
+  trend: 'segment',
+  ray: 'rayLine',
+  hray: 'horizontalRayLine',
+  hline: OVERLAY.horizontalLine,
+  vline: 'verticalStraightLine',
+  channel: 'parallelStraightLine',
+  rect: OVERLAY.rect,
+  fibRetracement: OVERLAY.fibRetracement,
+  fibExtension: OVERLAY.fibExtension,
+  measure: OVERLAY.measure,
+}
+
+export interface DrawingPoint {
+  timestamp: number
+  value: number
+}
+
+/** A user drawing, stored in time/price coordinates so it never drifts on resize or reload. */
+export interface Drawing {
+  id: string
+  symbol: string
+  chartId: ChartId
+  overlay: string
+  points: DrawingPoint[]
+}
+
+const HISTORY_LIMIT = 100
+
+interface DrawingState {
+  drawings: Drawing[]
+  past: Drawing[][]
+  future: Drawing[][]
+  activeTool: ToolId
+  selectedId: string | null
+  hidden: boolean
+  setTool: (tool: ToolId) => void
+  select: (id: string | null) => void
+  add: (drawing: Drawing) => void
+  updatePoints: (id: string, points: DrawingPoint[]) => void
+  remove: (id: string) => void
+  clear: () => void
+  undo: () => void
+  redo: () => void
+  toggleHidden: () => void
+}
+
+export const useDrawings = create<DrawingState>((set, get) => {
+  const commit = (next: Drawing[]) => {
+    const { drawings, past } = get()
+    set({ drawings: next, past: [...past, drawings].slice(-HISTORY_LIMIT), future: [] })
+  }
+  return {
+    drawings: [],
+    past: [],
+    future: [],
+    activeTool: 'cursor',
+    selectedId: null,
+    hidden: false,
+    setTool: (activeTool) => set({ activeTool }),
+    select: (selectedId) => set({ selectedId }),
+    add: (drawing) => commit([...get().drawings, drawing]),
+    updatePoints: (id, points) => {
+      const current = get().drawings.find((d) => d.id === id)
+      if (!current || JSON.stringify(current.points) === JSON.stringify(points)) return
+      commit(get().drawings.map((d) => (d.id === id ? { ...d, points } : d)))
+    },
+    remove: (id) => {
+      if (!get().drawings.some((d) => d.id === id)) return
+      commit(get().drawings.filter((d) => d.id !== id))
+      if (get().selectedId === id) set({ selectedId: null })
+    },
+    clear: () => {
+      if (get().drawings.length === 0) return
+      commit([])
+      set({ selectedId: null })
+    },
+    undo: () => {
+      const { past, drawings, future } = get()
+      const previous = past.at(-1)
+      if (!previous) return
+      set({ drawings: previous, past: past.slice(0, -1), future: [drawings, ...future], selectedId: null })
+    },
+    redo: () => {
+      const { past, drawings, future } = get()
+      const next = future[0]
+      if (!next) return
+      set({ drawings: next, past: [...past, drawings], future: future.slice(1), selectedId: null })
+    },
+    toggleHidden: () => set({ hidden: !get().hidden }),
+  }
+})
