@@ -7,19 +7,26 @@ import { defineConfig } from '@playwright/test'
 const API_PORT = 8010
 const WEB_PORT = 5183
 const MARKET_DIR = '../data/e2e-market'
+/** Fresh application database for every run, separate from the developer's own. */
+const APP_DIR = '../data/e2e-app'
 
 export default defineConfig({
   testDir: './e2e',
   fullyParallel: false,
   workers: 1,
   reporter: [['list']],
-  use: { baseURL: `http://127.0.0.1:${WEB_PORT}`, trace: 'off' },
+  use: {
+    baseURL: `http://127.0.0.1:${WEB_PORT}`,
+    trace: 'off',
+    locale: 'zh-TW',
+    timezoneId: 'Asia/Taipei',
+  },
   webServer: [
     {
-      command: `uv run tactovyn data seed-synthetic --out ${MARKET_DIR} && uv run uvicorn app.main:app --port ${API_PORT}`,
+      command: `rm -rf ${APP_DIR} && uv run tactovyn data seed-synthetic --out ${MARKET_DIR} && uv run uvicorn app.main:app --port ${API_PORT}`,
       cwd: '../backend',
       url: `http://127.0.0.1:${API_PORT}/healthz`,
-      env: { TACTOVYN_ENABLE_POC_API: '1', TACTOVYN_MARKET_DATA_DIR: MARKET_DIR },
+      env: { TACTOVYN_MARKET_DATA_DIR: MARKET_DIR, TACTOVYN_DATA_DIR: APP_DIR },
       reuseExistingServer: false,
       timeout: 120_000,
     },

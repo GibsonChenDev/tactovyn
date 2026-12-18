@@ -20,9 +20,6 @@ class Settings(BaseSettings):
     database_url: str = ""
     # Directory of the built SPA; served by the API when it exists (single-origin deploy).
     frontend_dist_dir: Path = _REPO_ROOT / "frontend" / "dist"
-    # M0 prototype only: unauthenticated read-only bar endpoint for the chart POC.
-    # Removed once session-scoped, cursor-limited bar access lands (M1/M2).
-    enable_poc_api: bool = False
 
     @property
     def resolved_database_url(self) -> str:

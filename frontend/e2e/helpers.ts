@@ -1,0 +1,67 @@
+import { expect, type Locator, type Page } from '@playwright/test'
+
+export const SHOTS = '../docs/screenshots/m1'
+export const EURUSD_DATASET = 'synthetic-eurusd-20250301-20250331-v1'
+export const XAUUSD_DATASET = 'synthetic-xauusd-20250301-20250331-v1'
+
+export interface CreatedSession {
+  id: string
+  name: string
+  cursor_utc_ms: number
+}
+
+/** Create a session through the API, for tests that are not about the creation form. */
+export async function createSession(page: Page, overrides: Record<string, unknown> = {}): Promise<CreatedSession> {
+  const response = await page.request.post('/api/v1/sessions', {
+    data: {
+      command_id: crypto.randomUUID(),
+      request: {
+        mode: 'MANUAL',
+        symbol: 'EURUSD',
+        dataset_id: EURUSD_DATASET,
+        start_date: '2025-03-19',
+        end_date: '2025-03-31',
+        strategy_id: 'mtf_structure_choch',
+        strategy_version: '0.1.0',
+        ...overrides,
+      },
+    },
+  })
+  expect(response.status()).toBe(201)
+  return (await response.json()) as CreatedSession
+}
+
+export async function chartsReady(page: Page) {
+  await expect(page.getByTestId('chart-anchor')).toHaveAttribute('data-status', 'ready')
+  await expect(page.getByTestId('chart-confirm')).toHaveAttribute('data-status', 'ready')
+}
+
+export async function openWorkspace(page: Page, overrides: Record<string, unknown> = {}): Promise<CreatedSession> {
+  const session = await createSession(page, overrides)
+  await page.goto(`/sessions/${session.id}`)
+  await chartsReady(page)
+  return session
+}
+
+/** Click at a fractional position inside a chart. */
+export async function clickAt(page: Page, chart: Locator, fx: number, fy: number) {
+  const box = (await chart.boundingBox())!
+  const x = box.x + box.width * fx
+  const y = box.y + box.height * fy
+  await page.mouse.move(x, y, { steps: 4 })
+  await page.mouse.click(x, y)
+}
+
+export async function expectNoPageOverflow(page: Page) {
+  const overflow = await page.evaluate(() => ({
+    x: document.documentElement.scrollWidth > window.innerWidth,
+    y: document.documentElement.scrollHeight > window.innerHeight,
+  }))
+  expect(overflow).toEqual({ x: false, y: false })
+}
+
+export const VIEWPORTS = [
+  [1440, 900],
+  [1280, 720],
+  [1024, 768],
+] as const

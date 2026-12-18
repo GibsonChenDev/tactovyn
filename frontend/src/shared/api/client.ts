@@ -57,36 +57,144 @@ export interface BarsPage {
   has_more: boolean
 }
 
+export interface Strategy {
+  id: string
+  version: string
+  display_name: string
+  status: 'PROVISIONAL' | 'APPROVED'
+  summary: string
+  rules_ref: string
+  /** The client's own words, verbatim. */
+  original_text: string[]
+  rules: { title: string; items: string[] }[]
+  parameters: { name: string; value: string; note: string }[]
+  /** False until signal detection for this version is implemented. */
+  engine_ready: boolean
+}
+
+export type SessionMode = 'MANUAL' | 'AUTO'
+export type StopLossMode = 'FIXED_PIPS' | 'STRUCTURE'
+
+export interface AccountConfig {
+  initial_balance: string
+  risk_pct: string
+  leverage: number
+}
+
+export interface ExecutionPolicy {
+  sl_mode: StopLossMode
+  sl_pips: string | null
+  sl_buffer_pips: string
+  tp_rr: string
+}
+
+export interface SessionRequest {
+  mode: SessionMode
+  symbol: string
+  dataset_id: string
+  start_date: string
+  end_date: string
+  strategy_id: string
+  strategy_version: string
+  anchor_timeframe: string
+  confirm_timeframe: string
+  account: AccountConfig
+  execution: ExecutionPolicy
+  name?: string
+}
+
+export interface SessionConfig extends Omit<SessionRequest, 'name'> {
+  dataset_content_hash: string
+  instrument_spec_version: string
+  bar_calendar: string
+  display_time_zone: string
+  start_utc_ms: number
+  end_exclusive_utc_ms: number
+  strategy_status: 'PROVISIONAL' | 'APPROVED'
+}
+
+export interface SessionNotice {
+  code: string
+  detail: Record<string, unknown>
+}
+
+export interface BacktestSession {
+  id: string
+  name: string
+  mode: SessionMode
+  symbol: string
+  dataset_id: string
+  state: string
+  cursor_utc_ms: number
+  revision: number
+  config: SessionConfig
+  config_hash: string
+  created_at: string
+  updated_at: string
+  notices: SessionNotice[]
+}
+
+export interface StoredDrawing {
+  id: string
+  symbol: string
+  chartId: 'anchor' | 'confirm'
+  overlay: string
+  points: { timestamp: number; value: number }[]
+}
+
 export class ApiError extends Error {
   readonly status: number
-  constructor(status: number, message: string) {
+  readonly code: string | null
+  constructor(status: number, message: string, code: string | null = null) {
     super(message)
     this.status = status
+    this.code = code
   }
 }
 
-async function getJson<T>(path: string, params?: Record<string, string | number | undefined>): Promise<T> {
-  const query = new URLSearchParams()
-  for (const [key, value] of Object.entries(params ?? {})) {
-    if (value !== undefined) query.set(key, String(value))
-  }
-  const url = query.size ? `${path}?${query}` : path
+async function send<T>(method: string, url: string, body?: unknown): Promise<T> {
   let response: Response
   try {
-    response = await fetch(url, { headers: { Accept: 'application/json' } })
+    response = await fetch(url, {
+      method,
+      headers: { Accept: 'application/json', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
   } catch {
     throw new ApiError(0, '無法連線到伺服器，請檢查網路後重試。')
   }
   if (!response.ok) {
-    throw new ApiError(response.status, `伺服器回應錯誤（${response.status}）。`)
+    // Application errors carry { code, message }; anything else gets a generic message.
+    const payload = (await response.json().catch(() => null)) as { code?: string; message?: string } | null
+    throw new ApiError(
+      response.status,
+      payload?.message ?? `伺服器回應錯誤（${response.status}）。`,
+      payload?.code ?? null,
+    )
   }
   return (await response.json()) as T
+}
+
+function getJson<T>(path: string, params?: Record<string, string | number | undefined>): Promise<T> {
+  const query = new URLSearchParams()
+  for (const [key, value] of Object.entries(params ?? {})) {
+    if (value !== undefined) query.set(key, String(value))
+  }
+  return send<T>('GET', query.size ? `${path}?${query}` : path)
 }
 
 export const api = {
   instruments: () => getJson<Instrument[]>('/api/v1/instruments'),
   datasets: () => getJson<Dataset[]>('/api/v1/datasets'),
-  /** M0 prototype endpoint; replaced by session-scoped bars in M1/M2. */
-  pocBars: (datasetId: string, timeframe: string, before?: number, limit = 800) =>
-    getJson<BarsPage>('/api/v1/poc/bars', { dataset_id: datasetId, timeframe, before, limit }),
+  strategies: () => getJson<Strategy[]>('/api/v1/strategies'),
+  sessions: () => getJson<BacktestSession[]>('/api/v1/sessions'),
+  session: (id: string) => getJson<BacktestSession>(`/api/v1/sessions/${id}`),
+  /** `commandId` makes the create safe to resend: the same id returns the same session. */
+  createSession: (commandId: string, request: SessionRequest) =>
+    send<BacktestSession>('POST', '/api/v1/sessions', { command_id: commandId, request }),
+  sessionBars: (id: string, timeframe: string, before?: number, limit = 800) =>
+    getJson<BarsPage>(`/api/v1/sessions/${id}/bars`, { timeframe, before, limit }),
+  drawings: (id: string) => getJson<{ drawings: StoredDrawing[] }>(`/api/v1/sessions/${id}/drawings`),
+  saveDrawings: (id: string, drawings: StoredDrawing[]) =>
+    send<{ drawings: StoredDrawing[] }>('PUT', `/api/v1/sessions/${id}/drawings`, { drawings }),
 }

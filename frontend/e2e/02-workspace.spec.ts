@@ -1,0 +1,307 @@
+import { expect, test, type Page } from '@playwright/test'
+import { clickAt, createSession, expectNoPageOverflow, openWorkspace, SHOTS, VIEWPORTS } from './helpers'
+
+const rail = (page: Page) => page.getByRole('navigation', { name: '繪圖工具' })
+const saved = (page: Page) => expect(page.getByTestId('drawing-save')).toHaveAttribute('data-state', 'saved')
+
+test.describe('workspace', () => {
+  test.use({ viewport: { width: 1440, height: 900 } })
+
+  test('opens on the strategy timeframes with the data source clearly labelled', async ({ page }) => {
+    await openWorkspace(page)
+    await expect(page.getByTestId('synthetic-badge')).toBeVisible()
+    await expect(page.getByTestId('dataset-label')).toContainText('SYNTHETIC EURUSD')
+    await expect(page.getByTestId('tf-anchor-1H')).toHaveAttribute('aria-checked', 'true')
+    await expect(page.getByTestId('tf-confirm-30m')).toHaveAttribute('aria-checked', 'true')
+    await expect(page.getByTestId('strategy-tf-anchor')).toHaveText('策略主週期 1H')
+    await expect(page.getByTestId('strategy-tf-confirm')).toHaveText('策略次週期 30m')
+  })
+
+  test('a session with other strategy timeframes opens on those', async ({ page }) => {
+    await openWorkspace(page, { anchor_timeframe: '4H', confirm_timeframe: '15m' })
+    await expect(page.getByTestId('tf-anchor-4H')).toHaveAttribute('aria-checked', 'true')
+    await expect(page.getByTestId('tf-confirm-15m')).toHaveAttribute('aria-checked', 'true')
+    await expect(page.getByTestId('strategy-tf-anchor')).toHaveText('策略主週期 4H')
+  })
+
+  test('all eight timeframes can be viewed; viewing never changes the strategy timeframe', async ({ page }) => {
+    await openWorkspace(page)
+    for (const tf of ['1m', '5m', '15m', '30m', '4H', '1D', '1W']) {
+      await page.getByTestId(`tf-anchor-${tf}`).click()
+      await expect(page.getByTestId('chart-anchor')).toHaveAttribute('data-status', 'ready')
+      await expect(page.getByTestId(`tf-anchor-${tf}`)).toHaveAttribute('aria-checked', 'true')
+      await expect(page.getByTestId('strategy-tf-anchor')).toHaveText('策略主週期 1H')
+      await expect(page.getByTestId('viewing-other-anchor')).toContainText(`僅查看 ${tf}`)
+    }
+    await expect(page.getByTestId('tf-confirm-30m')).toHaveAttribute('aria-checked', 'true')
+    await page.getByTestId('viewing-other-anchor').click() // one click back to the strategy timeframe
+    await expect(page.getByTestId('tf-anchor-1H')).toHaveAttribute('aria-checked', 'true')
+    await expect(page.getByTestId('viewing-other-anchor')).toBeHidden()
+  })
+
+  test('no bar after the replay position reaches the browser, on any timeframe or page', async ({ page }) => {
+    const closes: number[] = []
+    page.on('response', async (response) => {
+      if (!response.url().includes('/bars') || !response.ok()) return
+      const body = (await response.json()) as { bars: { close_utc_ms: number }[] }
+      closes.push(...body.bars.map((b) => b.close_utc_ms))
+    })
+    const session = await openWorkspace(page)
+    await page.getByTestId('tf-anchor-1m').click()
+    await expect(page.getByTestId('chart-anchor')).toHaveAttribute('data-status', 'ready')
+    // Dragging right pages older bars from the API.
+    const older = page.waitForRequest((r) => r.url().includes('/bars') && r.url().includes('before='))
+    const box = (await page.getByTestId('chart-anchor').boundingBox())!
+    for (let i = 0; i < 24; i++) {
+      await page.mouse.move(box.x + 100, box.y + 200)
+      await page.mouse.down()
+      await page.mouse.move(box.x + box.width - 80, box.y + 200, { steps: 6 })
+      await page.mouse.up()
+    }
+    expect((await older).url()).toContain('timeframe=1m')
+    for (const tf of ['4H', '1D', '1W']) {
+      await page.getByTestId(`tf-confirm-${tf}`).click()
+      await expect(page.getByTestId('chart-confirm')).toHaveAttribute('data-status', 'ready')
+    }
+    expect(closes.length).toBeGreaterThan(1000)
+    expect(Math.max(...closes)).toBeLessThanOrEqual(session.cursor_utc_ms)
+  })
+
+  test('drawing tools: draw, select, delete, undo, redo, hide, clear', async ({ page }) => {
+    await openWorkspace(page)
+    const anchor = page.getByTestId('chart-anchor')
+    const confirm = page.getByTestId('chart-confirm')
+
+    await page.getByTestId('tool-fibRetracement').click()
+    await expect(page.getByTestId('tool-fibRetracement')).toHaveAttribute('aria-pressed', 'true')
+    await clickAt(page, anchor, 0.55, 0.82)
+    await clickAt(page, anchor, 0.38, 0.2)
+    await expect(rail(page)).toHaveAttribute('data-drawing-count', '1')
+    // The tool returns to the cursor after one drawing.
+    await expect(page.getByTestId('tool-cursor')).toHaveAttribute('aria-pressed', 'true')
+
+    await page.keyboard.press('m')
+    await clickAt(page, confirm, 0.2, 0.85)
+    await clickAt(page, confirm, 0.5, 0.25)
+    await page.keyboard.press('r')
+    await clickAt(page, confirm, 0.62, 0.45)
+    await clickAt(page, confirm, 0.78, 0.7)
+    await page.getByTestId('tool-fibExtension').click()
+    await clickAt(page, confirm, 0.14, 0.9)
+    await clickAt(page, confirm, 0.3, 0.5)
+    await clickAt(page, confirm, 0.36, 0.62)
+    await page.keyboard.press('t')
+    await clickAt(page, anchor, 0.1, 0.5)
+    await clickAt(page, anchor, 0.3, 0.3)
+    await page.keyboard.press('h')
+    await clickAt(page, anchor, 0.7, 0.6)
+    await expect(rail(page)).toHaveAttribute('data-drawing-count', '6')
+    await page.screenshot({ path: `${SHOTS}/workspace-drawings-1440x900-dark.png` })
+
+    // Escape cancels an armed tool without creating anything.
+    await page.keyboard.press('v')
+    await expect(page.getByTestId('tool-vline')).toHaveAttribute('aria-pressed', 'true')
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('tool-cursor')).toHaveAttribute('aria-pressed', 'true')
+    await expect(rail(page)).toHaveAttribute('data-drawing-count', '6')
+
+    // Select the horizontal line by clicking it, then delete with the keyboard.
+    // The drawing just made stays selected; clicking empty chart space deselects it.
+    await clickAt(page, anchor, 0.9, 0.95)
+    await expect(page.getByTestId('delete-selected')).toBeDisabled()
+    await clickAt(page, anchor, 0.2, 0.6)
+    await expect(page.getByTestId('delete-selected')).toBeEnabled()
+    await page.keyboard.press('Delete')
+    await expect(rail(page)).toHaveAttribute('data-drawing-count', '5')
+
+    await page.getByTestId('undo').click()
+    await expect(rail(page)).toHaveAttribute('data-drawing-count', '6')
+    await page.keyboard.press('Control+z')
+    await expect(rail(page)).toHaveAttribute('data-drawing-count', '5')
+    await page.getByTestId('redo').click()
+    await expect(rail(page)).toHaveAttribute('data-drawing-count', '6')
+
+    await page.getByTestId('toggle-drawings').click()
+    await expect(page.getByTestId('toggle-drawings')).toHaveAttribute('aria-pressed', 'true')
+    await page.getByTestId('toggle-drawings').click()
+
+    // Clear asks first; cancel keeps everything, confirm removes, undo restores.
+    await page.getByTestId('clear-drawings').click()
+    await page.getByRole('button', { name: '取消' }).click()
+    await expect(rail(page)).toHaveAttribute('data-drawing-count', '6')
+    await page.getByTestId('clear-drawings').click()
+    await page.getByRole('button', { name: '清除' }).click()
+    await expect(rail(page)).toHaveAttribute('data-drawing-count', '0')
+    await page.keyboard.press('Control+z')
+    await expect(rail(page)).toHaveAttribute('data-drawing-count', '6')
+  })
+
+  test('drawings are saved with their session and come back after a reload', async ({ page }) => {
+    const session = await openWorkspace(page)
+    const anchor = page.getByTestId('chart-anchor')
+    await page.keyboard.press('t')
+    await clickAt(page, anchor, 0.2, 0.5)
+    await clickAt(page, anchor, 0.5, 0.3)
+    await page.keyboard.press('h')
+    await clickAt(page, anchor, 0.7, 0.7)
+    await expect(rail(page)).toHaveAttribute('data-drawing-count', '2')
+    await saved(page)
+    const stored = await (await page.request.get(`/api/v1/sessions/${session.id}/drawings`)).json()
+    expect(stored.drawings).toHaveLength(2)
+
+    // Still there after a timeframe change and after a full reload, at the same coordinates.
+    await page.getByTestId('tf-anchor-15m').click()
+    await expect(anchor).toHaveAttribute('data-status', 'ready')
+    await expect(rail(page)).toHaveAttribute('data-drawing-count', '2')
+    await page.reload()
+    await expect(anchor).toHaveAttribute('data-status', 'ready')
+    await expect(rail(page)).toHaveAttribute('data-drawing-count', '2')
+    const reloaded = await (await page.request.get(`/api/v1/sessions/${session.id}/drawings`)).json()
+    expect(reloaded).toEqual(stored)
+
+    // Another session starts clean, and going back shows the first session's drawings again.
+    const other = await createSession(page)
+    await page.goto(`/sessions/${other.id}`)
+    await expect(anchor).toHaveAttribute('data-status', 'ready')
+    await saved(page)
+    await expect(rail(page)).toHaveAttribute('data-drawing-count', '0')
+    await page.goto(`/sessions/${session.id}`)
+    await expect(rail(page)).toHaveAttribute('data-drawing-count', '2')
+  })
+
+  test('an edit made just before leaving is still saved', async ({ page }) => {
+    const session = await openWorkspace(page)
+    await saved(page)
+    await page.keyboard.press('h')
+    await clickAt(page, page.getByTestId('chart-anchor'), 0.6, 0.5)
+    await page.getByTestId('back-to-list').click() // leaves inside the save delay
+    await expect(page.getByRole('heading', { name: '回測' })).toBeVisible()
+    await expect
+      .poll(async () => (await (await page.request.get(`/api/v1/sessions/${session.id}/drawings`)).json()).drawings.length)
+      .toBe(1)
+  })
+
+  test('a failed save is reported, keeps the drawing, and can be retried', async ({ page }) => {
+    const session = await openWorkspace(page)
+    await saved(page)
+    await page.route('**/drawings', (route) => (route.request().method() === 'PUT' ? route.abort() : route.fallback()))
+    await page.keyboard.press('h')
+    await clickAt(page, page.getByTestId('chart-anchor'), 0.6, 0.5)
+    await expect(page.getByTestId('drawing-save')).toHaveAttribute('data-state', 'save-error')
+    await expect(rail(page)).toHaveAttribute('data-drawing-count', '1')
+    await page.unroute('**/drawings')
+    await page.getByTestId('drawing-save').getByRole('button', { name: '重試' }).click()
+    await saved(page)
+    const stored = await (await page.request.get(`/api/v1/sessions/${session.id}/drawings`)).json()
+    expect(stored.drawings).toHaveLength(1)
+  })
+
+  test('if drawings cannot be loaded, nothing is saved over them', async ({ page }) => {
+    const session = await openWorkspace(page)
+    await page.keyboard.press('h')
+    await clickAt(page, page.getByTestId('chart-anchor'), 0.6, 0.5)
+    await saved(page)
+
+    let puts = 0
+    await page.route('**/drawings', (route) => {
+      if (route.request().method() === 'PUT') puts += 1
+      return route.request().method() === 'GET' ? route.abort() : route.fallback()
+    })
+    await page.reload()
+    await expect(page.getByTestId('drawing-save')).toHaveAttribute('data-state', 'load-error')
+    await page.keyboard.press('h')
+    await clickAt(page, page.getByTestId('chart-anchor'), 0.4, 0.3)
+    await page.waitForTimeout(1200) // longer than the save delay
+    expect(puts).toBe(0)
+    const kept = await (await page.request.get(`/api/v1/sessions/${session.id}/drawings`)).json()
+    expect(kept.drawings).toHaveLength(1)
+    await page.unroute('**/drawings')
+    await page.getByTestId('drawing-save').getByRole('button', { name: '重試' }).click()
+    await saved(page)
+    await expect(rail(page)).toHaveAttribute('data-drawing-count', '1') // the stored drawing is back
+  })
+
+  test('session and layer toggles, maximise, candle colours and theme', async ({ page }) => {
+    await openWorkspace(page)
+    for (const id of ['toggle-london', 'toggle-newyork', 'toggle-sync']) {
+      await expect(page.getByTestId(id)).toHaveAttribute('aria-pressed', 'true')
+      await page.getByTestId(id).click()
+      await expect(page.getByTestId(id)).toHaveAttribute('aria-pressed', 'false')
+      await page.getByTestId(id).click()
+    }
+
+    await page.getByTestId('maximize-anchor').click()
+    await expect(page.getByTestId('pane-confirm')).toBeHidden()
+    await page.getByTestId('maximize-anchor').click()
+    await expect(page.getByTestId('pane-confirm')).toBeVisible()
+
+    // Candle colour scheme: colour by default, black-and-white on request, remembered.
+    await expect(page.getByTestId('candles-color')).toHaveAttribute('aria-checked', 'true')
+    await page.getByTestId('candles-mono').click()
+    await expect(page.getByTestId('candles-mono')).toHaveAttribute('aria-checked', 'true')
+    await page.screenshot({ path: `${SHOTS}/workspace-mono-1440x900-dark.png` })
+
+    await page.getByTestId('theme-toggle').click()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+    await page.screenshot({ path: `${SHOTS}/workspace-mono-1440x900-light.png` })
+    await page.reload()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light') // persisted
+    await expect(page.getByTestId('candles-mono')).toHaveAttribute('aria-checked', 'true')
+  })
+
+  test('data notices are listed in plain language', async ({ page }) => {
+    // Starting on the first day of data leaves no warm-up history.
+    await openWorkspace(page, { start_date: '2025-03-04', end_date: '2025-03-10' })
+    await page.getByTestId('session-notices').click()
+    await expect(page.getByText(/主週期 1H 在起日之前只有 \d+ 根 K 線（目標 100 根）/)).toBeVisible()
+    await page.screenshot({ path: `${SHOTS}/workspace-notices-1440x900-dark.png` })
+  })
+
+  test('shows a recoverable error when the session cannot be loaded', async ({ page }) => {
+    const session = await createSession(page)
+    await page.route('**/api/v1/**', (route) => route.abort())
+    await page.goto(`/sessions/${session.id}`)
+    await expect(page.getByText('無法載入回測')).toBeVisible()
+    await page.screenshot({ path: `${SHOTS}/workspace-error-1440x900-dark.png` })
+    await page.unroute('**/api/v1/**')
+    await page.getByRole('button', { name: '重試' }).click()
+    await expect(page.getByTestId('chart-anchor')).toHaveAttribute('data-status', 'ready')
+  })
+
+  test('shows the chart error state and recovers when bars fail to load', async ({ page }) => {
+    const session = await createSession(page)
+    await page.route('**/bars**', (route) => route.abort())
+    await page.goto(`/sessions/${session.id}`)
+    await expect(page.getByTestId('chart-anchor')).toHaveAttribute('data-status', 'error')
+    await page.unroute('**/bars**')
+    await page.getByTestId('pane-anchor').getByRole('button', { name: '重新載入' }).click()
+    await expect(page.getByTestId('chart-anchor')).toHaveAttribute('data-status', 'ready')
+  })
+})
+
+test.describe('workspace at each viewport', () => {
+  for (const [width, height] of VIEWPORTS) {
+    for (const theme of ['dark', 'light'] as const) {
+      test(`${width}x${height} ${theme}: no page overflow`, async ({ page }) => {
+        await page.setViewportSize({ width, height })
+        await page.addInitScript((t) => localStorage.setItem('tactovyn.theme', t), theme)
+        await openWorkspace(page)
+        const box = (await page.getByTestId('chart-anchor').boundingBox())!
+        await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.4, { steps: 3 })
+        await page.waitForTimeout(300)
+        await expectNoPageOverflow(page)
+        await page.screenshot({ path: `${SHOTS}/workspace-${width}x${height}-${theme}.png` })
+      })
+    }
+  }
+
+  test('1024 wide shows one chart at a time with a switch', async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 768 })
+    await openWorkspace(page)
+    await expect(page.getByTestId('pane-anchor')).toBeVisible()
+    await expect(page.getByTestId('pane-confirm')).toBeHidden()
+    await page.getByTestId('show-confirm').click()
+    await expect(page.getByTestId('pane-confirm')).toBeVisible()
+    await expect(page.getByTestId('pane-anchor')).toBeHidden()
+  })
+})

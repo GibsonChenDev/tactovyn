@@ -11,6 +11,17 @@ from app.domain.strategy.registry import list_strategies
 router = APIRouter(prefix="/api/v1")
 
 
+class RuleSectionOut(BaseModel):
+    title: str
+    items: list[str]
+
+
+class StrategyParameterOut(BaseModel):
+    name: str
+    value: str
+    note: str
+
+
 class StrategyOut(BaseModel):
     id: str
     version: str
@@ -18,6 +29,10 @@ class StrategyOut(BaseModel):
     status: str
     summary: str
     rules_ref: str
+    original_text: list[str]
+    rules: list[RuleSectionOut]
+    parameters: list[StrategyParameterOut]
+    engine_ready: bool
 
 
 @router.get("/instruments")
@@ -42,6 +57,12 @@ def strategies() -> list[StrategyOut]:
             status=s.status,
             summary=s.summary,
             rules_ref=s.rules_ref,
+            original_text=list(s.original_text),
+            rules=[RuleSectionOut(title=r.title, items=list(r.items)) for r in s.rules],
+            parameters=[
+                StrategyParameterOut(name=p.name, value=p.value, note=p.note) for p in s.parameters
+            ],
+            engine_ready=s.engine_ready,
         )
         for s in list_strategies()
     ]

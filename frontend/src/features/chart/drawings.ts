@@ -53,6 +53,8 @@ interface DrawingState {
   activeTool: ToolId
   selectedId: string | null
   hidden: boolean
+  /** Replace everything with drawings read from storage; this is not an undoable edit. */
+  load: (drawings: Drawing[]) => void
   setTool: (tool: ToolId) => void
   select: (id: string | null) => void
   add: (drawing: Drawing) => void
@@ -76,6 +78,8 @@ export const useDrawings = create<DrawingState>((set, get) => {
     activeTool: 'cursor',
     selectedId: null,
     hidden: false,
+    load: (drawings) =>
+      set({ drawings, past: [], future: [], selectedId: null, activeTool: 'cursor', hidden: false }),
     setTool: (activeTool) => set({ activeTool }),
     select: (selectedId) => set({ selectedId }),
     add: (drawing) => commit([...get().drawings, drawing]),

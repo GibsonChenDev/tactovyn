@@ -247,6 +247,13 @@ def test_bars_never_go_past_the_cursor(api: TestClient, market_root: Path) -> No
     assert [b["open_utc_ms"] for b in older["bars"]] == expected[2:5]
     assert older["has_more"] is True
 
+    # Prices are strings with the instrument's fixed digits; unknown timeframes are rejected.
+    bar = page["bars"][0]
+    assert len(bar["open"].split(".")[1]) == 5
+    assert float(bar["low"]) <= float(bar["open"]) <= float(bar["high"])
+    bad = api.get(f"/api/v1/sessions/{session['id']}/bars", params={"timeframe": "2H"})
+    assert bad.status_code == 422
+
 
 def test_drawings_round_trip_and_validation(api: TestClient) -> None:
     session = api.post("/api/v1/sessions", json=request_body()).json()
@@ -301,3 +308,14 @@ def test_strategies_are_listed_as_provisional(api: TestClient) -> None:
     assert [(s["id"], s["version"], s["status"]) for s in strategies] == [
         ("mtf_structure_choch", "0.1.0", "PROVISIONAL")
     ]
+    strategy = strategies[0]
+    # The client's own wording and the provisional interpretation are both published.
+    assert "底底高，突破前低，突破前高" in strategy["original_text"]
+    assert [section["title"] for section in strategy["rules"]] == [
+        "共通定義",
+        "做多候選",
+        "做空候選（鏡像）",
+    ]
+    assert all(section["items"] for section in strategy["rules"])
+    assert strategy["parameters"]
+    assert strategy["engine_ready"] is False  # detection lands with M4

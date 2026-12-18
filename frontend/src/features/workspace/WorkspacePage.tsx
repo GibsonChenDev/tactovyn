@@ -1,30 +1,31 @@
+import * as Popover from '@radix-ui/react-popover'
 import { useQuery } from '@tanstack/react-query'
-import { Database, FlaskConical, Moon, Sun } from 'lucide-react'
+import { ArrowLeft, Moon, Sun, TriangleAlert } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { Link, useParams } from 'react-router-dom'
 import { useDrawings, type ChartId } from '@/features/chart/drawings'
-import { api, type Dataset } from '@/shared/api/client'
+import type { Timeframe } from '@/features/chart/timeframes'
+import { MODE_LABEL, noticeText, stateLabel, strategyLabel } from '@/features/sessions/labels'
+import { api, ApiError, type BacktestSession, type Dataset, type Instrument, type Strategy } from '@/shared/api/client'
 import { cn } from '@/shared/lib/cn'
+import { DISPLAY_TIME_ZONE_LABEL, formatDate, formatDateTime } from '@/shared/lib/time'
 import { useTheme } from '@/shared/theme/theme'
+import { DataBadge, ProvisionalBadge } from '@/shared/ui/Badges'
 import { Button } from '@/shared/ui/Button'
+import { CandleSchemeSwitch } from '@/shared/ui/CandleSchemeSwitch'
 import { IconButton } from '@/shared/ui/IconButton'
-import { Logo } from '@/shared/ui/Logo'
+import { LogoMark } from '@/shared/ui/Logo'
+import { PageState } from '@/shared/ui/PageState'
+import { Segmented } from '@/shared/ui/Segmented'
 import { ToggleChip } from '@/shared/ui/ToggleChip'
-import { Tooltip } from '@/shared/ui/Tooltip'
 import { ChartPane } from './ChartPane'
+import { useDrawingPersistence, type SaveState } from './useDrawingPersistence'
 import { ToolRail } from './ToolRail'
 import { TOOL_BY_SHORTCUT, TOOLS } from './tools'
 import { useWorkspace } from './workspaceStore'
 
-const SYMBOLS = ['EURUSD', 'XAUUSD'] as const
 /** Below this width two professional charts do not fit; show one at a time (spec 05 §5). */
 const DUAL_CHART_MIN_WIDTH = 1100
-
-const dateFormat = new Intl.DateTimeFormat('zh-TW', {
-  timeZone: 'Asia/Taipei',
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-})
 
 function useViewportWidth(): number {
   const [width, setWidth] = useState(() => window.innerWidth)
@@ -68,241 +69,312 @@ function useWorkspaceShortcuts() {
   }, [])
 }
 
-function DataBadge({ dataset }: { dataset: Dataset }) {
-  if (dataset.synthetic) {
+/** Route `/sessions/:sessionId`: loads the session, then shows its workspace. */
+export function WorkspacePage() {
+  const { sessionId = '' } = useParams()
+  const session = useQuery({
+    queryKey: ['session', sessionId],
+    queryFn: () => api.session(sessionId),
+    staleTime: 0,
+    retry: (failures, error) => !(error instanceof ApiError && error.status === 404) && failures < 1,
+  })
+  const instruments = useQuery({ queryKey: ['instruments'], queryFn: api.instruments })
+  const datasets = useQuery({ queryKey: ['datasets'], queryFn: api.datasets })
+  const strategies = useQuery({ queryKey: ['strategies'], queryFn: api.strategies })
+
+  const backToList = (
+    <Link to="/" className="text-[13px] text-accent hover:underline">
+      回到回測列表
+    </Link>
+  )
+  const missing = session.error instanceof ApiError && session.error.status === 404
+  if (missing) {
     return (
-      <Tooltip label="這是程式產生的合成資料，不是真實行情，只用於開發與介面驗收。任何結果都不代表市場表現。">
-        <span
-          tabIndex={0}
-          data-testid="synthetic-badge"
-          className="inline-flex h-6 items-center gap-1 rounded-sm border border-warning/40 bg-warning-soft px-1.5 text-[11px] font-medium text-warning"
-        >
-          <FlaskConical size={12} />
-          合成資料 SYNTHETIC
-        </span>
-      </Tooltip>
+      <div className="flex h-full flex-col" data-testid="workspace-error">
+        <PageState title="找不到這個回測" body="它可能已不存在，或不屬於目前的帳號。" action={backToList} />
+      </div>
+    )
+  }
+  const failed = [session, instruments].filter((q) => q.isError && !q.data)
+  if (failed.length) {
+    return (
+      <div className="flex h-full flex-col" data-testid="workspace-error">
+        <PageState
+          title="無法載入回測"
+          body={failed[0]?.error?.message}
+          action={
+            <div className="flex items-center gap-4">
+              <Button
+                onClick={() => {
+                  // Everything this page needs, so one retry is enough after an outage.
+                  for (const query of [session, instruments, datasets, strategies]) {
+                    if (query.isError) void query.refetch()
+                  }
+                }}
+              >
+                重試
+              </Button>
+              {backToList}
+            </div>
+          }
+        />
+      </div>
+    )
+  }
+  if (!session.data || !instruments.data) {
+    return (
+      <div className="flex h-full flex-col">
+        <PageState title="載入回測中…" />
+      </div>
+    )
+  }
+  const instrument = instruments.data.find((i) => i.symbol === session.data.symbol)
+  if (!instrument) {
+    return (
+      <div className="flex h-full flex-col">
+        <PageState title={`不支援的商品 ${session.data.symbol}`} action={backToList} />
+      </div>
     )
   }
   return (
-    <Tooltip label={`真實歷史報價，來源 ${dataset.provider}。Exness 說明此資料僅供參考，不對應單一交易伺服器。`}>
-      <span
-        tabIndex={0}
-        data-testid="provider-badge"
-        className="inline-flex h-6 items-center gap-1 rounded-sm border border-border px-1.5 text-[11px] text-muted"
-      >
-        <Database size={12} />
-        {dataset.provider} Tick History
-      </span>
-    </Tooltip>
+    <Workspace
+      key={session.data.id}
+      session={session.data}
+      instrument={instrument}
+      dataset={datasets.data?.find((d) => d.id === session.data.dataset_id)}
+      strategies={strategies.data}
+    />
   )
 }
 
-export function WorkspacePage() {
+interface WorkspaceProps {
+  session: BacktestSession
+  instrument: Instrument
+  /** Undefined while loading, or when the dataset is no longer installed. */
+  dataset: Dataset | undefined
+  strategies: Strategy[] | undefined
+}
+
+function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps) {
   useWorkspaceShortcuts()
+  const config = session.config
   const width = useViewportWidth()
   const dual = width >= DUAL_CHART_MIN_WIDTH
   const theme = useTheme((s) => s.theme)
   const toggleTheme = useTheme((s) => s.toggle)
-  const symbol = useWorkspace((s) => s.symbol)
-  const setSymbol = useWorkspace((s) => s.setSymbol)
   const london = useWorkspace((s) => s.london)
   const newyork = useWorkspace((s) => s.newyork)
   const syncCrosshair = useWorkspace((s) => s.syncCrosshair)
-  const dayMarkers = useWorkspace((s) => s.dayMarkers)
   const toggle = useWorkspace((s) => s.toggle)
   const candleScheme = useWorkspace((s) => s.candleScheme)
   const setCandleScheme = useWorkspace((s) => s.setCandleScheme)
   const maximized = useWorkspace((s) => s.maximized)
   const setMaximized = useWorkspace((s) => s.setMaximized)
   const activeTool = useDrawings((s) => s.activeTool)
+  const drawings = useDrawingPersistence(session.id)
 
-  const instruments = useQuery({ queryKey: ['instruments'], queryFn: api.instruments })
-  const datasets = useQuery({ queryKey: ['datasets'], queryFn: api.datasets })
+  const strategyTimeframes: Record<ChartId, Timeframe> = {
+    anchor: config.anchor_timeframe as Timeframe,
+    confirm: config.confirm_timeframe as Timeframe,
+  }
+  // What each chart shows. Starts at the strategy's timeframes; changing it is view-only.
+  const [viewing, setViewing] = useState(strategyTimeframes)
 
-  const instrument = instruments.data?.find((i) => i.symbol === symbol)
-  // Real market data takes precedence; synthetic sets exist only for development and tests.
-  const forSymbol = datasets.data?.filter((d) => d.symbol === symbol) ?? []
-  const dataset = forSymbol.find((d) => !d.synthetic) ?? forSymbol[0]
   const visible: ChartId | null = dual ? maximized : (maximized ?? 'anchor')
   const tool = TOOLS.find((t) => t.id === activeTool)
+  // The data badge already says "synthetic"; the list is for conditions it does not cover.
+  const notices = session.notices.filter((n) => n.code !== 'SYNTHETIC_DATA')
+  const datasetMissing = session.notices.some((n) => n.code === 'DATASET_MISSING')
+  const notStarted = session.cursor_utc_ms <= config.start_utc_ms
 
   return (
-    <div className="flex h-full flex-col">
-      <header className="flex h-12 shrink-0 items-center gap-3 border-b border-border bg-surface px-3">
-        <Logo />
-        <div className="h-5 w-px bg-border" />
-        <div role="radiogroup" aria-label="商品" className="flex rounded-md border border-border p-0.5">
-          {SYMBOLS.map((s) => (
-            <button
-              key={s}
-              type="button"
-              role="radio"
-              aria-checked={s === symbol}
-              onClick={() => setSymbol(s)}
-              data-testid={`symbol-${s}`}
-              className={cn(
-                'h-6 rounded-sm px-2 text-xs font-medium text-muted transition-colors duration-150 hover:text-text',
-                s === symbol && 'bg-elevated text-text',
-              )}
-            >
-              {s}
-            </button>
-          ))}
-        </div>
+    <div className="flex h-full flex-col" data-testid="workspace" data-session-id={session.id}>
+      <header className="flex h-12 shrink-0 items-center gap-2.5 border-b border-border bg-surface px-3">
+        <Link
+          to="/"
+          aria-label="回到回測列表"
+          data-testid="back-to-list"
+          className="flex h-8 shrink-0 items-center gap-2 rounded-md pr-2 pl-1.5 text-[13px] text-muted transition-colors duration-150 hover:bg-hover hover:text-text"
+        >
+          <ArrowLeft size={16} />
+          <LogoMark size={18} />
+          <span className="hidden lg:inline">回測</span>
+        </Link>
+        <div className="h-5 w-px shrink-0 bg-border" />
+        <h1 className="min-w-0 truncate text-[14px] font-semibold text-text" title={session.name} data-testid="session-name">
+          {session.name}
+        </h1>
+        <span className="shrink-0 text-[13px] font-medium text-text">{session.symbol}</span>
+        <span className="shrink-0 rounded-sm bg-elevated px-1.5 py-0.5 text-[11px] whitespace-nowrap text-muted" data-testid="session-mode">
+          {MODE_LABEL[session.mode]}
+        </span>
+        <span className="tabular hidden shrink-0 text-xs whitespace-nowrap text-muted md:inline" data-testid="session-strategy">
+          {strategyLabel(config, strategies)}
+        </span>
+        {config.strategy_status === 'PROVISIONAL' ? <ProvisionalBadge /> : null}
         {dataset ? <DataBadge dataset={dataset} /> : null}
-        <span className="ml-auto hidden text-xs text-faint md:inline">工作台原型 · M0</span>
-        <IconButton label={theme === 'dark' ? '切換為淺色主題' : '切換為深色主題'} onClick={toggleTheme} data-testid="theme-toggle">
-          {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
-        </IconButton>
+        {notices.length ? <Notices session={session} /> : null}
+        <div className="ml-auto flex shrink-0 items-center">
+          <IconButton label={theme === 'dark' ? '切換為淺色主題' : '切換為深色主題'} onClick={toggleTheme} data-testid="theme-toggle">
+            {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
+          </IconButton>
+        </div>
       </header>
 
-      <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border bg-surface px-2">
+      <div className="flex h-10 shrink-0 items-center gap-1 overflow-hidden border-b border-border bg-surface px-2">
+        <div className="tabular flex shrink-0 items-center gap-2 pr-1 pl-1 text-xs whitespace-nowrap" data-testid="replay-position">
+          <span className="text-faint">回放位置</span>
+          <span className="font-medium text-text">{formatDateTime(session.cursor_utc_ms)}</span>
+          <span className="rounded-sm bg-elevated px-1.5 py-0.5 text-[11px] text-muted">{stateLabel(session.state)}</span>
+        </div>
+        <div className="mx-1 h-4 w-px shrink-0 bg-border" />
         <ToggleChip pressed={london} onPressedChange={() => toggle('london')} color="var(--london)" data-testid="toggle-london">
           London
         </ToggleChip>
         <ToggleChip pressed={newyork} onPressedChange={() => toggle('newyork')} color="var(--newyork)" data-testid="toggle-newyork">
           New York
         </ToggleChip>
-        <div className="mx-1 h-4 w-px bg-border" />
+        <div className="mx-1 h-4 w-px shrink-0 bg-border" />
         <ToggleChip pressed={syncCrosshair} onPressedChange={() => toggle('syncCrosshair')} data-testid="toggle-sync">
           十字線同步
         </ToggleChip>
-        <ToggleChip pressed={dayMarkers} onPressedChange={() => toggle('dayMarkers')} color="var(--warning)" data-testid="toggle-markers">
-          日高／日低標記
-        </ToggleChip>
         {!dual ? (
-          <div role="radiogroup" aria-label="顯示的圖表" className="ml-2 flex rounded-md border border-border p-0.5">
-            {(['anchor', 'confirm'] as const).map((id) => (
-              <button
-                key={id}
-                type="button"
-                role="radio"
-                aria-checked={visible === id}
-                onClick={() => setMaximized(id)}
-                className={cn('h-6 rounded-sm px-2 text-xs text-muted', visible === id && 'bg-elevated text-text')}
-              >
-                {id === 'anchor' ? '主週期' : '次週期'}
-              </button>
-            ))}
-          </div>
+          <Segmented
+            label="顯示的圖表"
+            className="ml-1"
+            value={visible ?? 'anchor'}
+            onChange={setMaximized}
+            options={[
+              { value: 'anchor', label: '主週期', testId: 'show-anchor' },
+              { value: 'confirm', label: '次週期', testId: 'show-confirm' },
+            ]}
+          />
         ) : null}
-        <div className="mx-1 h-4 w-px bg-border" />
-        <div role="radiogroup" aria-label="K 線配色" className="flex shrink-0 rounded-md border border-border p-0.5">
-          {(
-            [
-              ['color', '紅綠'],
-              ['mono', '黑白'],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              role="radio"
-              aria-checked={candleScheme === id}
-              onClick={() => setCandleScheme(id)}
-              data-testid={`candles-${id}`}
-              className={cn(
-                'flex h-6 items-center gap-1.5 rounded-sm px-2 text-xs text-muted transition-colors duration-150 hover:text-text',
-                candleScheme === id && 'bg-elevated text-text',
-              )}
-            >
-              <CandleSwatch scheme={id} />
-              {label}
-            </button>
-          ))}
-        </div>
-        <span aria-live="polite" className="ml-3 truncate text-xs text-accent">
+        <div className="mx-1 h-4 w-px shrink-0 bg-border" />
+        <CandleSchemeSwitch value={candleScheme} onChange={setCandleScheme} />
+        <span aria-live="polite" className="ml-3 min-w-0 truncate text-xs text-accent">
           {tool && tool.id !== 'cursor' ? `${tool.label}：${tool.hint ?? ''}　Esc 取消` : ''}
         </span>
-        <span className="ml-auto hidden shrink-0 text-xs text-faint lg:inline">時間以台北時間（UTC+8）顯示</span>
+        <span className="ml-auto hidden shrink-0 text-xs text-faint xl:inline">{DISPLAY_TIME_ZONE_LABEL}</span>
       </div>
+
+      {notStarted && !datasetMissing ? (
+        <p className="shrink-0 border-b border-border bg-bg px-3 py-1.5 text-xs text-muted" data-testid="not-started-note">
+          {session.mode === 'MANUAL'
+            ? `回放還沒開始，圖表只顯示起日 ${config.start_date} 之前的歷史，之後的行情不會提前出現。逐步播放功能開發中。`
+            : `自動回測尚未執行，圖表只顯示起日 ${config.start_date} 之前的歷史。執行功能開發中。`}
+        </p>
+      ) : null}
 
       <div className="flex min-h-0 flex-1">
         <ToolRail />
         <main className="flex min-w-0 flex-1">
-          {instruments.isError || datasets.isError ? (
-            <CenterMessage
-              title="無法載入資料"
-              body={(instruments.error ?? datasets.error)?.message ?? ''}
-              action={
-                <Button
-                  onClick={() => {
-                    void instruments.refetch()
-                    void datasets.refetch()
-                  }}
-                >
-                  重試
-                </Button>
-              }
-            />
-          ) : instruments.isPending || datasets.isPending ? (
-            <CenterMessage title="載入中…" body="" />
-          ) : !instrument || !dataset ? (
-            <CenterMessage
-              title={`沒有 ${symbol} 的行情資料`}
-              body="請管理者先以 CLI 匯入資料集（tactovyn data seed-synthetic 或 tactovyn data import）。"
+          {datasetMissing ? (
+            <PageState
+              title="這個回測的行情資料不在這台電腦上"
+              body={`需要資料集 ${config.dataset_id}。重新下載並匯入相同期間的資料後，重新啟動程式即可繼續。`}
             />
           ) : (
             <>
-              <ChartPane
-                chartId="anchor"
-                dataset={dataset}
-                instrument={instrument}
-                hidden={visible === 'confirm'}
-                canMaximize={dual}
-              />
-              <div className={cn('w-px shrink-0 bg-border', visible !== null && 'hidden')} />
-              <ChartPane
-                chartId="confirm"
-                dataset={dataset}
-                instrument={instrument}
-                hidden={visible === 'anchor'}
-                canMaximize={dual}
-              />
+              {(['anchor', 'confirm'] as const).map((chartId) => (
+                <ChartPaneSlot key={chartId} divider={chartId === 'confirm' && visible === null}>
+                  <ChartPane
+                    chartId={chartId}
+                    sessionId={session.id}
+                    instrument={instrument}
+                    timeframe={viewing[chartId]}
+                    onTimeframeChange={(timeframe) => setViewing((v) => ({ ...v, [chartId]: timeframe }))}
+                    strategyTimeframe={strategyTimeframes[chartId]}
+                    hidden={visible !== null && visible !== chartId}
+                    canMaximize={dual}
+                  />
+                </ChartPaneSlot>
+              ))}
             </>
           )}
         </main>
       </div>
 
       <footer className="tabular flex h-7 shrink-0 items-center gap-3 overflow-hidden border-t border-border bg-surface px-3 text-[11px] whitespace-nowrap text-muted">
+        <span data-testid="session-period">
+          期間 {config.start_date} – {config.end_date}
+        </span>
         {dataset ? (
           <>
-            <span data-testid="dataset-label">資料集：{dataset.label}</span>
-            <span className="text-faint">
-              {dateFormat.format(dataset.first_tick_utc_ms)} – {dateFormat.format(dataset.last_tick_utc_ms)}
+            <span className="truncate text-faint" data-testid="dataset-label">
+              資料集：{dataset.label}（{formatDate(dataset.first_tick_utc_ms)} – {formatDate(dataset.last_tick_utc_ms)}）
             </span>
-            <span className="text-faint">{dataset.tick_count.toLocaleString('en-US')} ticks</span>
-            <span className={dataset.unexpected_gap_count ? 'text-warning' : 'text-faint'}>
-              非預期缺口 {dataset.unexpected_gap_count}
-            </span>
-            <span className="ml-auto text-faint">K 線由 Bid 聚合 · {dataset.bar_calendar}</span>
+            <span className="hidden text-faint lg:inline">K 線由 Bid 聚合</span>
           </>
         ) : null}
+        <DrawingSaveStatus state={drawings.state} onRetry={drawings.retry} />
       </footer>
     </div>
   )
 }
 
-/** Two miniature candles showing what the scheme looks like. */
-function CandleSwatch({ scheme }: { scheme: 'color' | 'mono' }) {
-  const up = scheme === 'mono' ? 'var(--text)' : 'var(--profit)'
-  const down = scheme === 'mono' ? 'var(--text)' : 'var(--loss)'
+function ChartPaneSlot({ divider, children }: { divider: boolean; children: React.ReactNode }) {
   return (
-    <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
-      <path d="M3 1v10" stroke={up} strokeWidth="1" />
-      <rect x="1" y="3" width="4" height="6" fill={scheme === 'mono' ? 'var(--surface)' : up} stroke={up} />
-      <path d="M9 1v10" stroke={down} strokeWidth="1" />
-      <rect x="7" y="4" width="4" height="5" fill={down} stroke={down} />
-    </svg>
+    <>
+      {divider ? <div className="w-px shrink-0 bg-border" /> : null}
+      {children}
+    </>
   )
 }
 
-function CenterMessage({ title, body, action }: { title: string; body: string; action?: React.ReactNode }) {
+const SAVE_TEXT: Record<SaveState, string> = {
+  loading: '載入圖形中…',
+  saved: '圖形已儲存',
+  saving: '儲存圖形中…',
+  'save-error': '圖形尚未儲存',
+  'load-error': '圖形載入失敗，暫不儲存變更',
+}
+
+function DrawingSaveStatus({ state, onRetry }: { state: SaveState; onRetry: () => void }) {
+  const failed = state === 'save-error' || state === 'load-error'
   return (
-    <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
-      <p className="text-[15px] font-medium text-text">{title}</p>
-      {body ? <p className="max-w-md text-[13px] text-muted">{body}</p> : null}
-      {action ? <div className="mt-2">{action}</div> : null}
-    </div>
+    <span className={cn('ml-auto flex shrink-0 items-center gap-2', failed ? 'text-warning' : 'text-faint')} data-testid="drawing-save" data-state={state} role="status">
+      {SAVE_TEXT[state]}
+      {failed ? (
+        <button type="button" onClick={onRetry} className="underline hover:text-text">
+          重試
+        </button>
+      ) : null}
+    </span>
+  )
+}
+
+function Notices({ session }: { session: BacktestSession }) {
+  const notices = session.notices.filter((n) => n.code !== 'SYNTHETIC_DATA')
+  return (
+    <Popover.Root>
+      <Popover.Trigger asChild>
+        <button
+          type="button"
+          data-testid="session-notices"
+          className="inline-flex h-6 shrink-0 items-center gap-1 rounded-sm border border-warning/40 px-1.5 text-[11px] whitespace-nowrap text-warning hover:bg-warning-soft"
+        >
+          <TriangleAlert size={12} />
+          {notices.length} 項提醒
+        </button>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content
+          align="start"
+          sideOffset={6}
+          className="z-50 w-[min(380px,calc(100vw-24px))] rounded-lg border border-border-strong bg-surface p-3 shadow-pop"
+        >
+          <p className="text-xs font-medium text-text">資料提醒</p>
+          <ul className="mt-2 flex flex-col gap-2">
+            {notices.map((notice, index) => (
+              <li key={`${notice.code}-${index}`} className="text-xs leading-relaxed text-muted">
+                {noticeText(notice)}
+              </li>
+            ))}
+          </ul>
+          <p className="mt-2 text-[11px] text-faint">這些情況不會阻止回測，但會影響結果的解讀。</p>
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
   )
 }

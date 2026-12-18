@@ -65,7 +65,7 @@ KLineChart 10.1.1（Apache-2.0）定案，未再測 Lightweight Charts。
 
 1. 所有行情都是合成資料，畫面與 manifest 皆標示 SYNTHETIC。交易時段、點差、密度是假設值。
 2. 匯入器依 Exness 公開的欄位（Timestamp、Bid、Ask，UTC）實作，但還沒用真實下載檔驗證過。
-3. `/api/v1/poc/bars` 是無登入、無 cursor 限制的原型端點，預設關閉（`TACTOVYN_ENABLE_POC_API=1` 才開）。M1/M2 會以 session 端點取代並移除。
+3. `/api/v1/poc/bars` 是無登入、無 cursor 限制的原型端點，預設關閉（`TACTOVYN_ENABLE_POC_API=1` 才開）。**已於 M1 移除**，改為 session 端點（只回傳回放位置之前已收線的 K 線）。
 4. 「日高／日低標記」只是用已載入的 K 線示範 marker 圖層，不是策略訊號。M4 由策略事件取代。
 5. 畫線只存在記憶體，重新整理會消失。
 6. 設計方向（品牌金主色、警示色偏橘）尚待需求方看畫面核准。
@@ -91,3 +91,48 @@ KLineChart 10.1.1（Apache-2.0）定案，未再測 Lightweight Charts。
 5. 下載站沒有標示報價組（quote group），Exness 也說明資料為 indicative、不對應單一交易伺服器。與客戶 MT5 的對照（T02）仍未做。
 
 T02 仍為未測：沒有 MT5 或指定 TradingView feed 的對照資料。
+
+
+---
+
+## M1 Foundation（2026-12-18）
+
+範圍：DB schema（SQLite／PostgreSQL）、dataset selector、回測 session 建立與列表、設計 tokens、雙圖接上 session、London/NY、策略頁、設定頁。雲端帳號登入**未做**，移到雲端服務階段（見已知限制）。
+
+### 實際執行的檢查
+
+| 檢查 | 指令 | 結果 |
+|---|---|---|
+| 後端測試 | `uv run pytest` | 73 passed（移除 2 項原型端點測試後） |
+| 後端 session 測試於 PostgreSQL 16 | `TACTOVYN_TEST_PG_URL=… uv run pytest tests/integration/test_sessions_api.py` | 24 passed（於移除原型端點前執行；之後該檔只增加斷言，未在 PostgreSQL 重跑） |
+| 後端 lint／型別 | `ruff check .`、`ruff format --check .`、`mypy app` | 全部通過 |
+| 前端單元測試 | `npx vitest run` | 29 passed |
+| 前端型別／lint／build | `npx tsc -b`、`npx oxlint`、`npm run build` | 通過（build 有 chunk 超過 500 kB 的警告） |
+| 端對端 | `npx playwright test --trace off` | 35 passed（首輪 32／35，修正 3 項後全數重跑通過） |
+
+端對端首輪失敗的 3 項與修正：(1)(2) 畫線變更後、寫入前的 0.6 秒內狀態仍顯示「已儲存」，改為立即顯示「儲存中」；(3) 斷線後按一次「重試」只重抓 session，改為一次重抓頁面需要的全部資料。
+
+### 測試矩陣對應
+
+- **T13（部分）**：非本人的 session 回 404；K 線端點只回傳 `close_utc_ms <= 回放位置` 的 K 線。端對端另在瀏覽器收集所有 `/bars` 回應（含 1m 往前翻頁與 4H／1D／1W），最大收線時間不超過回放位置。登入與雲端權限未測。
+- **T14（部分）**：重送同一 `command_id` 回傳同一 session；端對端模擬「伺服器已處理但回應遺失」後重送，列表只增加 1 筆。
+- **T15（部分）**：1440×900、1280×720、1024×768 × 深／淺色，回測列表、新增回測 dialog、工作台皆無整頁溢出，dialog 的送出按鈕都在可視範圍。200% zoom 未測。
+- T02 仍未測（需要 MT5／TradingView 對照資料）。
+
+### 畫面證據（`docs/screenshots/m1/`）
+
+- 合成資料（端對端自動產生）：`backtests-*`、`new-manual-*`、`new-auto-*`、`new-advanced-*`、`workspace-*`、`strategy-*`、`settings-*`。
+- 真實 Exness 資料（單一來源伺服器 + build 後的前端）：`real-backtests.png`、`real-new-backtest-xauusd.png`、`real-workspace-xauusd.png`、`real-workspace-xauusd-notices.png`。
+
+### 已知限制
+
+1. 回放尚未實作（M2）：工作台只顯示起日之前的歷史，畫面上有說明；沒有放置無作用的播放按鈕。
+2. 可以建立自動回測，但還不能執行（M5），dialog 與工作台都有說明。
+3. 策略訊號偵測未實作（M4）：策略頁顯示規則文字並標明「偵測開發中」，工作台沒有策略標記。
+4. 「已實現報酬」欄目前一律顯示 —，因為還沒有成交引擎（M3）。
+5. 沒有登入；所有 session 屬於本機使用者。雲端帳號與報表上傳在雲端服務階段。
+6. 程式內下載行情尚未實作，沒有資料時畫面顯示 CLI 指令。
+7. 新增回測的暖機不足提醒是估算（以 5/7 交易時間推估），建立後由伺服器回報實際根數。
+8. 日期輸入框的顯示格式跟隨作業系統／瀏覽器語系；測試環境顯示為 mm/dd/yyyy，未在繁中 Windows 實機確認。
+9. 繪圖工具仍缺：文字、箭頭、Long/Short Position、鎖定、Fib level 編輯、時間視窗同步開關。
+10. M0 的「日高／日低標記」示範已移除（規格外）；標記圖層保留給策略事件使用。

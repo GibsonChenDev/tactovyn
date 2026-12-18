@@ -2,33 +2,38 @@ import { LocateFixed, Maximize2, Minimize2 } from 'lucide-react'
 import type { ChartId } from '@/features/chart/drawings'
 import { resetChartView } from '@/features/chart/chartRegistry'
 import { KChart } from '@/features/chart/KChart'
-import { TIMEFRAMES } from '@/features/chart/timeframes'
-import type { Dataset, Instrument } from '@/shared/api/client'
+import { TIMEFRAMES, type Timeframe } from '@/features/chart/timeframes'
+import type { Instrument } from '@/shared/api/client'
 import { cn } from '@/shared/lib/cn'
 import { IconButton } from '@/shared/ui/IconButton'
+import { Tooltip } from '@/shared/ui/Tooltip'
 import { useWorkspace } from './workspaceStore'
 
 const ROLE: Record<ChartId, string> = { anchor: '主週期', confirm: '次週期' }
 
 interface ChartPaneProps {
   chartId: ChartId
-  dataset: Dataset
+  sessionId: string
   instrument: Instrument
+  /** Timeframe on screen. Changing it never changes the strategy's timeframe. */
+  timeframe: Timeframe
+  onTimeframeChange: (timeframe: Timeframe) => void
+  /** Timeframe the strategy uses for this role, fixed when the session was created. */
+  strategyTimeframe: Timeframe
   hidden: boolean
   /** In narrow layouts only one chart fits; maximise is then implied and not offered. */
   canMaximize: boolean
 }
 
-export function ChartPane({ chartId, dataset, instrument, hidden, canMaximize }: ChartPaneProps) {
-  const timeframe = useWorkspace((s) => s.timeframes[chartId])
-  const setTimeframe = useWorkspace((s) => s.setTimeframe)
+export function ChartPane(props: ChartPaneProps) {
+  const { chartId, sessionId, instrument, timeframe, onTimeframeChange, strategyTimeframe, hidden, canMaximize } = props
   const london = useWorkspace((s) => s.london)
   const newyork = useWorkspace((s) => s.newyork)
-  const dayMarkers = useWorkspace((s) => s.dayMarkers)
   const syncCrosshair = useWorkspace((s) => s.syncCrosshair)
   const candleScheme = useWorkspace((s) => s.candleScheme)
   const maximized = useWorkspace((s) => s.maximized)
   const setMaximized = useWorkspace((s) => s.setMaximized)
+  const viewingOther = timeframe !== strategyTimeframe
 
   return (
     <section
@@ -38,25 +43,47 @@ export function ChartPane({ chartId, dataset, instrument, hidden, canMaximize }:
     >
       <header className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-2">
         <span className="text-[13px] font-semibold text-text">{instrument.symbol}</span>
-        <span className="rounded-sm bg-elevated px-1.5 py-px text-[11px] text-muted">{ROLE[chartId]}</span>
-        <div role="radiogroup" aria-label="K 線週期" className="ml-1 flex items-center">
+        <Tooltip label={`策略的${ROLE[chartId]}固定為 ${strategyTimeframe}，建立回測時決定。切換下方週期只改變查看的圖表。`}>
+          <span
+            tabIndex={0}
+            data-testid={`strategy-tf-${chartId}`}
+            className="tabular shrink-0 rounded-sm bg-elevated px-1.5 py-px text-[11px] whitespace-nowrap text-muted"
+          >
+            策略{ROLE[chartId]} {strategyTimeframe}
+          </span>
+        </Tooltip>
+        <div role="radiogroup" aria-label="查看的 K 線週期" className="ml-1 flex items-center">
           {TIMEFRAMES.map((tf) => (
             <button
               key={tf}
               type="button"
               role="radio"
               aria-checked={tf === timeframe}
-              onClick={() => setTimeframe(chartId, tf)}
+              aria-label={tf === strategyTimeframe ? `${tf}（策略${ROLE[chartId]}）` : tf}
+              onClick={() => onTimeframeChange(tf)}
               data-testid={`tf-${chartId}-${tf}`}
               className={cn(
-                'tabular h-6 rounded-sm px-1.5 text-xs text-muted transition-colors duration-150 hover:bg-hover hover:text-text',
+                'tabular relative h-6 rounded-sm px-1.5 text-xs text-muted transition-colors duration-150 hover:bg-hover hover:text-text',
                 tf === timeframe && 'bg-accent-soft font-medium text-accent hover:bg-accent-soft hover:text-accent',
               )}
             >
               {tf}
+              {tf === strategyTimeframe ? (
+                <span aria-hidden="true" className="absolute inset-x-1.5 -bottom-px h-0.5 rounded-full bg-accent" />
+              ) : null}
             </button>
           ))}
         </div>
+        {viewingOther ? (
+          <button
+            type="button"
+            onClick={() => onTimeframeChange(strategyTimeframe)}
+            data-testid={`viewing-other-${chartId}`}
+            className="hidden h-6 shrink-0 items-center rounded-sm border border-border px-1.5 text-[11px] whitespace-nowrap text-muted hover:bg-hover hover:text-text xl:inline-flex"
+          >
+            僅查看 {timeframe} · 回到 {strategyTimeframe}
+          </button>
+        ) : null}
         <div className="ml-auto flex items-center">
           <IconButton label="回到最新 K 線" className="size-7" onClick={() => resetChartView(chartId)}>
             <LocateFixed size={15} />
@@ -76,12 +103,11 @@ export function ChartPane({ chartId, dataset, instrument, hidden, canMaximize }:
       <div className="min-h-0 flex-1">
         <KChart
           chartId={chartId}
-          dataset={dataset}
+          sessionId={sessionId}
           instrument={instrument}
           timeframe={timeframe}
           london={london}
           newyork={newyork}
-          dayMarkers={dayMarkers}
           syncCrosshair={syncCrosshair}
           candleScheme={candleScheme}
         />

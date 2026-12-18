@@ -1,19 +1,18 @@
 import { dispose, init, type Chart, type Crosshair, type KLineData, type OverlayEvent } from 'klinecharts'
 import { useEffect, useRef, useState } from 'react'
-import { api, type Dataset, type Instrument } from '@/shared/api/client'
+import { api, type Instrument } from '@/shared/api/client'
+import { DISPLAY_TIME_ZONE } from '@/shared/lib/time'
 import { useTheme } from '@/shared/theme/theme'
 import { Button } from '@/shared/ui/Button'
 import { TOOL_OVERLAY, useDrawings, type ChartId, type DrawingPoint } from './drawings'
 import { OVERLAY } from './overlays/names'
-import { registerOverlays, type MarkerExtendData, type SessionsExtendData } from './overlays/register'
+import { registerOverlays, type SessionsExtendData } from './overlays/register'
 import { charts } from './chartRegistry'
 import { chartStyles, refreshPalette, type CandleScheme } from './palette'
 import { TIMEFRAME_PERIOD, isIntraday, type Timeframe } from './timeframes'
 
-const DISPLAY_TIME_ZONE = 'Asia/Taipei'
 const PAGE_SIZE = 800
 const DRAWINGS_GROUP = 'drawings'
-const MARKERS_GROUP = 'markers'
 const SESSIONS_ID = 'sessions'
 const CANDLE_PANE = 'candle_pane'
 
@@ -27,12 +26,12 @@ type Status = 'loading' | 'ready' | 'empty' | 'error'
 
 interface KChartProps {
   chartId: ChartId
-  dataset: Dataset
+  /** Bars come from this session, so nothing after its replay cursor can be loaded. */
+  sessionId: string
   instrument: Instrument
   timeframe: Timeframe
   london: boolean
   newyork: boolean
-  dayMarkers: boolean
   syncCrosshair: boolean
   candleScheme: CandleScheme
 }
@@ -58,8 +57,7 @@ function overlayPoints(event: OverlayEvent<unknown>): DrawingPoint[] | null {
 }
 
 export function KChart(props: KChartProps) {
-  const { chartId, dataset, instrument, timeframe, london, newyork, dayMarkers, syncCrosshair, candleScheme } =
-    props
+  const { chartId, sessionId, instrument, timeframe, london, newyork, syncCrosshair, candleScheme } = props
   const containerRef = useRef<HTMLDivElement>(null)
   const chartRef = useRef<Chart | null>(null)
   const pendingRef = useRef<string | null>(null)
@@ -74,10 +72,10 @@ export function KChart(props: KChartProps) {
 
   // The data loader reads the latest request target from a ref so one loader serves all changes.
   // Declared before the effects that trigger loads, so it is up to date when they run.
-  const targetRef = useRef({ datasetId: dataset.id, timeframe })
+  const targetRef = useRef({ sessionId, timeframe })
   const syncRef = useRef(syncCrosshair)
   useEffect(() => {
-    targetRef.current = { datasetId: dataset.id, timeframe }
+    targetRef.current = { sessionId, timeframe }
     syncRef.current = syncCrosshair
   })
 
@@ -98,7 +96,7 @@ export function KChart(props: KChartProps) {
       getBars: async ({ type, timestamp, callback }) => {
         const target = targetRef.current
         const isCurrent = () =>
-          targetRef.current.datasetId === target.datasetId && targetRef.current.timeframe === target.timeframe
+          targetRef.current.sessionId === target.sessionId && targetRef.current.timeframe === target.timeframe
         if (type !== 'init' && type !== 'forward') {
           callback([], { forward: false, backward: false })
           return
@@ -106,8 +104,8 @@ export function KChart(props: KChartProps) {
         if (type === 'init') setStatus('loading')
         try {
           const before = type === 'forward' && timestamp !== null ? timestamp : undefined
-          const page = await api.pocBars(target.datasetId, target.timeframe, before, PAGE_SIZE)
-          if (!isCurrent()) return // superseded by a newer symbol/timeframe request
+          const page = await api.sessionBars(target.sessionId, target.timeframe, before, PAGE_SIZE)
+          if (!isCurrent()) return // superseded by a newer session/timeframe request
           callback(page.bars.map(toKLine), { forward: page.has_more, backward: false })
           if (type === 'init') setStatus(page.bars.length ? 'ready' : 'empty')
           setDataVersion((v) => v + 1)
@@ -173,7 +171,7 @@ export function KChart(props: KChartProps) {
       volumePrecision: 0,
       pipSize: Number(instrument.pip_size),
     })
-  }, [dataset.id, instrument])
+  }, [sessionId, instrument])
 
   useEffect(() => {
     chartRef.current?.setPeriod(TIMEFRAME_PERIOD[timeframe])
@@ -191,43 +189,6 @@ export function KChart(props: KChartProps) {
       extendData: { london: london && intraday, newyork: newyork && intraday } satisfies SessionsExtendData,
     })
   }, [london, newyork, timeframe, dataVersion])
-
-  // Day high/low markers: demonstrates the marker layer with facts from the loaded bars.
-  useEffect(() => {
-    const chart = chartRef.current
-    if (!chart) return
-    chart.removeOverlay({ groupId: MARKERS_GROUP })
-    if (!dayMarkers || !isIntraday(timeframe)) return
-    const formatter = new Intl.DateTimeFormat('en-CA', { timeZone: DISPLAY_TIME_ZONE })
-    const days = new Map<string, { high: KLineData; low: KLineData }>()
-    for (const bar of chart.getDataList()) {
-      const day = formatter.format(bar.timestamp)
-      const entry = days.get(day)
-      if (!entry) days.set(day, { high: bar, low: bar })
-      else {
-        if (bar.high > entry.high.high) entry.high = bar
-        if (bar.low < entry.low.low) entry.low = bar
-      }
-    }
-    for (const { high, low } of days.values()) {
-      chart.createOverlay([
-        {
-          name: OVERLAY.marker,
-          groupId: MARKERS_GROUP,
-          lock: true,
-          points: [{ timestamp: high.timestamp, value: high.high }],
-          extendData: { text: '日高', position: 'above' } satisfies MarkerExtendData,
-        },
-        {
-          name: OVERLAY.marker,
-          groupId: MARKERS_GROUP,
-          lock: true,
-          points: [{ timestamp: low.timestamp, value: low.low }],
-          extendData: { text: '日低', position: 'below' } satisfies MarkerExtendData,
-        },
-      ])
-    }
-  }, [dayMarkers, timeframe, dataVersion])
 
   // Keep chart overlays equal to the drawings stored for this chart.
   useEffect(() => {
@@ -326,7 +287,7 @@ export function KChart(props: KChartProps) {
       ) : null}
       {status === 'empty' ? (
         <div className="absolute inset-0 z-10 flex items-center justify-center text-xs text-muted">
-          這個資料集在 {timeframe} 沒有 K 線。
+          起日之前沒有已收線的 {timeframe} K 線。
         </div>
       ) : null}
       {status === 'error' ? (
