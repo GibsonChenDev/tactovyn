@@ -1,10 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import type { DataDownload } from '@/shared/api/client'
-import { addMonths, monthCount, monthOf, progressOf, rangeError } from './downloadView'
+import type { DataActivity } from '@/shared/api/client'
+import { activityOf, addMonths, isBusy, monthCount, monthOf, rangeError } from './downloadView'
 
 const TODAY = new Date(2026, 11, 19)
-const job = (over: Partial<DataDownload>): DataDownload =>
-  ({ state: 'RUNNING', phase: 'DOWNLOADING', month: '2026-10', month_index: 2, months: 3, bytes_done: 0, bytes_total: null, ...over }) as DataDownload
+const activity = (over: Partial<DataActivity>): DataActivity => ({
+  symbol: 'XAUUSD',
+  month: '2026-10',
+  phase: 'DOWNLOADING',
+  bytes_done: 0,
+  bytes_total: null,
+  ...over,
+})
 
 describe('months', () => {
   it('formats, shifts across years and counts inclusively', () => {
@@ -16,30 +22,39 @@ describe('months', () => {
 })
 
 describe('rangeError', () => {
-  it('accepts finished months within the limit', () => {
-    expect(rangeError('2026-09', '2026-11', TODAY, 6)).toBeNull()
-    expect(rangeError('2026-06', '2026-11', TODAY, 6)).toBeNull()
+  it('accepts any number of finished months', () => {
+    expect(rangeError('2026-09', '2026-11', TODAY)).toBeNull()
+    expect(rangeError('2020-01', '2026-11', TODAY)).toBeNull()
   })
   it('explains what is wrong', () => {
-    expect(rangeError('', '2026-11', TODAY, 6)).toContain('請選擇')
-    expect(rangeError('2026-11', '2026-10', TODAY, 6)).toContain('不能晚於')
-    expect(rangeError('2026-11', '2026-12', TODAY, 6)).toContain('上個月')
-    expect(rangeError('2026-05', '2026-11', TODAY, 6)).toContain('最多下載 6 個月')
+    expect(rangeError('', '2026-11', TODAY)).toContain('請選擇')
+    expect(rangeError('2026-11', '2026-10', TODAY)).toContain('不能晚於')
+    expect(rangeError('2026-11', '2026-12', TODAY)).toContain('上個月')
+    expect(rangeError('2014-12', '2015-02', TODAY)).toContain('2015-01')
   })
 })
 
-describe('progressOf', () => {
-  it('measures across months and within the month being downloaded', () => {
-    expect(progressOf(job({ bytes_done: 5 * 1024 * 1024, bytes_total: 10 * 1024 * 1024 }))).toEqual({
-      text: '下載 2026-10（第 2／3 個月，5.0／10.0 MB）',
+describe('activityOf', () => {
+  it('measures the month in flight when its size is known', () => {
+    expect(activityOf(activity({ bytes_done: 5 * 1024 * 1024, bytes_total: 10 * 1024 * 1024 }))).toEqual({
+      text: 'XAUUSD 2026-10：下載中（5.0／10.0 MB）',
       fraction: 0.5,
     })
-    expect(progressOf(job({ bytes_done: 3 * 1024 * 1024 })).text).toBe('下載 2026-10（第 2／3 個月，已下載 3.0 MB）')
-    expect(progressOf(job({ bytes_done: 3 * 1024 * 1024 })).fraction).toBeCloseTo(1 / 3)
+    expect(activityOf(activity({ bytes_done: 3 * 1024 * 1024 }))).toEqual({
+      text: 'XAUUSD 2026-10：下載中（已下載 3.0 MB）',
+      fraction: null,
+    })
   })
-  it('does not invent a percentage while importing or before the first report', () => {
-    expect(progressOf(job({ month_index: 1, months: 1, bytes_done: 9, bytes_total: null })).fraction).toBeNull()
-    expect(progressOf(job({ phase: 'IMPORTING' })).fraction).toBeNull()
-    expect(progressOf(job({ phase: null, month_index: null, months: null })).fraction).toBeNull()
+  it('does not invent a percentage while importing', () => {
+    expect(activityOf(activity({ phase: 'IMPORTING' })).fraction).toBeNull()
+  })
+})
+
+describe('isBusy', () => {
+  const idle = { available: true, downloading: null, importing: null, queued: [], failed: [], finished: [], added: [] }
+  it('is busy while months are queued or in progress', () => {
+    expect(isBusy(idle)).toBe(false)
+    expect(isBusy({ ...idle, queued: [{ symbol: 'EURUSD', month: '2026-10' }] })).toBe(true)
+    expect(isBusy(undefined)).toBe(false)
   })
 })

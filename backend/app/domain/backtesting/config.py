@@ -57,11 +57,15 @@ class ExecutionPolicy(_Frozen):
 
 
 class SessionRequest(_Frozen):
-    """What the user chooses when creating a backtest."""
+    """What the user chooses when creating a backtest.
+
+    Without ``dataset_id`` the backtest reads Exness months, which are downloaded first
+    when they are not on this computer yet. With it, it reads that imported dataset.
+    """
 
     mode: SessionMode
     symbol: str
-    dataset_id: str
+    dataset_id: str | None = Field(default=None, min_length=1, max_length=120)
     start_date: dt.date
     end_date: dt.date  # inclusive, in display_time_zone
     display_time_zone: str = "Asia/Taipei"
@@ -86,13 +90,30 @@ class SessionRequest(_Frozen):
         return self
 
 
+class DatasetPart(_Frozen):
+    """One month a session reads, and the fingerprint of its data when the session began."""
+
+    dataset_id: str
+    content_hash: str
+
+
+#: Fields added after sessions were first stored. Left out of the hash while unset, so the
+#: hash of an older session's configuration does not change.
+_LATER_FIELDS = ("dataset_parts",)
+
+
 class SessionConfig(_Frozen):
-    """The immutable snapshot stored with a session. Changing anything needs a new session."""
+    """The immutable snapshot stored with a session. Changing anything needs a new session.
+
+    A session on Exness months may be created before all of its months are on this
+    computer. Until then ``dataset_content_hash`` is None and nothing may read its data;
+    when the last month arrives the fingerprints are recorded, once (see ``sessions``).
+    """
 
     mode: SessionMode
     symbol: str
     dataset_id: str
-    dataset_content_hash: str
+    dataset_content_hash: str | None
     instrument_spec_version: str
     bar_calendar: str
     start_date: dt.date
@@ -107,9 +128,19 @@ class SessionConfig(_Frozen):
     confirm_timeframe: Timeframe
     account: AccountConfig
     execution: ExecutionPolicy
+    #: For a session on monthly datasets: each month and its fingerprint, oldest first.
+    dataset_parts: list[DatasetPart] | None = None
+
+    @property
+    def data_ready(self) -> bool:
+        return self.dataset_content_hash is not None
 
     def config_hash(self) -> str:
-        canonical = json.dumps(self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+        data = self.model_dump(mode="json")
+        for key in _LATER_FIELDS:
+            if data.get(key) is None:
+                data.pop(key, None)
+        canonical = json.dumps(data, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canonical.encode()).hexdigest()
 
 

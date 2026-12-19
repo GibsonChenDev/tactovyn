@@ -36,15 +36,15 @@ npm ci
 npm run dev
 ```
 
-行情資料在畫面的「設定」頁下載，或用命令列：
+行情資料以「商品＋月份」為單位保存。建立回測時選日期，缺少的月份會自動下載；也可以在「設定」頁或用命令列預先下載（每個月一個資料集，已有的月份會跳過）：
 
 ```bash
 cd backend
 uv run tactovyn data download-exness --symbol EURUSD --first 2026-09 --last 2026-11
-uv run tactovyn data verify exness-eurusd-202609-202611
+uv run tactovyn data verify exness-eurusd-202610
 ```
 
-行情只供自用，不放進 repo 也不隨程式發行（`/data/` 已在 `.gitignore`）。資料集匯入後不可覆寫。匯入會拒絕 ask < bid、非正價格、不在最小跳動格點上的價格與時間重疊的來源檔；缺口只回報，不補值。合成資料（`tactovyn data seed-synthetic`）只給自動化測試用，畫面上會標示。
+行情只供自用，不放進 repo 也不隨程式發行（`/data/` 已在 `.gitignore`）。資料集匯入後不可覆寫；跨月的回測並排讀取各月資料，結果與一次匯入相同。匯入會拒絕 ask < bid、非正價格、不在最小跳動格點上的價格與時間重疊的來源檔；缺口只回報，不補值。合成資料（`tactovyn data seed-synthetic`）只給自動化測試用，畫面上會標示。
 
 本機試跑雲端後台：
 

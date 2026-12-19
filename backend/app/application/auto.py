@@ -26,8 +26,14 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.application import strategy as strategy_app
 from app.application import trading
-from app.application.errors import Conflict, NotFound
-from app.application.sessions import WARMUP_TARGET_BARS, get_session, session_config
+from app.application.errors import Conflict
+from app.application.sessions import (
+    WARMUP_TARGET_BARS,
+    complete_data,
+    get_session,
+    require_data,
+    session_config,
+)
 from app.domain.backtesting.config import SessionConfig
 from app.domain.backtesting.engine import Engine, OrderRejected
 from app.domain.backtesting.policy import PolicyRejected, intent_for
@@ -51,6 +57,9 @@ ACTIVE = ("QUEUED", "RUNNING")
 HEARTBEAT_TIMEOUT = dt.timedelta(seconds=45)
 #: How often a run reports progress and looks for a cancel request.
 CHECKPOINT_SECONDS = 0.5
+
+#: A run reads the bars of its period in pieces of this length (see ``simulate``).
+RUN_PIECE_MS = 28 * 24 * 3_600_000
 
 #: Called with the replay time reached; returns True when the run must stop.
 Checkpoint = Callable[[int], bool]
@@ -90,37 +99,42 @@ def simulate(
 
     events = strategy_app.feed(strategy, history(anchor_tf), history(confirm_tf))
 
-    def period(timeframe: Timeframe) -> dict[int, BarRow]:
+    def period(timeframe: Timeframe, after: int, until: int) -> dict[int, BarRow]:
         rows = store.read_bars_closed_between(
             config.dataset_id,
             timeframe,
-            after_utc_ms=start,
-            closed_by_utc_ms=end,
+            after_utc_ms=after,
+            closed_by_utc_ms=until,
         )
         return {row.close_utc_ms: row for row in rows}
 
-    anchor_bars, confirm_bars = period(anchor_tf), period(confirm_tf)
     result = RunResult(engine, {}, events)
     clock = start
     last_report = time.monotonic()
-    for close in sorted(anchor_bars.keys() | confirm_bars.keys()):
-        # 1. Everything that happened before this bar close reaches the account.
-        trading.feed_ticks(store, config, engine, clock, close)
-        clock = close
-        # 2. The bars that closed now reach the strategy, the anchor bar first.
-        anchor = [anchor_bars[close]] if close in anchor_bars else []
-        confirm = [confirm_bars[close]] if close in confirm_bars else []
-        reported = strategy_app.feed(strategy, anchor, confirm)
-        events += reported
-        # 3. Each signal becomes at most one order, on the quote known at this moment.
-        for event in reported:
-            if event.type == "SIGNAL_READY":
-                engine.account.last_quote = trading.quote_at(store, config, close)
-                result.intents.append(_place(session_id, engine, config, event, close))
-        if time.monotonic() - last_report >= CHECKPOINT_SECONDS:
-            last_report = time.monotonic()
-            if checkpoint(clock):
-                raise RunCancelled
+    # Bars are read a piece at a time, so a run over years holds no more than a month
+    # of them. The pieces only bound memory: every bar close is handled the same way.
+    for piece_start in range(start, end, RUN_PIECE_MS):
+        piece_end = min(piece_start + RUN_PIECE_MS, end)
+        anchor_bars = period(anchor_tf, piece_start, piece_end)
+        confirm_bars = period(confirm_tf, piece_start, piece_end)
+        for close in sorted(anchor_bars.keys() | confirm_bars.keys()):
+            # 1. Everything that happened before this bar close reaches the account.
+            trading.feed_ticks(store, config, engine, clock, close)
+            clock = close
+            # 2. The bars that closed now reach the strategy, the anchor bar first.
+            anchor = [anchor_bars[close]] if close in anchor_bars else []
+            confirm = [confirm_bars[close]] if close in confirm_bars else []
+            reported = strategy_app.feed(strategy, anchor, confirm)
+            events += reported
+            # 3. Each signal becomes at most one order, on the quote known at this moment.
+            for event in reported:
+                if event.type == "SIGNAL_READY":
+                    engine.account.last_quote = trading.quote_at(store, config, close)
+                    result.intents.append(_place(session_id, engine, config, event, close))
+            if time.monotonic() - last_report >= CHECKPOINT_SECONDS:
+                last_report = time.monotonic()
+                if checkpoint(clock):
+                    raise RunCancelled
     trading.feed_ticks(store, config, engine, clock, end)
     engine.finish(end)
     engine.account.last_quote = trading.quote_at(store, config, end)
@@ -183,12 +197,14 @@ def queue_run(
     """Ask for the session to be run. Asking again while it is queued or running changes
     nothing; a cancelled or failed run is queued again as a new attempt."""
     session = _auto_session(db, owner, session_id)
+    complete_data(db, store, session)
     config = session_config(session)
-    manifest = store.get_dataset(config.dataset_id)
-    if manifest is None:
-        raise NotFound("這個回測使用的資料集已不存在。", code="DATASET_MISSING")
-    if manifest.content_hash() != config.dataset_content_hash:
-        raise Conflict("行情資料在建立回測之後有變動，無法執行。", code="DATASET_CHANGED")
+    # A session whose months are still downloading is queued too: the worker leaves it
+    # alone until the last month has arrived and its fingerprints are recorded.
+    if config.data_ready:
+        manifest = require_data(config, store)
+        if manifest.content_hash() != config.dataset_content_hash:
+            raise Conflict("行情資料在建立回測之後有變動，無法執行。", code="DATASET_CHANGED")
     job = db.get(AutoJob, session.id)
     if job is None:
         job = AutoJob(session_id=session.id, state="QUEUED", progress_utc_ms=config.start_utc_ms)
@@ -311,14 +327,23 @@ class Worker:
             return len(stale)
 
     def claim(self) -> str | None:
+        """The oldest queued run whose data is all here; runs still waiting for months
+        stay queued without holding up the ones behind them."""
         with self._sessions() as db:
-            candidate = db.scalar(
+            candidate = None
+            for session_id in db.scalars(
                 select(AutoJob.session_id)
                 .where(AutoJob.state == "QUEUED")
                 .order_by(AutoJob.queued_at, AutoJob.session_id)
-                .limit(1)
-            )
+            ):
+                session = db.get(BacktestSession, session_id)
+                if session is not None and (
+                    session_config(session).data_ready or complete_data(db, self._store, session)
+                ):
+                    candidate = session_id
+                    break
             if candidate is None:
+                db.commit()  # keep fingerprints recorded on the way
                 return None
             now = utcnow()
             claimed = db.execute(

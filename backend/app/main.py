@@ -30,7 +30,8 @@ from app.api.routes import (
 from app.application import accounts
 from app.application.auto import Worker
 from app.application.errors import AppError
-from app.application.market_data import DownloadManager
+from app.application.market_data import MonthFetcher
+from app.application.sessions import complete_waiting, resume_waiting
 from app.application.updates import Updater
 from app.build_info import UPDATE_REPO
 from app.config import Settings, get_settings
@@ -105,15 +106,18 @@ def _desktop(app: FastAPI, settings: Settings) -> None:
     """Backtests on this computer, owned by its single local user."""
     app.state.market_store = MarketDataStore(settings.market_data_dir)
     app.state.cloud_transport = cloud_client.http_transport
-    if settings.data_download:
-        app.state.download_manager = DownloadManager(
-            app.state.market_store,
-            settings.market_data_dir,
-            settings.data_dir / "raw" / "exness",
-        )
     with app.state.session_factory() as db:
         ensure_local_user(db)
         db.commit()
+    if settings.data_download:
+        store, factory = app.state.market_store, app.state.session_factory
+        app.state.month_fetcher = MonthFetcher(
+            store,
+            settings.market_data_dir,
+            settings.data_dir / "raw" / "exness",
+            on_month_ready=lambda _symbol, _month: complete_waiting(factory, store),
+        )
+        resume_waiting(factory, store, app.state.month_fetcher)
     if settings.auto_worker:
         app.state.auto_worker = Worker(app.state.session_factory, app.state.market_store)
         app.state.auto_worker.start()

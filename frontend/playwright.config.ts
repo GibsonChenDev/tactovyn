@@ -39,7 +39,8 @@ export default defineConfig({
       command: `rm -rf ${APP_DIR} && uv run tactovyn data seed-synthetic --out ${MARKET_DIR} && uv run uvicorn app.main:app --port ${API_PORT}`,
       cwd: '../backend',
       url: `http://127.0.0.1:${API_PORT}/healthz`,
-      env: { TACTOVYN_MARKET_DATA_DIR: MARKET_DIR, TACTOVYN_DATA_DIR: APP_DIR },
+      // Downloads off: no test may reach Exness, and forms then default to the seeded data.
+      env: { TACTOVYN_MARKET_DATA_DIR: MARKET_DIR, TACTOVYN_DATA_DIR: APP_DIR, TACTOVYN_DATA_DOWNLOAD: 'false' },
       reuseExistingServer: false,
       timeout: 120_000,
     },

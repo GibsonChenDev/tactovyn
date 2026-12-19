@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.application import commands
 from app.application.errors import Invalid
-from app.application.sessions import get_session, session_config
+from app.application.sessions import get_session, require_data, session_config
 from app.domain.backtesting.config import SessionConfig
 from app.domain.backtesting.engine import (
     Account,
@@ -271,7 +271,9 @@ def _view(
 
 def view(db: Session, store: MarketDataStore, owner: User, session_id: str) -> TradingView:
     session = get_session(db, owner, session_id)
-    return _view(db, store, session, session_config(session))
+    config = session_config(session)
+    require_data(config, store)
+    return _view(db, store, session, config)
 
 
 def view_of(

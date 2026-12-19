@@ -16,7 +16,8 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.application.errors import Conflict, NotFound
+from app.application.errors import Conflict
+from app.application.sessions import require_data
 from app.domain.backtesting.config import SessionConfig
 from app.infrastructure.db.models import BacktestSession, SessionEvent
 from app.infrastructure.marketdata.reader import MarketDataStore
@@ -48,9 +49,7 @@ def require_open_manual_session(
         raise Conflict("只有人工回放可以這樣操作。", code="NOT_A_MANUAL_SESSION")
     if session.state == "COMPLETED":
         raise Conflict("這個回測已經到達迄日。", code="SESSION_COMPLETED")
-    manifest = store.get_dataset(config.dataset_id)
-    if manifest is None:
-        raise NotFound("這個回測使用的資料集已不存在。", code="DATASET_MISSING")
+    manifest = require_data(config, store)
     if manifest.content_hash() != config.dataset_content_hash:
         # Continuing on different data would mix two histories in one result.
         raise Conflict("行情資料在建立回測之後有變動，無法繼續。", code="DATASET_CHANGED")

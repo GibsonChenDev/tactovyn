@@ -1,4 +1,8 @@
-"""Read-only access to imported datasets (DuckDB over Parquet)."""
+"""Read-only access to imported datasets (DuckDB over Parquet).
+
+A dataset id names either one imported dataset or a series of monthly datasets
+(see ``monthly.py``); every read below works the same on both.
+"""
 
 from __future__ import annotations
 
@@ -16,6 +20,11 @@ from app.infrastructure.marketdata.manifest import (
     MANIFEST_FILENAME,
     DatasetManifest,
     load_manifest,
+)
+from app.infrastructure.marketdata.monthly import (
+    SPAN_SLACK_MS,
+    compose_manifest,
+    parse_series_id,
 )
 
 
@@ -58,6 +67,31 @@ class _BlockRef:
     group: int
     min_utc_ms: int
     max_utc_ms: int
+    #: Added to the stored ``seq``: a later month of a series numbers on from the earlier.
+    seq_offset: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class _Part:
+    """One imported dataset that a dataset id reads from."""
+
+    directory: Path
+    manifest: DatasetManifest
+    seq_offset: int
+
+    def spans(self, lo_ms: int | None, hi_ms: int | None) -> bool:
+        """Whether this part can hold a bar or tick between ``lo_ms`` and ``hi_ms``."""
+        first = self.manifest.coverage.first_tick_utc_ms - SPAN_SLACK_MS
+        last = self.manifest.coverage.last_tick_utc_ms + SPAN_SLACK_MS
+        return (lo_ms is None or last >= lo_ms) and (hi_ms is None or first <= hi_ms)
+
+
+@dataclass(frozen=True, slots=True)
+class _Series:
+    manifest: DatasetManifest
+    parts: list[_Part]
+    #: Unexpected gaps across a month boundary: bars they overlap are INCOMPLETE.
+    seam_gaps: list[tuple[int, int]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +119,7 @@ class MarketDataStore:
         self._tick_lock = threading.Lock()
         self._tick_indexes: dict[str, list[_BlockRef]] = {}
         self._tick_blocks: dict[tuple[Path, int], _TickBlock] = {}
+        self._series: dict[str, _Series] = {}
         if root.is_dir():
             for manifest_path in sorted(root.glob(f"*/{MANIFEST_FILENAME}")):
                 manifest = load_manifest(manifest_path.parent)
@@ -97,10 +132,130 @@ class MarketDataStore:
         return manifest
 
     def list_datasets(self, symbol: str | None = None) -> list[DatasetManifest]:
+        """Imported datasets (including each month); series are not listed."""
         return [m for m in list(self._manifests.values()) if symbol is None or m.symbol == symbol]
 
+    def has_dataset(self, dataset_id: str) -> bool:
+        """Whether one imported dataset exists (reloading it if another process wrote it)."""
+        return self._imported(dataset_id) is not None
+
     def get_dataset(self, dataset_id: str) -> DatasetManifest | None:
-        return self._manifests.get(dataset_id)
+        """An imported dataset, or a series whose months are all present."""
+        manifest = self._imported(dataset_id)
+        if manifest is not None:
+            return manifest
+        series = self._series_of(dataset_id)
+        return series.manifest if series else None
+
+    def dataset_parts(self, dataset_id: str) -> list[DatasetManifest]:
+        """The imported datasets a dataset id reads: itself, or the months of a series."""
+        return [part.manifest for part in self._parts(dataset_id)]
+
+    def _imported(self, dataset_id: str) -> DatasetManifest | None:
+        manifest = self._manifests.get(dataset_id)
+        # Another process (the command line, a separate worker) may have imported it.
+        if (
+            manifest is None
+            and "@" not in dataset_id
+            and "/" not in dataset_id
+            and (self._root / dataset_id / MANIFEST_FILENAME).is_file()
+        ):
+            manifest = self.add_dataset(dataset_id)
+        return manifest
+
+    def _series_of(self, dataset_id: str) -> _Series | None:
+        cached = self._series.get(dataset_id)
+        if cached is not None:
+            return cached
+        ref = parse_series_id(dataset_id)
+        if ref is None:
+            return None
+        manifests = [self._imported(part_id) for part_id in ref.part_ids]
+        if any(m is None for m in manifests):
+            return None
+        months = [m for m in manifests if m is not None]
+        manifest = compose_manifest(dataset_id, ref, months)
+        parts: list[_Part] = []
+        offset = 0
+        for month in months:
+            parts.append(_Part(self._root / month.id, month, offset))
+            offset += month.quality.tick_count
+        inner = {(g.start_utc_ms, g.end_utc_ms) for m in months for g in m.gaps}
+        seams = [
+            (g.start_utc_ms, g.end_utc_ms)
+            for g in manifest.gaps
+            if g.kind == "unexpected" and (g.start_utc_ms, g.end_utc_ms) not in inner
+        ]
+        series = _Series(manifest, parts, seams)
+        with self._tick_lock:
+            self._series[dataset_id] = series
+        return series
+
+    def _parts(self, dataset_id: str) -> list[_Part]:
+        manifest = self._imported(dataset_id)
+        if manifest is not None:
+            return [_Part(self._root / dataset_id, manifest, 0)]
+        series = self._series_of(dataset_id)
+        if series is None:
+            raise KeyError(dataset_id)
+        return series.parts
+
+    def _seams(self, dataset_id: str) -> list[tuple[int, int]]:
+        series = self._series.get(dataset_id)
+        return series.seam_gaps if series else []
+
+    def _bars_source(
+        self,
+        dataset_id: str,
+        timeframe: Timeframe,
+        lo_ms: int | None = None,
+        hi_ms: int | None = None,
+    ) -> tuple[str, list[object]]:
+        """A SQL relation of the dataset's bars of ``timeframe`` and its parameters.
+
+        Only months that can hold a bar between ``lo_ms`` and ``hi_ms`` are read. A weekly
+        bar split across two months is joined from its halves, in month order.
+        """
+        parts = self._parts(dataset_id)
+        chosen = [p for p in parts if p.spans(lo_ms, hi_ms)] or parts[:1]
+        paths = [
+            str(p.directory / "bars" / f"timeframe={timeframe.value}" / "bars.parquet")
+            for p in chosen
+        ]
+        if len(paths) == 1:
+            return "read_parquet(?)", [paths[0]]
+        if timeframe is not Timeframe.W1:
+            return "read_parquet(?)", [paths]
+        return (
+            "(SELECT open_utc_ms, any_value(close_utc_ms) AS close_utc_ms, "
+            "arg_min(open, filename) AS open, max(high) AS high, min(low) AS low, "
+            "arg_max(close, filename) AS close, sum(tick_count)::BIGINT AS tick_count, "
+            "CASE WHEN bool_or(status = 'INCOMPLETE') THEN 'INCOMPLETE' ELSE 'COMPLETE' END "
+            "AS status FROM read_parquet(?, filename = true) GROUP BY open_utc_ms)",
+            [paths],
+        )
+
+    def _rows(self, dataset_id: str, rows: list[tuple[object, ...]]) -> list[BarRow]:
+        seams = self._seams(dataset_id)
+        bars = [BarRow(*row) for row in rows]  # type: ignore[arg-type]
+        if not seams:
+            return bars
+        return [
+            BarRow(
+                bar.open_utc_ms,
+                bar.close_utc_ms,
+                bar.open,
+                bar.high,
+                bar.low,
+                bar.close,
+                bar.tick_count,
+                "INCOMPLETE",
+            )
+            if bar.status == "COMPLETE"
+            and any(bar.open_utc_ms < end and bar.close_utc_ms > start for start, end in seams)
+            else bar
+            for bar in bars
+        ]
 
     def read_bars(
         self,
@@ -117,9 +272,11 @@ class MarketDataStore:
         ``closed_by_utc_ms`` keeps only bars that have fully closed by that instant:
         it is how a replay cursor hides everything that has not happened yet.
         """
-        path = self._bars_path(dataset_id, timeframe)
+        bounds = [b for b in (before_utc_ms, closed_by_utc_ms) if b is not None]
+        source, params = self._bars_source(
+            dataset_id, timeframe, None, min(bounds) if bounds else None
+        )
         conditions: list[str] = []
-        params: list[object] = [str(path)]
         if before_utc_ms is not None:
             conditions.append("open_utc_ms < ?")
             params.append(before_utc_ms)
@@ -132,21 +289,19 @@ class MarketDataStore:
             self._db.cursor()
             .execute(
                 "SELECT open_utc_ms, close_utc_ms, open, high, low, close, tick_count, status "
-                f"FROM read_parquet(?) {where} ORDER BY open_utc_ms DESC LIMIT ?",
+                f"FROM {source} {where} ORDER BY open_utc_ms DESC LIMIT ?",
                 params,
             )
             .fetchall()
         )
-        return [BarRow(*row) for row in reversed(rows)]
+        return self._rows(dataset_id, list(reversed(rows)))
 
     def count_bars_closed_by(self, dataset_id: str, timeframe: Timeframe, utc_ms: int) -> int:
         """Number of bars fully closed by ``utc_ms`` (used to report available warm-up)."""
+        source, params = self._bars_source(dataset_id, timeframe, None, utc_ms)
         row = (
             self._db.cursor()
-            .execute(
-                "SELECT count(*) FROM read_parquet(?) WHERE close_utc_ms <= ?",
-                [str(self._bars_path(dataset_id, timeframe)), utc_ms],
-            )
+            .execute(f"SELECT count(*) FROM {source} WHERE close_utc_ms <= ?", [*params, utc_ms])
             .fetchone()
         )
         return int(row[0]) if row else 0
@@ -164,12 +319,13 @@ class MarketDataStore:
         the cursor, and it reveals no price. Closed-market periods have no bars, so a
         step never stops inside a weekend.
         """
+        source, params = self._bars_source(dataset_id, timeframe, after_utc_ms, None)
         rows = (
             self._db.cursor()
             .execute(
-                "SELECT close_utc_ms FROM read_parquet(?) WHERE close_utc_ms > ? "
+                f"SELECT close_utc_ms FROM {source} WHERE close_utc_ms > ? "
                 "ORDER BY close_utc_ms LIMIT ?",
-                [str(self._bars_path(dataset_id, timeframe)), after_utc_ms, count],
+                [*params, after_utc_ms, count],
             )
             .fetchall()
         )
@@ -184,17 +340,18 @@ class MarketDataStore:
         closed_by_utc_ms: int,
     ) -> list[BarRow]:
         """Bars whose close time is in ``(after_utc_ms, closed_by_utc_ms]``, oldest first."""
+        source, params = self._bars_source(dataset_id, timeframe, after_utc_ms, closed_by_utc_ms)
         rows = (
             self._db.cursor()
             .execute(
                 "SELECT open_utc_ms, close_utc_ms, open, high, low, close, tick_count, status "
-                "FROM read_parquet(?) WHERE close_utc_ms > ? AND close_utc_ms <= ? "
+                f"FROM {source} WHERE close_utc_ms > ? AND close_utc_ms <= ? "
                 "ORDER BY open_utc_ms",
-                [str(self._bars_path(dataset_id, timeframe)), after_utc_ms, closed_by_utc_ms],
+                [*params, after_utc_ms, closed_by_utc_ms],
             )
             .fetchall()
         )
-        return [BarRow(*row) for row in rows]
+        return self._rows(dataset_id, rows)
 
     def read_partial_bar(
         self, dataset_id: str, timeframe: Timeframe, cursor_utc_ms: int
@@ -209,13 +366,14 @@ class MarketDataStore:
         bucket_open = bucket_open_ms(cursor_utc_ms, timeframe)
         if bucket_open == cursor_utc_ms or timeframe is Timeframe.M1:
             return None
+        source, params = self._bars_source(dataset_id, Timeframe.M1, bucket_open, cursor_utc_ms)
         row = (
             self._db.cursor()
             .execute(
                 "SELECT arg_min(open, open_utc_ms), max(high), min(low), "
                 "arg_max(close, open_utc_ms), sum(tick_count), count(*) "
-                "FROM read_parquet(?) WHERE open_utc_ms >= ? AND close_utc_ms <= ?",
-                [str(self._bars_path(dataset_id, Timeframe.M1)), bucket_open, cursor_utc_ms],
+                f"FROM {source} WHERE open_utc_ms >= ? AND close_utc_ms <= ?",
+                [*params, bucket_open, cursor_utc_ms],
             )
             .fetchone()
         )
@@ -246,7 +404,10 @@ class MarketDataStore:
             lo = int(np.searchsorted(block.ts_utc_ms, from_utc_ms, side="left"))
             hi = int(np.searchsorted(block.ts_utc_ms, before_utc_ms, side="left"))
             if hi > lo:
-                parts.append(block.slice(lo, hi))
+                part = block.slice(lo, hi)
+                if ref.seq_offset:
+                    part = _TickBlock(part.ts_utc_ms, part.seq + ref.seq_offset, part.bid, part.ask)
+                parts.append(part)
         if not parts:
             empty = np.empty(0, dtype=np.int64)
             return TickBatch(empty, empty, empty, empty)
@@ -266,7 +427,10 @@ class MarketDataStore:
             i = int(np.searchsorted(block.ts_utc_ms, utc_ms, side="left")) - 1
             if i >= 0:
                 return TickRow(
-                    int(block.ts_utc_ms[i]), int(block.seq[i]), int(block.bid[i]), int(block.ask[i])
+                    int(block.ts_utc_ms[i]),
+                    int(block.seq[i]) + ref.seq_offset,
+                    int(block.bid[i]),
+                    int(block.ask[i]),
                 )
         return None
 
@@ -275,24 +439,27 @@ class MarketDataStore:
 
         Built once from the Parquet footers. The importer writes ticks sorted by
         (time, source sequence), so the row groups are in order and do not overlap
-        except on equal timestamps.
+        except on equal timestamps; the months of a series do not overlap at all.
         """
         with self._tick_lock:
             index = self._tick_indexes.get(dataset_id)
-            if index is None:
-                if dataset_id not in self._manifests:
-                    raise KeyError(dataset_id)
-                index = []
-                files = sorted((self._root / dataset_id / "ticks").glob("*/*/ticks.parquet"))
-                for path in files:
-                    metadata = pq.ParquetFile(path).metadata
-                    column = metadata.schema.to_arrow_schema().get_field_index("ts_utc_ms")
-                    for group in range(metadata.num_row_groups):
-                        stats = metadata.row_group(group).column(column).statistics
-                        index.append(_BlockRef(path, group, int(stats.min), int(stats.max)))
-                index.sort(key=lambda ref: (ref.min_utc_ms, ref.max_utc_ms))
-                self._tick_indexes[dataset_id] = index
+        if index is not None:
             return index
+        parts = self._parts(dataset_id)
+        index = []
+        for part in parts:
+            for path in sorted((part.directory / "ticks").glob("*/*/ticks.parquet")):
+                metadata = pq.ParquetFile(path).metadata
+                column = metadata.schema.to_arrow_schema().get_field_index("ts_utc_ms")
+                for group in range(metadata.num_row_groups):
+                    stats = metadata.row_group(group).column(column).statistics
+                    index.append(
+                        _BlockRef(path, group, int(stats.min), int(stats.max), part.seq_offset)
+                    )
+        index.sort(key=lambda ref: (ref.min_utc_ms, ref.max_utc_ms))
+        with self._tick_lock:
+            self._tick_indexes[dataset_id] = index
+        return index
 
     def _tick_block(self, ref: _BlockRef) -> _TickBlock:
         """One decoded row group. A few are kept, because replay reads the same stretch
@@ -311,8 +478,3 @@ class MarketDataStore:
             while len(self._tick_blocks) > _TICK_BLOCKS_KEPT:
                 self._tick_blocks.pop(next(iter(self._tick_blocks)))
             return block
-
-    def _bars_path(self, dataset_id: str, timeframe: Timeframe) -> Path:
-        if dataset_id not in self._manifests:
-            raise KeyError(dataset_id)
-        return self._root / dataset_id / "bars" / f"timeframe={timeframe.value}" / "bars.parquet"

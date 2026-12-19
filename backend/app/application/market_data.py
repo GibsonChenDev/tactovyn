@@ -1,122 +1,173 @@
-"""Getting market data onto this computer: download Exness months and import them.
+"""Getting market data onto this computer: Exness months, each downloaded and imported once.
 
-The command line and the in-app download run the same function. The data is the user's
-own copy for research; it is never bundled with or sent anywhere by the application.
+Exness publishes one archive per symbol and UTC month, and that is the unit of storage
+too: every month becomes its own immutable dataset (``exness-eurusd-202610``) that any
+number of backtests share. Importing one month at a time is what bounds memory: the
+importer holds one month of ticks while it sorts, checks and writes them (about 1.1 GB
+for a busy month of XAUUSD, measured), however long the backtest is.
+
+The command line, the settings page and backtest creation all go through the same
+function. The data is the user's own copy for research; it is never bundled with or sent
+anywhere by the application.
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import logging
 import threading
-import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
-from app.application.errors import Conflict, Invalid
+from app.application.errors import Invalid
+from app.application.sessions import exness_prefix
 from app.domain.market.instrument import SUPPORTED_SYMBOLS
-from app.infrastructure.marketdata.exness import DownloadError, download_month, month_range
+from app.infrastructure.marketdata.exness import DownloadError, archive_name, download_month
 from app.infrastructure.marketdata.importer import DatasetImportError, ImportRequest, import_dataset
 from app.infrastructure.marketdata.manifest import DatasetManifest
+from app.infrastructure.marketdata.monthly import (
+    Month,
+    month_dataset_id,
+    month_range,
+    month_text,
+)
 from app.infrastructure.marketdata.reader import MarketDataStore
 
-Month = tuple[int, int]
-#: The importer holds a dataset's ticks in memory while it sorts, checks and writes them.
-#: Measured: three months of XAUUSD (20.9 million ticks) peak at about 1.9 GB; EURUSD is
-#: several times smaller. Six months of gold is therefore roughly 4 GB (not measured).
-MAX_MONTHS = 6
-FIRST_YEAR = 2015
+log = logging.getLogger(__name__)
+
+#: Exness' archive starts in 2015 for the supported symbols.
+FIRST_MONTH: Month = (2015, 1)
+#: How many queued months may be downloaded ahead of the one being imported. Download and
+#: import take about as long as each other, so overlapping them nearly halves the wait.
+DOWNLOAD_AHEAD = 2
 
 Phase = Literal["DOWNLOADING", "IMPORTING"]
 
 
+def exness_month_id(symbol: str, month: Month) -> str:
+    return month_dataset_id(exness_prefix(symbol), month)
+
+
+def check_months(symbol: str, first: Month, last: Month, today: dt.date) -> list[Month]:
+    """The months ``first``..``last``; raises when Exness cannot have them."""
+    if symbol not in SUPPORTED_SYMBOLS:
+        raise Invalid(f"不支援的商品：{symbol}。", code="UNSUPPORTED_SYMBOL")
+    for year, month in (first, last):
+        if not (FIRST_MONTH[0] <= year <= 2100 and 1 <= month <= 12):
+            raise Invalid("月份格式不正確。", code="INVALID_MONTH")
+    if first > last:
+        raise Invalid("起始月份不能晚於結束月份。", code="INVALID_MONTH_RANGE")
+    if last >= (today.year, today.month):
+        raise Invalid("Exness 只提供已經結束的月份，請選到上個月為止。", code="MONTH_NOT_COMPLETE")
+    return month_range(first, last)
+
+
+def import_exness_month(
+    *,
+    symbol: str,
+    month: Month,
+    raw_dir: Path,
+    market_root: Path,
+    on_progress: Callable[[int, int | None], None] | None = None,
+    opener: Callable[..., object] | None = None,
+) -> DatasetManifest:
+    """Download (unless already downloaded) and import one month as its own dataset.
+
+    The archive is deleted once the month is imported: the dataset is the kept copy and
+    its manifest records the archive's hash. Raises DownloadError or DatasetImportError.
+    """
+    raw = fetch_archive(symbol, month, raw_dir, on_progress=on_progress, opener=opener)
+    return import_archive(symbol, month, raw, market_root)
+
+
+def fetch_archive(
+    symbol: str,
+    month: Month,
+    raw_dir: Path,
+    *,
+    on_progress: Callable[[int, int | None], None] | None = None,
+    opener: Callable[..., object] | None = None,
+) -> Path:
+    extra: dict[str, Any] = {"opener": opener} if opener else {}
+    return download_month(symbol, *month, raw_dir, on_progress=on_progress, **extra)
+
+
+def import_archive(symbol: str, month: Month, raw: Path, market_root: Path) -> DatasetManifest:
+    try:
+        manifest = import_dataset(
+            ImportRequest(
+                dataset_id=exness_month_id(symbol, month),
+                label=f"Exness {symbol} {month_text(month)}",
+                symbol=symbol,
+                provider="Exness",
+                quote_group="ticks.ex2archive.com public archive (quote group not stated)",
+                synthetic=False,
+                permission_status="UNVERIFIED",
+                source_files=(raw,),
+                output_root=market_root,
+                month=month,
+                notes=(
+                    "Downloaded from Exness' public tick-history archive for own research use.",
+                    "Exness describes this data as indicative; not tied to one trading server.",
+                ),
+            )
+        )
+    except DatasetImportError:
+        # A damaged download must not be reused by the next attempt.
+        raw.unlink(missing_ok=True)
+        raise
+    raw.unlink(missing_ok=True)
+    return manifest
+
+
+# ----------------------------------------------------------------------- fetcher
+
+Key = tuple[str, Month]
+MonthState = Literal["READY", "QUEUED", "DOWNLOADING", "IMPORTING", "FAILED", "MISSING"]
+
+
 @dataclass(frozen=True, slots=True)
-class Progress:
+class Activity:
+    """What the fetcher is doing with one month right now."""
+
     phase: Phase
-    #: 1-based month being downloaded, of ``months`` in all.
-    month_index: int
-    months: int
+    symbol: str
     month: Month
     bytes_done: int = 0
     bytes_total: int | None = None
 
 
-def exness_dataset_id(symbol: str, first: Month, last: Month) -> str:
-    start = f"exness-{symbol.lower()}-{first[0]}{first[1]:02d}"
-    return start if first == last else f"{start}-{last[0]}{last[1]:02d}"
-
-
-def month_text(month: Month) -> str:
-    return f"{month[0]}-{month[1]:02d}"
-
-
-def import_exness(
-    *,
-    symbol: str,
-    first: Month,
-    last: Month,
-    raw_dir: Path,
-    market_root: Path,
-    on_progress: Callable[[Progress], None] | None = None,
-    opener: Callable[..., object] | None = None,
-) -> DatasetManifest:
-    """Download ``first``..``last`` (inclusive) and import them as one immutable dataset.
-    Months already downloaded are reused. Raises DownloadError or DatasetImportError."""
-    months = month_range(first, last)
-    notify = on_progress or (lambda _progress: None)
-    extra: dict[str, Any] = {"opener": opener} if opener else {}
-    files = []
-    for index, (year, month) in enumerate(months, start=1):
-        base = Progress("DOWNLOADING", index, len(months), (year, month))
-        notify(base)
-
-        def report(done: int, total: int | None, base: Progress = base) -> None:
-            notify(replace(base, bytes_done=done, bytes_total=total))
-
-        files.append(download_month(symbol, year, month, raw_dir, on_progress=report, **extra))
-    notify(Progress("IMPORTING", len(months), len(months), months[-1]))
-    label = f"Exness {symbol} {month_text(first)}"
-    return import_dataset(
-        ImportRequest(
-            dataset_id=exness_dataset_id(symbol, first, last),
-            label=label if first == last else f"{label} – {month_text(last)}",
-            symbol=symbol,
-            provider="Exness",
-            quote_group="ticks.ex2archive.com public archive (quote group not stated)",
-            synthetic=False,
-            permission_status="UNVERIFIED",
-            source_files=tuple(files),
-            output_root=market_root,
-            notes=(
-                "Downloaded from Exness' public tick-history archive for own research use.",
-                "Exness describes this data as indicative; not tied to one trading server.",
-            ),
-        )
-    )
-
-
-JobState = Literal["RUNNING", "COMPLETED", "FAILED"]
-
-
-@dataclass(slots=True)
-class DownloadJob:
-    id: str
+@dataclass(frozen=True, slots=True)
+class Failure:
     symbol: str
-    first: Month
-    last: Month
-    dataset_id: str
-    state: JobState = "RUNNING"
-    progress: Progress | None = None
-    error: str | None = None
-    started_at: dt.datetime = field(default_factory=lambda: dt.datetime.now(dt.UTC))
-    finished_at: dt.datetime | None = None
+    month: Month
+    error: str
+    at: dt.datetime
 
 
-class DownloadManager:
-    """One download at a time, in a background thread of this process. The job is kept in
-    memory only: after a restart nothing is half-imported (the importer writes a dataset
-    all at once) and finished monthly files are reused, so the user simply starts again."""
+@dataclass(frozen=True, slots=True)
+class FetchStatus:
+    downloading: Activity | None
+    importing: Activity | None
+    #: Months still to fetch, in the order they will be fetched (the active ones included).
+    queued: list[Key]
+    failed: list[Failure]
+    #: Months that finished since the program started, most recent last.
+    finished: list[Key] = field(default_factory=list)
+
+
+class MonthFetcher:
+    """Downloads and imports Exness months in the background, one import at a time.
+
+    Months are queued in the order they are needed; asking for a month that is already
+    stored, queued or in progress changes nothing, so backtests that need the same month
+    share one download. A month that fails stays failed (with its message) until it is
+    asked for again. The queue lives in memory only: on start the application asks again
+    for every month a waiting backtest still needs, and a month is either fully imported
+    or absent, never half-written.
+    """
 
     def __init__(
         self,
@@ -126,85 +177,217 @@ class DownloadManager:
         *,
         opener: Callable[..., object] | None = None,
         today: Callable[[], dt.date] = lambda: dt.datetime.now(dt.UTC).date(),
+        on_month_ready: Callable[[str, Month], object] | None = None,
     ) -> None:
         self._store = store
         self._market_root = market_root
         self._raw_dir = raw_dir
         self._opener = opener
-        self._today = today
-        self._lock = threading.Lock()
-        self._job: DownloadJob | None = None
-        self._thread: threading.Thread | None = None
+        self.today = today
+        self.on_month_ready = on_month_ready
+        self._lock = threading.Condition()
+        self._queue: list[Key] = []
+        self._downloaded: set[Key] = set()
+        self._downloading: Activity | None = None
+        self._importing: Activity | None = None
+        self._failed: dict[Key, Failure] = {}
+        self._finished: list[Key] = []
+        self._stop = False
+        self._threads: list[threading.Thread] = []
+
+    # -- asking -------------------------------------------------------------------
+
+    def is_stored(self, symbol: str, month: Month) -> bool:
+        return self._store.has_dataset(exness_month_id(symbol, month))
+
+    def request(self, symbol: str, months: Iterable[Month], *, first: bool = False) -> list[Month]:
+        """Queue the months that are not stored yet, keeping the given order. ``first``
+        puts them ahead of months queued earlier. Returns the months that were queued."""
+        wanted = [m for m in dict.fromkeys(months) if not self.is_stored(symbol, m)]
+        with self._lock:
+            added: list[Key] = []
+            for month in wanted:
+                key = (symbol, month)
+                self._failed.pop(key, None)
+                if key in self._queue:
+                    if first and not self._active(key):
+                        self._queue.remove(key)
+                        added.append(key)
+                    continue
+                added.append(key)
+            if first:
+                active = [k for k in self._queue if self._active(k)]
+                rest = [k for k in self._queue if not self._active(k)]
+                self._queue = active + added + rest
+            else:
+                self._queue.extend(added)
+            self._lock.notify_all()
+            self._ensure_threads()
+            return [month for _, month in added]
+
+    def state_of(self, symbol: str, month: Month) -> MonthState:
+        if self.is_stored(symbol, month):
+            return "READY"
+        key = (symbol, month)
+        with self._lock:
+            if key in self._failed:
+                return "FAILED"
+            if self._importing and (self._importing.symbol, self._importing.month) == key:
+                return "IMPORTING"
+            if self._downloading and (self._downloading.symbol, self._downloading.month) == key:
+                return "DOWNLOADING"
+            return "QUEUED" if key in self._queue else "MISSING"
+
+    def failure(self, symbol: str, month: Month) -> Failure | None:
+        with self._lock:
+            return self._failed.get((symbol, month))
+
+    def activity(self, symbol: str, month: Month) -> Activity | None:
+        with self._lock:
+            for activity in (self._importing, self._downloading):
+                if activity and (activity.symbol, activity.month) == (symbol, month):
+                    return activity
+        return None
+
+    def status(self) -> FetchStatus:
+        with self._lock:
+            return FetchStatus(
+                downloading=self._downloading,
+                importing=self._importing,
+                queued=list(self._queue),
+                failed=sorted(self._failed.values(), key=lambda f: f.at),
+                finished=list(self._finished[-50:]),
+            )
 
     @property
-    def job(self) -> DownloadJob | None:
-        """The running download, or the last one that ended."""
-        return self._job
-
-    def check(self, symbol: str, first: Month, last: Month) -> str:
-        """The dataset id the request would create; raises when it cannot be done."""
-        if symbol not in SUPPORTED_SYMBOLS:
-            raise Invalid(f"不支援的商品：{symbol}。", code="UNSUPPORTED_SYMBOL")
-        for year, month in (first, last):
-            if not (FIRST_YEAR <= year <= 2100 and 1 <= month <= 12):
-                raise Invalid("月份格式不正確。", code="INVALID_MONTH")
-        if first > last:
-            raise Invalid("起始月份不能晚於結束月份。", code="INVALID_MONTH_RANGE")
-        today = self._today()
-        if last >= (today.year, today.month):
-            raise Invalid(
-                "Exness 只提供已經結束的月份，請選到上個月為止。", code="MONTH_NOT_COMPLETE"
-            )
-        if len(month_range(first, last)) > MAX_MONTHS:
-            raise Invalid(
-                f"一次最多下載 {MAX_MONTHS} 個月；更長的期間請分成幾次。", code="TOO_MANY_MONTHS"
-            )
-        dataset_id = exness_dataset_id(symbol, first, last)
-        if (
-            self._store.get_dataset(dataset_id) is not None
-            or (self._market_root / dataset_id).exists()
-        ):
-            raise Conflict("這段期間的資料已經下載過了。", code="DATASET_EXISTS")
-        return dataset_id
-
-    def start(self, symbol: str, first: Month, last: Month) -> DownloadJob:
+    def busy(self) -> bool:
         with self._lock:
-            if self._job is not None and self._job.state == "RUNNING":
-                raise Conflict("已經有一個下載在進行中，請等它完成。", code="DOWNLOAD_RUNNING")
-            dataset_id = self.check(symbol, first, last)
-            job = DownloadJob(uuid.uuid4().hex, symbol, first, last, dataset_id)
-            self._job = job
-            self._thread = threading.Thread(
-                target=self._run, args=(job,), name="tactovyn-download", daemon=True
-            )
-            self._thread.start()
-            return job
+            return bool(self._queue)
 
-    def wait(self, timeout: float | None = None) -> None:
-        if self._thread is not None:
-            self._thread.join(timeout)
+    def wait_idle(self, timeout: float = 60) -> bool:
+        """Block until nothing is queued (for tests and the command line)."""
+        with self._lock:
+            return self._lock.wait_for(lambda: not self._queue, timeout)
 
-    def _run(self, job: DownloadJob) -> None:
-        def on_progress(progress: Progress) -> None:
-            job.progress = progress
+    def stop(self) -> None:
+        with self._lock:
+            self._stop = True
+            self._lock.notify_all()
 
-        try:
-            manifest = import_exness(
-                symbol=job.symbol,
-                first=job.first,
-                last=job.last,
-                raw_dir=self._raw_dir,
-                market_root=self._market_root,
-                on_progress=on_progress,
-                opener=self._opener,
-            )
-            self._store.add_dataset(manifest.id)
-            job.state = "COMPLETED"
-        except DownloadError as exc:
-            job.error, job.state = str(exc), "FAILED"
-        except DatasetImportError as exc:
-            job.error, job.state = f"下載的檔案無法匯入：{exc}", "FAILED"
-        except Exception as exc:  # the thread must always leave the job in an end state
-            job.error, job.state = f"發生未預期的錯誤：{type(exc).__name__}", "FAILED"
-        finally:
-            job.finished_at = dt.datetime.now(dt.UTC)
+    # -- working ------------------------------------------------------------------
+
+    def _active(self, key: Key) -> bool:
+        return any(
+            a is not None and (a.symbol, a.month) == key
+            for a in (self._downloading, self._importing)
+        )
+
+    def _ensure_threads(self) -> None:
+        if self._threads:
+            return
+        for target, name in (
+            (self._download_loop, "tactovyn-month-download"),
+            (self._import_loop, "tactovyn-month-import"),
+        ):
+            thread = threading.Thread(target=target, name=name, daemon=True)
+            thread.start()
+            self._threads.append(thread)
+
+    def _next_download(self) -> Key | None:
+        for key in self._queue[:DOWNLOAD_AHEAD]:
+            if key not in self._downloaded and not self._active(key):
+                return key
+        return None
+
+    def _next_import(self) -> Key | None:
+        for key in self._queue:
+            if key in self._downloaded:
+                return key
+            if not self._active(key):
+                return None  # keep the order: wait for the month that comes first
+        return None
+
+    def _download_loop(self) -> None:
+        while True:
+            with self._lock:
+                self._lock.wait_for(lambda: self._stop or self._next_download() is not None)
+                if self._stop:
+                    return
+                key = self._next_download()
+                assert key is not None
+                symbol, month = key
+                self._downloading = Activity("DOWNLOADING", symbol, month)
+            try:
+
+                def report(done: int, total: int | None, key: Key = key) -> None:
+                    with self._lock:
+                        if (
+                            self._downloading
+                            and (
+                                self._downloading.symbol,
+                                self._downloading.month,
+                            )
+                            == key
+                        ):
+                            self._downloading = replace(
+                                self._downloading, bytes_done=done, bytes_total=total
+                            )
+
+                fetch_archive(symbol, month, self._raw_dir, on_progress=report, opener=self._opener)
+            except DownloadError as error:
+                self._fail(key, str(error))
+            except Exception as error:  # the thread must survive any one month
+                log.exception("downloading %s %s failed", symbol, month_text(month))
+                self._fail(key, f"下載時發生未預期的錯誤：{type(error).__name__}")
+            else:
+                with self._lock:
+                    self._downloaded.add(key)
+            finally:
+                with self._lock:
+                    self._downloading = None
+                    self._lock.notify_all()
+
+    def _import_loop(self) -> None:
+        while True:
+            with self._lock:
+                self._lock.wait_for(lambda: self._stop or self._next_import() is not None)
+                if self._stop:
+                    return
+                key = self._next_import()
+                assert key is not None
+                symbol, month = key
+                self._importing = Activity("IMPORTING", symbol, month)
+            ok = False
+            try:
+                if not self.is_stored(symbol, month):
+                    raw = self._raw_dir / archive_name(symbol, *month)
+                    manifest = import_archive(symbol, month, raw, self._market_root)
+                    self._store.add_dataset(manifest.id)
+                ok = True
+            except DatasetImportError as error:
+                self._fail(key, f"{symbol} {month_text(month)} 的檔案無法匯入：{error}")
+            except Exception as error:
+                log.exception("importing %s %s failed", symbol, month_text(month))
+                self._fail(key, f"匯入時發生未預期的錯誤：{type(error).__name__}")
+            finally:
+                with self._lock:
+                    self._importing = None
+                    self._downloaded.discard(key)
+                    if ok and key in self._queue:
+                        self._queue.remove(key)
+                        self._finished.append(key)
+                    self._lock.notify_all()
+            if ok and self.on_month_ready is not None:
+                try:
+                    self.on_month_ready(symbol, month)
+                except Exception:
+                    log.exception("handling the arrival of %s %s failed", symbol, month)
+
+    def _fail(self, key: Key, message: str) -> None:
+        with self._lock:
+            symbol, month = key
+            self._failed[key] = Failure(symbol, month, message, dt.datetime.now(dt.UTC))
+            if key in self._queue:
+                self._queue.remove(key)
+            self._downloaded.discard(key)
+            self._lock.notify_all()

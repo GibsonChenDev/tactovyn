@@ -335,7 +335,8 @@ export interface ExecutionPolicy {
 export interface SessionRequest {
   mode: SessionMode
   symbol: string
-  dataset_id: string
+  /** Absent: Exness months, downloaded first when they are not on this computer. */
+  dataset_id?: string | null
   start_date: string
   end_date: string
   strategy_id: string
@@ -347,8 +348,17 @@ export interface SessionRequest {
   name?: string
 }
 
-export interface SessionConfig extends Omit<SessionRequest, 'name'> {
-  dataset_content_hash: string
+export interface DatasetPart {
+  dataset_id: string
+  content_hash: string
+}
+
+export interface SessionConfig extends Omit<SessionRequest, 'name' | 'dataset_id'> {
+  dataset_id: string
+  /** Null while the session's months are still being downloaded. */
+  dataset_content_hash: string | null
+  /** Each month the session reads and its fingerprint (monthly data only). */
+  dataset_parts?: DatasetPart[] | null
   instrument_spec_version: string
   bar_calendar: string
   display_time_zone: string
@@ -376,6 +386,19 @@ export interface BacktestSession {
   created_at: string
   updated_at: string
   notices: SessionNotice[]
+  data: SessionData
+}
+
+/** Whether a session's market data is all on this computer. */
+export interface SessionData {
+  state: 'READY' | 'PENDING' | 'FAILED'
+  months: number
+  months_ready: number
+  month: string | null
+  phase: 'DOWNLOADING' | 'IMPORTING' | null
+  bytes_done: number | null
+  bytes_total: number | null
+  error: string | null
 }
 
 export interface Performance {
@@ -585,29 +608,31 @@ export interface SessionResult {
   return_pct: string
 }
 
-export interface DataDownload {
-  id: string
+export interface DataMonth {
   symbol: string
-  first_month: string
-  last_month: string
-  dataset_id: string
-  state: 'RUNNING' | 'COMPLETED' | 'FAILED'
-  phase: 'DOWNLOADING' | 'IMPORTING' | null
-  month: string | null
-  month_index: number | null
-  months: number | null
-  bytes_done: number | null
+  /** YYYY-MM */
+  month: string
+}
+
+export interface DataActivity extends DataMonth {
+  phase: 'DOWNLOADING' | 'IMPORTING'
+  bytes_done: number
+  /** Null when Exness does not state the size of the file. */
   bytes_total: number | null
-  error: string | null
-  started_at: string
-  finished_at: string | null
 }
 
 export interface DataDownloadStatus {
   /** False on the cloud report service, which holds no market data. */
   available: boolean
-  max_months: number
-  download: DataDownload | null
+  downloading: DataActivity | null
+  importing: DataActivity | null
+  /** Months still to fetch, in order; the ones in progress included. */
+  queued: DataMonth[]
+  failed: (DataMonth & { error: string })[]
+  /** Months that arrived since the program started, most recent last. */
+  finished: DataMonth[]
+  /** Months the last request added. */
+  added: DataMonth[]
 }
 
 export interface AppUser {
@@ -794,6 +819,7 @@ export const api = {
   advance: (id: string, request: AdvanceRequest) =>
     send<AdvanceResult>('POST', `/api/v1/sessions/${id}/advance`, request),
   trading: (id: string) => getJson<TradingResponse>(`/api/v1/sessions/${id}/trading`),
+  retrySessionData: (id: string) => send<BacktestSession>('POST', `/api/v1/sessions/${id}/data/retry`),
   job: (id: string) => getJson<JobResponse>(`/api/v1/sessions/${id}/job`),
   runSession: (id: string) => send<JobResponse>('POST', `/api/v1/sessions/${id}/run`),
   cancelJob: (id: string) => send<JobResponse>('POST', `/api/v1/sessions/${id}/job/cancel`),

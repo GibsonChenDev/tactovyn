@@ -108,18 +108,15 @@ def test_restart_waits_for_a_running_backtest(api: TestClient, tmp_path: Path) -
 
     assert worker(api).run_next()
 
-    # The same for a market data download, whether one never ran, is running or has ended.
-    download = SimpleNamespace(job=SimpleNamespace(state="RUNNING"))
-    api.app.state.download_manager = download  # type: ignore[attr-defined]
+    # The same while market data months are queued or being fetched.
+    fetcher = SimpleNamespace(busy=True)
+    api.app.state.month_fetcher = fetcher  # type: ignore[attr-defined]
     refused = api.post("/api/v1/update/restart")
     assert (refused.status_code, refused.json()["code"]) == (409, "DOWNLOAD_RUNNING")
     assert not updater.restart_requested.is_set()
-    download.job = None
+    fetcher.busy = False
     assert api.post("/api/v1/update/restart").status_code == 200
     assert updater.restart_requested.is_set()
-    updater.restart_requested.clear()
-    download.job = SimpleNamespace(state="COMPLETED")
-    assert api.post("/api/v1/update/restart").status_code == 200
 
 
 def test_the_cloud_service_has_no_update_endpoints(tmp_path: Path) -> None:

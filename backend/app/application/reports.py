@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.application import trading
 from app.application.errors import Conflict, Invalid, NotFound
-from app.application.sessions import get_session, session_config
+from app.application.sessions import get_session, require_data, session_config
 from app.domain.analytics import performance, rr
 from app.domain.backtesting.config import SessionConfig
 from app.domain.backtesting.engine import Engine
@@ -291,8 +291,7 @@ def _comparable(db: Session, session: BacktestSession, config: SessionConfig) ->
 def report(db: Session, store: MarketDataStore, owner: User, session_id: str) -> Report:
     session = _reportable(db, owner, session_id)
     config = session_config(session)
-    if store.get_dataset(config.dataset_id) is None:
-        raise NotFound("這個回測使用的資料集已不存在。", code="DATASET_MISSING")
+    require_data(config, store)
     spec = get_instrument(config.symbol, config.instrument_spec_version)
     engine = trading.load_engine(db, store, session, config)
     trades = _trades(db, session.id)
@@ -562,8 +561,7 @@ def study(
 ) -> Study:
     session = _reportable(db, owner, session_id)
     config = session_config(session)
-    if store.get_dataset(config.dataset_id) is None:
-        raise NotFound("這個回測使用的資料集已不存在。", code="DATASET_MISSING")
+    require_data(config, store)
     if not 0 < grid.threshold <= 1:
         raise Invalid("目標觸及率必須大於 0%、不超過 100%。", code="INVALID_RR_GRID")
     try:

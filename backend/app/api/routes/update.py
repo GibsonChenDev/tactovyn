@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 
 from app.application.auto import ACTIVE
 from app.application.errors import Conflict
-from app.application.market_data import DownloadManager
+from app.application.market_data import MonthFetcher
 from app.application.updates import Updater
 from app.infrastructure.db.models import AutoJob
 
@@ -61,8 +61,8 @@ def restart_now(request: Request) -> UpdateOut:
         )
     if running:
         raise Conflict("有自動回測正在執行，請等它完成後再更新。", code="BACKTEST_RUNNING")
-    download: DownloadManager | None = getattr(request.app.state, "download_manager", None)
-    if download is not None and download.job is not None and download.job.state == "RUNNING":
+    fetcher: MonthFetcher | None = getattr(request.app.state, "month_fetcher", None)
+    if fetcher is not None and fetcher.busy:
         raise Conflict("行情資料正在下載，請等它完成後再更新。", code="DOWNLOAD_RUNNING")
     updater.restart_requested.set()
     return _out(updater)

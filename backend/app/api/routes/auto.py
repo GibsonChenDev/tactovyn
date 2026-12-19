@@ -7,10 +7,11 @@ import datetime as dt
 from fastapi import APIRouter
 from pydantic import BaseModel
 
-from app.api.deps import DbDep, StoreDep, UserDep
+from app.api.deps import DbDep, FetcherDep, StoreDep, UserDep
 from app.api.routes.sessions import SessionOut, session_out
 from app.application import auto
-from app.application.sessions import session_config
+from app.application.market_data import MonthFetcher
+from app.application.sessions import complete_data, session_config
 from app.infrastructure.db.models import AutoJob, BacktestSession
 from app.infrastructure.marketdata.reader import MarketDataStore
 
@@ -72,26 +73,40 @@ def _job(session: BacktestSession, job: AutoJob | None) -> JobOut | None:
     )
 
 
-def _response(session: BacktestSession, job: AutoJob | None, store: MarketDataStore) -> JobResponse:
-    return JobResponse(session=session_out(session, store), job=_job(session, job))
+def _response(
+    session: BacktestSession,
+    job: AutoJob | None,
+    store: MarketDataStore,
+    fetcher: MonthFetcher | None,
+) -> JobResponse:
+    return JobResponse(session=session_out(session, store, fetcher), job=_job(session, job))
 
 
 @router.post("/{session_id}/run", status_code=202)
-def run_session(session_id: str, db: DbDep, store: StoreDep, user: UserDep) -> JobResponse:
+def run_session(
+    session_id: str, db: DbDep, store: StoreDep, user: UserDep, fetcher: FetcherDep
+) -> JobResponse:
+    """Queue the run. A session whose months are still downloading is queued as well and
+    starts when the last month has arrived."""
     session, job = auto.queue_run(db, store, user, session_id)
-    return _response(session, job, store)
+    return _response(session, job, store, fetcher)
 
 
 @router.get("/{session_id}/job")
-def get_job(session_id: str, db: DbDep, store: StoreDep, user: UserDep) -> JobResponse:
+def get_job(
+    session_id: str, db: DbDep, store: StoreDep, user: UserDep, fetcher: FetcherDep
+) -> JobResponse:
     session, job = auto.get_job(db, user, session_id)
-    return _response(session, job, store)
+    complete_data(db, store, session)
+    return _response(session, job, store, fetcher)
 
 
 @router.post("/{session_id}/job/cancel")
-def cancel_job(session_id: str, db: DbDep, store: StoreDep, user: UserDep) -> JobResponse:
+def cancel_job(
+    session_id: str, db: DbDep, store: StoreDep, user: UserDep, fetcher: FetcherDep
+) -> JobResponse:
     session, job = auto.cancel_run(db, user, session_id)
-    return _response(session, job, store)
+    return _response(session, job, store, fetcher)
 
 
 @router.get("/{session_id}/intents")

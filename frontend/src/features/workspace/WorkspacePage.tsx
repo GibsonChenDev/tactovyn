@@ -32,6 +32,7 @@ import { PageState } from '@/shared/ui/PageState'
 import { Segmented } from '@/shared/ui/Segmented'
 import { ToggleChip } from '@/shared/ui/ToggleChip'
 import { ChartPane } from './ChartPane'
+import { DataWaiting } from './DataWaiting'
 import { useDrawingPersistence, type SaveState } from './useDrawingPersistence'
 import { ToolRail } from './ToolRail'
 import { TOOL_BY_SHORTCUT, TOOLS } from './tools'
@@ -106,6 +107,8 @@ export function WorkspacePage() {
     queryFn: () => api.session(sessionId),
     staleTime: 0,
     retry: (failures, error) => !(error instanceof ApiError && error.status === 404) && failures < 1,
+    // Until every month of its data has arrived the page shows the download instead.
+    refetchInterval: (query) => (query.state.data && query.state.data.data.state === 'PENDING' ? 1500 : false),
   })
   const instruments = useQuery({ queryKey: ['instruments'], queryFn: api.instruments })
   const datasets = useQuery({ queryKey: ['datasets'], queryFn: api.datasets })
@@ -156,6 +159,9 @@ export function WorkspacePage() {
         <PageState title="載入回測中…" />
       </div>
     )
+  }
+  if (session.data.data.state !== 'READY') {
+    return <DataWaiting session={session.data} />
   }
   const instrument = instruments.data.find((i) => i.symbol === session.data.symbol)
   if (!instrument) {

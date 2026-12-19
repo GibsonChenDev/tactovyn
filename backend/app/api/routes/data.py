@@ -1,16 +1,17 @@
-"""Downloading market data from inside the application (desktop installs)."""
+"""Downloading market data from inside the application (desktop installs).
+
+Months are fetched in the background, one import at a time; backtests that need months
+queue them too. This page-level API shows the queue and adds whole ranges to it."""
 
 from __future__ import annotations
 
-import datetime as dt
-from typing import Annotated
-
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.api.deps import UserDep
-from app.application.errors import NotFound
-from app.application.market_data import MAX_MONTHS, DownloadJob, DownloadManager, month_text
+from app.api.deps import FetcherDep, UserDep
+from app.application.errors import Conflict, NotFound
+from app.application.market_data import Activity, Failure, MonthFetcher, check_months
+from app.infrastructure.marketdata.monthly import Month, month_text, parse_month_text
 
 router = APIRouter(prefix="/api/v1/data", tags=["data"])
 
@@ -25,79 +26,90 @@ class DownloadBody(BaseModel):
     last_month: str = MonthText
 
 
-class DownloadOut(BaseModel):
-    id: str
+class MonthOut(BaseModel):
     symbol: str
-    first_month: str
-    last_month: str
-    dataset_id: str
-    state: str
-    phase: str | None
-    month: str | None
-    month_index: int | None
-    months: int | None
-    bytes_done: int | None
+    month: str
+
+
+class ActivityOut(MonthOut):
+    phase: str
+    bytes_done: int
     #: None when Exness does not state the size of the file.
     bytes_total: int | None
-    error: str | None
-    started_at: dt.datetime
-    finished_at: dt.datetime | None
+
+
+class FailureOut(MonthOut):
+    error: str
 
 
 class DownloadStatus(BaseModel):
     #: False on the cloud report service, which holds no market data.
     available: bool
-    max_months: int
-    download: DownloadOut | None
+    downloading: ActivityOut | None = None
+    importing: ActivityOut | None = None
+    #: Months still to fetch, in order; the ones in progress included.
+    queued: list[MonthOut] = []
+    failed: list[FailureOut] = []
+    #: Months that arrived since the program started, most recent last.
+    finished: list[MonthOut] = []
+    #: Months the last request added to the queue.
+    added: list[MonthOut] = []
 
 
-def _manager(request: Request) -> DownloadManager | None:
-    manager: DownloadManager | None = getattr(request.app.state, "download_manager", None)
-    return manager
+def _month(symbol: str, month: Month) -> MonthOut:
+    return MonthOut(symbol=symbol, month=month_text(month))
 
 
-ManagerDep = Annotated[DownloadManager | None, Depends(_manager)]
-
-
-def _out(job: DownloadJob | None) -> DownloadOut | None:
-    if job is None:
+def _activity(activity: Activity | None) -> ActivityOut | None:
+    if activity is None:
         return None
-    progress = job.progress
-    return DownloadOut(
-        id=job.id,
-        symbol=job.symbol,
-        first_month=month_text(job.first),
-        last_month=month_text(job.last),
-        dataset_id=job.dataset_id,
-        state=job.state,
-        phase=progress.phase if progress else None,
-        month=month_text(progress.month) if progress else None,
-        month_index=progress.month_index if progress else None,
-        months=progress.months if progress else None,
-        bytes_done=progress.bytes_done if progress else None,
-        bytes_total=progress.bytes_total if progress else None,
-        error=job.error,
-        started_at=job.started_at,
-        finished_at=job.finished_at,
+    return ActivityOut(
+        symbol=activity.symbol,
+        month=month_text(activity.month),
+        phase=activity.phase,
+        bytes_done=activity.bytes_done,
+        bytes_total=activity.bytes_total,
     )
 
 
-def _month(text: str) -> tuple[int, int]:
-    return int(text[:4]), int(text[5:])
+def _failure(failure: Failure) -> FailureOut:
+    return FailureOut(symbol=failure.symbol, month=month_text(failure.month), error=failure.error)
+
+
+def status_of(fetcher: MonthFetcher | None) -> DownloadStatus:
+    if fetcher is None:
+        return DownloadStatus(available=False)
+    status = fetcher.status()
+    return DownloadStatus(
+        available=True,
+        downloading=_activity(status.downloading),
+        importing=_activity(status.importing),
+        queued=[_month(s, m) for s, m in status.queued],
+        failed=[_failure(f) for f in status.failed],
+        finished=[_month(s, m) for s, m in status.finished],
+    )
 
 
 @router.get("/download")
-def get_download(manager: ManagerDep, _user: UserDep) -> DownloadStatus:
-    return DownloadStatus(
-        available=manager is not None,
-        max_months=MAX_MONTHS,
-        download=_out(manager.job) if manager else None,
-    )
+def get_download(fetcher: FetcherDep, _user: UserDep) -> DownloadStatus:
+    return status_of(fetcher)
 
 
 @router.post("/download", status_code=202)
-def start_download(body: DownloadBody, manager: ManagerDep, _user: UserDep) -> DownloadStatus:
-    if manager is None:
+def start_download(body: DownloadBody, fetcher: FetcherDep, _user: UserDep) -> DownloadStatus:
+    """Queue every month of the range that is not on this computer. There is no limit on
+    the number of months: each is imported on its own."""
+    if fetcher is None:
         raise NotFound("這個服務不提供行情下載。", code="DOWNLOAD_UNAVAILABLE")
-    job = manager.start(body.symbol, _month(body.first_month), _month(body.last_month))
-    return DownloadStatus(available=True, max_months=MAX_MONTHS, download=_out(job))
+    months = check_months(
+        body.symbol,
+        parse_month_text(body.first_month),
+        parse_month_text(body.last_month),
+        fetcher.today(),
+    )
+    if all(fetcher.is_stored(body.symbol, m) for m in months):
+        raise Conflict("這段期間的資料都已經下載過了。", code="DATASET_EXISTS")
+    added = fetcher.request(body.symbol, months)
+    result = status_of(fetcher)
+    result.added = [_month(body.symbol, m) for m in added]
+    return result

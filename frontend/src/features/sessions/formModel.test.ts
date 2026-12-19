@@ -8,6 +8,9 @@ import {
   defaultRange,
   initialForm,
   localDate,
+  MONTHLY,
+  monthsPresent,
+  planMonths,
   rangeUtcMs,
   rangeWarnings,
   toRequest,
@@ -193,5 +196,42 @@ describe('range', () => {
     const warnings = rangeWarnings(form, gappy)
     expect(warnings.map((w) => w.code)).toEqual(['UNEXPECTED_GAPS'])
     expect(warnings[0]?.message).toContain('1 處')
+  })
+})
+
+describe('Exness months by date', () => {
+  const TODAY = new Date(2026, 11, 19)
+  const strategies = [{ id: 'mtf_structure_choch', version: '0.1.0' }] as Strategy[]
+  const month = (id: string) => dataset({ id, label: id })
+
+  it('starts on the last two weeks of last month and sends no dataset id', () => {
+    const form = initialForm([], strategies, 'EURUSD', true, TODAY)
+    expect([form.datasetId, form.startDate, form.endDate]).toEqual([MONTHLY, '2026-11-17', '2026-11-30'])
+    expect(validate(form, undefined, TODAY)).toEqual({})
+    expect('dataset_id' in toRequest(form)).toBe(false)
+  })
+
+  it('refuses the current month and dates before the archive', () => {
+    const form = initialForm([], strategies, 'EURUSD', true, TODAY)
+    expect(validate({ ...form, endDate: '2026-12-01' }, undefined, TODAY).endDate).toContain('2026-11-30')
+    expect(validate({ ...form, startDate: '2014-12-30' }, undefined, TODAY).startDate).toContain('2015-01-02')
+  })
+
+  it('plans the warm-up months like the server', () => {
+    const form = initialForm([], strategies, 'EURUSD', true, TODAY)
+    // 1H: about ten days of warm-up before 2026-11-17 stay in November.
+    expect(planMonths(form)).toEqual(['2026-11'])
+    expect(planMonths({ ...form, startDate: '2026-11-03' })).toEqual(['2026-10', '2026-11'])
+    // 1D wants about five months; 1W is held to six.
+    expect(planMonths({ ...form, anchor: '1D', confirm: '4H' })).toEqual(['2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11'])
+    expect(planMonths({ ...form, anchor: '1W', confirm: '1D' })[0]).toBe('2026-05')
+    // A day ending at Taipei midnight on the 1st ends in the previous UTC month.
+    expect(planMonths({ ...form, startDate: '2026-10-25', endDate: '2026-10-31' })).toEqual(['2026-10'])
+  })
+
+  it('offers imported datasets but not the single months behind the monthly source', () => {
+    const all = [month('exness-eurusd-202611'), month('exness-eurusd-202609-202611')]
+    expect(datasetsFor(all, 'EURUSD').map((d) => d.id)).toEqual(['exness-eurusd-202609-202611'])
+    expect(monthsPresent(['2026-10', '2026-11'], all, 'EURUSD')).toEqual(['2026-11'])
   })
 })

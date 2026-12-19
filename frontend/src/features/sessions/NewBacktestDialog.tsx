@@ -13,14 +13,19 @@ import { Field } from '@/shared/ui/Field'
 import { IconButton } from '@/shared/ui/IconButton'
 import { Segmented } from '@/shared/ui/Segmented'
 import {
+  MONTHLY,
   confirmOptions,
   coverageOf,
   datasetsFor,
+  monthlyCoverage,
+  monthsPresent,
+  planMonths,
   rangeWarnings,
   strategyKey,
   toRequest,
   validate,
   withAnchor,
+  withSource,
   withSymbol,
   type FormState,
 } from './formModel'
@@ -47,12 +52,17 @@ export function NewBacktestDialog({ onClose, datasets, strategies, initial, copi
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) => setForm((f) => ({ ...f, [key]: value }))
 
+  const [today] = useState(() => new Date())
   const symbolDatasets = datasetsFor(datasets, form.symbol)
-  const dataset = symbolDatasets.find((d) => d.id === form.datasetId)
-  const coverage = dataset ? coverageOf(dataset) : null
-  const errors = validate(form, dataset)
+  const monthly = form.datasetId === MONTHLY
+  const dataset = monthly ? undefined : symbolDatasets.find((d) => d.id === form.datasetId)
+  const coverage = dataset ? coverageOf(dataset) : monthly ? monthlyCoverage(today) : null
+  const errors = validate(form, dataset, today)
   const valid = Object.keys(errors).length === 0
   const warnings = dataset && valid ? rangeWarnings(form, dataset) : []
+  const months = monthly && valid ? planMonths(form) : []
+  const present = monthsPresent(months, datasets, form.symbol)
+  const toFetch = months.length - present.length
   const request = toRequest(form)
   const requestKey = JSON.stringify(request)
   // One command id per distinct request: resending the same form after a network error
@@ -169,13 +179,20 @@ export function NewBacktestDialog({ onClose, datasets, strategies, initial, copi
                 </Field>
               </div>
 
-              {symbolDatasets.length > 1 ? (
-                <Field label="行情資料">
+              {symbolDatasets.length > 0 || !monthly ? (
+                <Field label="行情資料" hint="Exness 逐月資料：選好日期即可，缺少的月份會在建立後自動下載。">
                   {(control) => (
-                    <select {...control} className={controlClass} value={form.datasetId} onChange={(e) => set('datasetId', e.target.value)}>
+                    <select
+                      {...control}
+                      className={controlClass}
+                      value={form.datasetId}
+                      onChange={(e) => setForm((f) => withSource(f, datasets, e.target.value, today))}
+                      data-testid="form-source"
+                    >
+                      <option value={MONTHLY}>Exness 逐月資料（依日期自動下載）</option>
                       {symbolDatasets.map((d) => (
                         <option key={d.id} value={d.id}>
-                          {d.label}
+                          已匯入：{d.label}
                         </option>
                       ))}
                     </select>
@@ -194,7 +211,7 @@ export function NewBacktestDialog({ onClose, datasets, strategies, initial, copi
                         min={coverage?.first}
                         max={coverage?.last}
                         value={form.startDate}
-                        disabled={!dataset}
+                        disabled={!coverage}
                         onChange={(e) => set('startDate', e.target.value)}
                         data-testid="form-start"
                       />
@@ -209,7 +226,7 @@ export function NewBacktestDialog({ onClose, datasets, strategies, initial, copi
                         min={form.startDate || coverage?.first}
                         max={coverage?.last}
                         value={form.endDate}
-                        disabled={!dataset}
+                        disabled={!coverage}
                         onChange={(e) => set('endDate', e.target.value)}
                         data-testid="form-end"
                       />
@@ -219,7 +236,9 @@ export function NewBacktestDialog({ onClose, datasets, strategies, initial, copi
                 <p className={cn('tabular mt-1.5 text-xs', errors.datasetId ? 'text-loss' : 'text-faint')} data-testid="form-coverage">
                   {coverage && dataset
                     ? `可用資料 ${coverage.first} 至 ${coverage.last} · ${dataset.synthetic ? '合成資料' : dataset.provider} · ${DISPLAY_TIME_ZONE_LABEL}`
-                    : errors.datasetId}
+                    : monthly
+                      ? `Exness · 可選 ${coverage?.first} 至 ${coverage?.last} · ${DISPLAY_TIME_ZONE_LABEL}`
+                      : errors.datasetId}
                 </p>
               </div>
 
@@ -306,6 +325,15 @@ export function NewBacktestDialog({ onClose, datasets, strategies, initial, copi
                 ) : null}
               </section>
 
+              {months.length ? (
+                <Note tone="info" testId="form-months">
+                  會使用 {months[0]}
+                  {months.length > 1 ? ` 至 ${months.at(-1)}` : ''} 共 {months.length} 個月的資料（含起日前的暖機）。
+                  {toFetch === 0
+                    ? '都已經在這台電腦上，建立後就能開始。'
+                    : `${present.length ? `已有 ${present.length} 個月，` : ''}需要下載 ${toFetch} 個月，建立後在背景下載${form.mode === 'AUTO' ? '，下載完成前自動回測會先排隊' : '，完成後就能開始播放'}。`}
+                </Note>
+              ) : null}
               {warnings.map((warning) => (
                 <Note key={warning.code} tone="warning" testId={`form-warning-${warning.code}`}>
                   {warning.message}
@@ -316,7 +344,6 @@ export function NewBacktestDialog({ onClose, datasets, strategies, initial, copi
                 {strategies.find((s) => strategyKey(s) === form.strategyKey)?.status === 'PROVISIONAL'
                   ? '所選策略為未校準的暫定版本，結果只供研究。'
                   : ''}
-                {form.mode === 'AUTO' ? '自動回測的執行功能尚在開發，現在建立會先保存設定。' : ''}
               </Note>
               {create.isError ? (
                 <Note tone="error" testId="form-submit-error">

@@ -9,11 +9,12 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from app.application.market_data import Progress, exness_dataset_id, import_exness, month_text
+from app.application.market_data import check_months, exness_month_id, import_exness_month
 from app.config import get_settings
 from app.infrastructure.marketdata.exness import DownloadError
 from app.infrastructure.marketdata.importer import DatasetImportError, ImportRequest, import_dataset
 from app.infrastructure.marketdata.manifest import load_manifest, verify_files
+from app.infrastructure.marketdata.monthly import month_text
 from app.infrastructure.marketdata.synthetic import GENERATOR_VERSION, generate_ticks, write_csv
 
 if TYPE_CHECKING:
@@ -92,36 +93,40 @@ def _parse_month(text: str) -> tuple[int, int]:
 
 
 def cmd_download_exness(args: argparse.Namespace) -> int:
-    """Download months from Exness' public archive and import them as one dataset."""
+    """Download months from Exness' public archive; each month becomes its own dataset."""
+    from app.application.errors import AppError
+
     settings = get_settings()
     root: Path = args.out or settings.market_data_dir
-    first, last = _parse_month(args.first), _parse_month(args.last)
-    dataset_id = exness_dataset_id(args.symbol, first, last)
-    if (root / dataset_id).exists():
-        print(f"{dataset_id}: already present, skipped")
-        return 0
-    seen: set[tuple[int, int]] = set()
-
-    def on_progress(progress: Progress) -> None:
-        if progress.phase == "DOWNLOADING" and progress.month not in seen:
-            seen.add(progress.month)
-            print(f"downloading {args.symbol} {month_text(progress.month)} …", flush=True)
-
     try:
-        manifest = import_exness(
-            symbol=args.symbol,
-            first=first,
-            last=last,
-            raw_dir=settings.data_dir / "raw" / "exness",
-            market_root=root,
-            on_progress=on_progress,
+        months = check_months(
+            args.symbol,
+            _parse_month(args.first),
+            _parse_month(args.last),
+            dt.datetime.now(dt.UTC).date(),
         )
-    except (DownloadError, DatasetImportError, ValueError) as exc:
-        print(f"failed: {exc}", file=sys.stderr)
+    except AppError as exc:
+        print(f"failed: {exc.message}", file=sys.stderr)
         return 1
-    quality = manifest.quality
-    print(f"{manifest.id}: {quality.tick_count:,} ticks, {len(manifest.gaps)} gaps "
-          f"({quality.unexpected_gap_count} unexpected)")  # fmt: skip
+    for month in months:
+        dataset_id = exness_month_id(args.symbol, month)
+        if (root / dataset_id).exists():
+            print(f"{dataset_id}: already present, skipped")
+            continue
+        print(f"downloading {args.symbol} {month_text(month)} …", flush=True)
+        try:
+            manifest = import_exness_month(
+                symbol=args.symbol,
+                month=month,
+                raw_dir=settings.data_dir / "raw" / "exness",
+                market_root=root,
+            )
+        except (DownloadError, DatasetImportError) as exc:
+            print(f"failed: {exc}", file=sys.stderr)
+            return 1
+        quality = manifest.quality
+        print(f"{manifest.id}: {quality.tick_count:,} ticks, {len(manifest.gaps)} gaps "
+              f"({quality.unexpected_gap_count} unexpected)")  # fmt: skip
     return 0
 
 

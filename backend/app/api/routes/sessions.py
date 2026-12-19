@@ -6,9 +6,10 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.api.deps import DbDep, StoreDep, UserDep
+from app.api.deps import DbDep, FetcherDep, StoreDep, UserDep
 from app.api.schemas import BarOut, BarsPage
 from app.application import sessions as use_cases
+from app.application.market_data import MonthFetcher
 from app.domain.backtesting.config import SessionConfig, SessionRequest
 from app.domain.market.instrument import get_instrument
 from app.domain.market.timeframe import Timeframe
@@ -32,6 +33,22 @@ class NoticeOut(BaseModel):
     detail: dict[str, Any]
 
 
+class DataStatusOut(BaseModel):
+    """Whether the session's market data is all on this computer.
+
+    PENDING: months are still being downloaded; the session cannot be replayed yet, and an
+    automatic run waits in the queue. FAILED: a month could not be fetched (``error``)."""
+
+    state: Literal["READY", "PENDING", "FAILED"]
+    months: int
+    months_ready: int
+    month: str | None
+    phase: str | None
+    bytes_done: int | None
+    bytes_total: int | None
+    error: str | None
+
+
 class SessionOut(BaseModel):
     id: str
     name: str
@@ -46,9 +63,13 @@ class SessionOut(BaseModel):
     created_at: dt.datetime
     updated_at: dt.datetime
     notices: list[NoticeOut]
+    data: DataStatusOut
 
 
-def session_out(session: BacktestSession, store: MarketDataStore) -> SessionOut:
+def session_out(
+    session: BacktestSession, store: MarketDataStore, fetcher: MonthFetcher | None = None
+) -> SessionOut:
+    status = use_cases.data_status(session, store, fetcher)
     return SessionOut(
         id=session.id,
         name=session.name,
@@ -66,25 +87,56 @@ def session_out(session: BacktestSession, store: MarketDataStore) -> SessionOut:
             NoticeOut(code=n.code, detail=n.detail)
             for n in use_cases.session_notices(session, store)
         ],
+        data=DataStatusOut(
+            state=status.state,
+            months=status.months,
+            months_ready=status.months_ready,
+            month=status.month,
+            phase=status.phase,
+            bytes_done=status.bytes_done,
+            bytes_total=status.bytes_total,
+            error=status.error,
+        ),
     )
 
 
 @router.post("", status_code=201)
 def create_session(
-    body: CreateSessionBody, db: DbDep, store: StoreDep, user: UserDep
+    body: CreateSessionBody, db: DbDep, store: StoreDep, user: UserDep, fetcher: FetcherDep
 ) -> SessionOut:
-    session = use_cases.create_session(db, store, user, body.command_id, body.request)
-    return session_out(session, store)
+    session = use_cases.create_session(
+        db, store, user, body.command_id, body.request, fetcher=fetcher
+    )
+    return session_out(session, store, fetcher)
 
 
 @router.get("")
-def list_sessions(db: DbDep, store: StoreDep, user: UserDep) -> list[SessionOut]:
-    return [session_out(session, store) for session in use_cases.list_sessions(db, user)]
+def list_sessions(
+    db: DbDep, store: StoreDep, user: UserDep, fetcher: FetcherDep
+) -> list[SessionOut]:
+    sessions = use_cases.list_sessions(db, user)
+    for session in sessions:
+        use_cases.complete_data(db, store, session)
+    return [session_out(session, store, fetcher) for session in sessions]
 
 
 @router.get("/{session_id}")
-def get_session(session_id: str, db: DbDep, store: StoreDep, user: UserDep) -> SessionOut:
-    return session_out(use_cases.get_session(db, user, session_id), store)
+def get_session(
+    session_id: str, db: DbDep, store: StoreDep, user: UserDep, fetcher: FetcherDep
+) -> SessionOut:
+    session = use_cases.get_session(db, user, session_id)
+    use_cases.complete_data(db, store, session)
+    return session_out(session, store, fetcher)
+
+
+@router.post("/{session_id}/data/retry")
+def retry_data(
+    session_id: str, db: DbDep, store: StoreDep, user: UserDep, fetcher: FetcherDep
+) -> SessionOut:
+    """Ask again for the months a session is missing, ahead of everything else queued."""
+    session = use_cases.get_session(db, user, session_id)
+    use_cases.retry_data(db, store, fetcher, session)
+    return session_out(session, store, fetcher)
 
 
 @router.get("/{session_id}/bars")

@@ -77,6 +77,9 @@ class ImportRequest:
     gap_threshold_minutes: float = 10.0
     notes: tuple[str, ...] = ()
     instrument_spec_version: str = DEFAULT_SPEC_VERSION
+    #: When set, every tick must fall inside this UTC calendar month (year, month): a
+    #: monthly dataset that strayed into a neighbour would overlap it.
+    month: tuple[int, int] | None = None
 
 
 # A price may deviate from the tick grid by at most this many ticks to count as float noise.
@@ -199,7 +202,7 @@ def _classify_gap(start_ms: int, end_ms: int) -> GapKind:
     return "unexpected"
 
 
-def _find_gaps(ts: I64, threshold_minutes: float) -> list[Gap]:
+def find_gaps(ts: I64, threshold_minutes: float) -> list[Gap]:
     if ts.shape[0] < 2:
         return []
     delta = np.diff(ts)
@@ -271,6 +274,13 @@ def import_dataset(request: ImportRequest) -> DatasetManifest:
     ask = np.concatenate([parts[i][2] for i in order])
     parts.clear()  # the per-file arrays are no longer needed; do not hold them twice
 
+    if request.month is not None:
+        only_year, only_month = request.month
+        lo = int(dt.datetime(only_year, only_month, 1, tzinfo=dt.UTC).timestamp() * 1000)
+        after = (only_year + 1, 1) if only_month == 12 else (only_year, only_month + 1)
+        hi = int(dt.datetime(after[0], after[1], 1, tzinfo=dt.UTC).timestamp() * 1000)
+        if bool(np.any(ts < lo)) or bool(np.any(ts >= hi)):
+            raise DatasetImportError(f"ticks outside {only_year}-{only_month:02d} (UTC) found")
     if bool(np.any(bid <= 0)):
         raise DatasetImportError("non-positive bid price found")
     if bool(np.any(ask < bid)):
@@ -284,7 +294,7 @@ def import_dataset(request: ImportRequest) -> DatasetManifest:
 
     same_ts = ts[1:] == ts[:-1]
     exact_repeat = same_ts & (bid[1:] == bid[:-1]) & (ask[1:] == ask[:-1])
-    gaps = _find_gaps(ts, request.gap_threshold_minutes)
+    gaps = find_gaps(ts, request.gap_threshold_minutes)
     spread = ask - bid
 
     files: list[FileEntry] = []
@@ -363,4 +373,10 @@ def import_dataset(request: ImportRequest) -> DatasetManifest:
     return manifest
 
 
-__all__ = ["IMPORTER_VERSION", "DatasetImportError", "ImportRequest", "import_dataset"]
+__all__ = [
+    "IMPORTER_VERSION",
+    "DatasetImportError",
+    "ImportRequest",
+    "find_gaps",
+    "import_dataset",
+]

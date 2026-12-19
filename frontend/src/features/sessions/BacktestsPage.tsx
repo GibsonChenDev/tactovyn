@@ -14,6 +14,8 @@ import { PageState } from '@/shared/ui/PageState'
 import { formFromSession, initialForm, type FormState } from './formModel'
 import { MODE_LABEL, stateLabel, strategyLabel } from './labels'
 import { NewBacktestDialog } from './NewBacktestDialog'
+import { anyPending, dataBadge, dataProgress } from './dataView'
+import { DATA_DOWNLOAD_KEY } from '@/features/settings/downloadView'
 
 const ALL = ''
 
@@ -49,7 +51,14 @@ interface DialogState {
 
 export function BacktestsPage() {
   const navigate = useNavigate()
-  const sessions = useQuery({ queryKey: ['sessions'], queryFn: api.sessions, staleTime: 0 })
+  const sessions = useQuery({
+    queryKey: ['sessions'],
+    queryFn: api.sessions,
+    staleTime: 0,
+    // While months are downloading for a backtest, its row shows how far along they are.
+    refetchInterval: (query) => (anyPending(query.state.data) ? 1500 : false),
+  })
+  const download = useQuery({ queryKey: DATA_DOWNLOAD_KEY, queryFn: api.dataDownload })
   const datasets = useQuery({ queryKey: ['datasets'], queryFn: api.datasets })
   const strategies = useQuery({ queryKey: ['strategies'], queryFn: api.strategies })
   const results = useQuery({ queryKey: ['session-results'], queryFn: api.sessionResults, staleTime: 0 })
@@ -71,10 +80,11 @@ export function BacktestsPage() {
   const failed = queries.find((q) => q.isError)
   const loading = queries.some((q) => q.isPending)
   const ready = datasets.data && strategies.data
-  const hasData = Boolean(datasets.data?.length)
+  const canDownload = Boolean(download.data?.available)
+  const hasData = Boolean(datasets.data?.length) || canDownload
 
   const openNew = () => {
-    if (ready) setDialog({ initial: initialForm(datasets.data, strategies.data) })
+    if (ready) setDialog({ initial: initialForm(datasets.data, strategies.data, 'EURUSD', canDownload) })
   }
   const openCopy = (session: BacktestSession) => {
     if (ready) setDialog({ initial: formFromSession(session), copiedFrom: session.name })
@@ -216,9 +226,23 @@ export function BacktestsPage() {
                         <RealisedReturn result={resultById.get(session.id)} />
                       </Td>
                       <Td>
-                        <span className="inline-flex h-6 items-center rounded-sm bg-elevated px-2 text-xs whitespace-nowrap text-muted">
-                          {stateLabel(session.state)}
-                        </span>
+                        {dataBadge(session.data) ? (
+                          // Until its months have arrived, where the data stands is the state that matters.
+                          <span
+                            className={cn(
+                              'tabular inline-flex h-6 items-center rounded-sm px-2 text-xs whitespace-nowrap',
+                              session.data.state === 'FAILED' ? 'bg-loss/10 text-loss' : 'bg-accent-soft text-accent',
+                            )}
+                            title={dataProgress(session.data).text}
+                            data-testid="session-data"
+                          >
+                            {dataBadge(session.data)}
+                          </span>
+                        ) : (
+                          <span className="inline-flex h-6 items-center rounded-sm bg-elevated px-2 text-xs whitespace-nowrap text-muted">
+                            {stateLabel(session.state)}
+                          </span>
+                        )}
                       </Td>
                       <td className="py-1.5 pr-3 pl-2">
                         <div className="flex items-center justify-end gap-1" onClick={(e) => e.stopPropagation()}>

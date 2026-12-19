@@ -16,7 +16,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.application.errors import NotFound
-from app.application.sessions import WARMUP_TARGET_BARS, get_session, session_config
+from app.application.sessions import (
+    WARMUP_TARGET_BARS,
+    get_session,
+    require_data,
+    session_config,
+)
 from app.domain.backtesting.config import SessionConfig
 from app.domain.market.instrument import InstrumentSpec, get_instrument
 from app.domain.market.timeframe import Timeframe
@@ -202,8 +207,7 @@ def view(db: Session, store: MarketDataStore, owner: User, session_id: str) -> S
     stepped yet is warmed up here, so its structure is visible from the first screen."""
     session = get_session(db, owner, session_id)
     config = session_config(session)
-    if store.get_dataset(config.dataset_id) is None:
-        raise NotFound("這個回測使用的資料集已不存在。", code="DATASET_MISSING")
+    require_data(config, store)
     try:
         return view_of(db, store, session, config)
     except IntegrityError:

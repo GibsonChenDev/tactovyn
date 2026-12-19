@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from app.application.market_data import DownloadManager
+from app.application.market_data import MonthFetcher
 from app.config import Settings
 from app.infrastructure.marketdata.synthetic import generate_ticks, write_csv
 from app.main import create_app
@@ -70,6 +70,22 @@ def archive(tmp_path: Path) -> Archive:
     return Archive(tmp_path / "src")
 
 
+def fetcher_for(app: Any, tmp_path: Path, archive: Archive) -> MonthFetcher:
+    from app.application.sessions import complete_waiting
+
+    store, factory = app.state.market_store, app.state.session_factory
+    fetcher = MonthFetcher(
+        store,
+        tmp_path / "market",
+        tmp_path / "data" / "raw" / "exness",
+        opener=archive,
+        today=lambda: TODAY,
+        on_month_ready=lambda _s, _m: complete_waiting(factory, store),
+    )
+    app.state.month_fetcher = fetcher
+    return fetcher
+
+
 @pytest.fixture
 def app_client(tmp_path: Path, archive: Archive) -> TestClient:
     market = tmp_path / "market"
@@ -82,18 +98,13 @@ def app_client(tmp_path: Path, archive: Archive) -> TestClient:
         data_download=True,
     )
     app = create_app(settings)
-    app.state.download_manager = DownloadManager(
-        app.state.market_store,
-        market,
-        tmp_path / "data" / "raw" / "exness",
-        opener=archive,
-        today=lambda: TODAY,
-    )
+    app.state.month_fetcher.stop()  # replaced by one that never reaches the network
+    fetcher_for(app, tmp_path, archive)
     return TestClient(app)
 
 
-def manager(api: TestClient) -> DownloadManager:
-    result: DownloadManager = api.app.state.download_manager  # type: ignore[attr-defined]
+def fetcher(api: TestClient) -> MonthFetcher:
+    result: MonthFetcher = api.app.state.month_fetcher  # type: ignore[attr-defined]
     return result
 
 
@@ -101,95 +112,68 @@ def start(api: TestClient, **body: str) -> Any:
     return api.post("/api/v1/data/download", json=body)
 
 
-def test_download_two_months_and_use_them_without_restarting(
-    app_client: TestClient, archive: Archive
+def test_each_month_becomes_its_own_dataset_and_is_fetched_once(
+    app_client: TestClient, archive: Archive, tmp_path: Path
 ) -> None:
     api = app_client
-    assert api.get("/api/v1/data/download").json() == {
-        "available": True,
-        "max_months": 6,
-        "download": None,
-    }
+    idle = api.get("/api/v1/data/download").json()
+    assert (idle["available"], idle["queued"], idle["downloading"]) == (True, [], None)
     assert api.get("/api/v1/datasets").json() == []
 
     archive.hold.clear()  # keep the first request waiting so the running state is visible
     response = start(api, symbol="EURUSD", first_month="2025-03", last_month="2025-04")
     assert response.status_code == 202, response.text
-    job = response.json()["download"]
-    assert (job["state"], job["dataset_id"]) == ("RUNNING", "exness-eurusd-202503-202504")
-    again = start(api, symbol="XAUUSD", first_month="2025-03", last_month="2025-03")
-    assert (again.status_code, again.json()["code"]) == (409, "DOWNLOAD_RUNNING")
-    archive.hold.set()
-    manager(api).wait(60)
-
-    done = api.get("/api/v1/data/download").json()["download"]
-    assert (done["state"], done["error"]) == ("COMPLETED", None)
-    assert (done["phase"], done["month_index"], done["months"]) == ("IMPORTING", 2, 2)
-    assert done["finished_at"] is not None
-    assert [url.rsplit("/", 1)[1] for url in archive.requests] == [
-        "Exness_EURUSD_2025_03.zip",
-        "Exness_EURUSD_2025_04.zip",
-    ]
-
-    # The new dataset is listed and usable at once.
-    datasets = api.get("/api/v1/datasets").json()
-    assert [d["id"] for d in datasets] == ["exness-eurusd-202503-202504"]
-    assert (datasets[0]["provider"], datasets[0]["synthetic"]) == ("Exness", False)
-    created = api.post(
-        "/api/v1/sessions",
-        json={
-            "command_id": "download-test-1",
-            "request": {
-                "mode": "MANUAL",
-                "symbol": "EURUSD",
-                "dataset_id": "exness-eurusd-202503-202504",
-                "start_date": "2025-03-04",
-                "end_date": "2025-03-05",
-                "strategy_id": "mtf_structure_choch",
-                "strategy_version": "0.1.0",
-            },
-        },
+    body = response.json()
+    assert [m["month"] for m in body["added"]] == ["2025-03", "2025-04"]
+    assert [m["month"] for m in body["queued"]] == ["2025-03", "2025-04"]
+    # Another symbol simply joins the queue.
+    assert (
+        start(api, symbol="XAUUSD", first_month="2025-03", last_month="2025-03").status_code == 202
     )
-    assert created.status_code == 201, created.text
-    bars = api.get(f"/api/v1/sessions/{created.json()['id']}/bars", params={"timeframe": "1H"})
-    assert bars.status_code == 200 and bars.json()["bars"]
+    while archive.requests == []:
+        pass
+    running = api.get("/api/v1/data/download").json()
+    assert (running["downloading"]["symbol"], running["downloading"]["month"]) == (
+        "EURUSD",
+        "2025-03",
+    )
+    archive.hold.set()
+    assert fetcher(api).wait_idle(60)
 
-    # Asking for the same period again is refused; nothing is downloaded twice.
+    done = api.get("/api/v1/data/download").json()
+    assert (done["queued"], done["failed"], done["downloading"], done["importing"]) == (
+        [],
+        [],
+        None,
+        None,
+    )
+    assert [(m["symbol"], m["month"]) for m in done["finished"]] == [
+        ("EURUSD", "2025-03"),
+        ("EURUSD", "2025-04"),
+        ("XAUUSD", "2025-03"),
+    ]
+    datasets = sorted(d["id"] for d in api.get("/api/v1/datasets").json())
+    assert datasets == ["exness-eurusd-202503", "exness-eurusd-202504", "exness-xauusd-202503"]
+    # The archives are not kept once imported: the dataset is the copy that is kept.
+    assert list((tmp_path / "data" / "raw" / "exness").glob("*")) == []
+
+    # Asking for months that are all here is refused; nothing is downloaded twice.
     repeat = start(api, symbol="EURUSD", first_month="2025-03", last_month="2025-04")
     assert (repeat.status_code, repeat.json()["code"]) == (409, "DATASET_EXISTS")
-    assert len(archive.requests) == 2
+    # A range overlapping them fetches only the new month.
+    more = start(api, symbol="EURUSD", first_month="2025-02", last_month="2025-04").json()
+    assert [m["month"] for m in more["added"]] == ["2025-02"]
+    assert fetcher(api).wait_idle(60)
+    assert len(archive.requests) == 4
 
 
-def test_progress_reports_bytes_of_the_month_in_flight(app_client: TestClient) -> None:
-    seen: list[tuple[str, int, int | None, int]] = []
-    target = manager(app_client)
-    original = target._run
-
-    def run(job: Any) -> None:
-        class Spy:
-            def __setattr__(self, name: str, value: Any) -> None:
-                if name == "progress":
-                    seen.append(
-                        (value.phase, value.bytes_done, value.bytes_total, value.month_index)
-                    )
-                setattr(job, name, value)
-
-            def __getattr__(self, name: str) -> Any:
-                return getattr(job, name)
-
-        original(Spy())  # type: ignore[arg-type]
-
-    target._run = run  # type: ignore[method-assign]
-    assert (
-        start(app_client, symbol="EURUSD", first_month="2025-03", last_month="2025-03").status_code
-        == 202
-    )
-    target.wait(60)
-    downloading = [s for s in seen if s[0] == "DOWNLOADING" and s[1] > 0]
-    assert downloading, seen
-    assert all(total is not None and 0 < done <= total for _, done, total, _ in downloading)
-    assert downloading[-1][1] == downloading[-1][2]  # ended at the full size
-    assert seen[-1][0] == "IMPORTING"
+def test_a_long_range_has_no_month_limit(app_client: TestClient, archive: Archive) -> None:
+    response = start(app_client, symbol="EURUSD", first_month="2023-01", last_month="2025-04")
+    assert response.status_code == 202, response.text
+    assert len(response.json()["added"]) == 28
+    assert fetcher(app_client).wait_idle(120)
+    ids = {d["id"] for d in app_client.get("/api/v1/datasets").json()}
+    assert len(ids) == 28
 
 
 def test_a_month_exness_does_not_have_fails_cleanly(
@@ -200,22 +184,20 @@ def test_a_month_exness_does_not_have_fails_cleanly(
         start(app_client, symbol="XAUUSD", first_month="2025-03", last_month="2025-04").status_code
         == 202
     )
-    manager(app_client).wait(60)
-    job = app_client.get("/api/v1/data/download").json()["download"]
-    assert job["state"] == "FAILED"
-    assert "Exness 沒有 XAUUSD 2025-04" in job["error"]
-    assert app_client.get("/api/v1/datasets").json() == []
-    assert not (tmp_path / "market" / "exness-xauusd-202503-202504").exists()
+    assert fetcher(app_client).wait_idle(60)
+    status = app_client.get("/api/v1/data/download").json()
+    assert [(f["month"], "Exness 沒有 XAUUSD 2025-04" in f["error"]) for f in status["failed"]] == [
+        ("2025-04", True)
+    ]
+    assert [d["id"] for d in app_client.get("/api/v1/datasets").json()] == ["exness-xauusd-202503"]
+    assert not (tmp_path / "market" / "exness-xauusd-202504").exists()
     assert not list((tmp_path / "data" / "raw" / "exness").glob("*.part"))
-    # The month that did arrive is kept, so a retry of just that month does not fetch it again.
-    before = len(archive.requests)
-    assert (
-        start(app_client, symbol="XAUUSD", first_month="2025-03", last_month="2025-03").status_code
-        == 202
-    )
-    manager(app_client).wait(60)
-    assert app_client.get("/api/v1/data/download").json()["download"]["state"] == "COMPLETED"
-    assert len(archive.requests) == before
+    # Asking again retries only the month that failed.
+    archive.missing.clear()
+    retry = start(app_client, symbol="XAUUSD", first_month="2025-03", last_month="2025-04")
+    assert [m["month"] for m in retry.json()["added"]] == ["2025-04"]
+    assert fetcher(app_client).wait_idle(60)
+    assert app_client.get("/api/v1/data/download").json()["failed"] == []
 
 
 def _body(symbol: str, first: str, last: str) -> dict[str, str]:
@@ -228,7 +210,6 @@ def _body(symbol: str, first: str, last: str) -> dict[str, str]:
         (_body("GBPUSD", "2025-03", "2025-03"), "UNSUPPORTED_SYMBOL"),
         (_body("EURUSD", "2025-04", "2025-03"), "INVALID_MONTH_RANGE"),
         (_body("EURUSD", "2025-05", "2025-05"), "MONTH_NOT_COMPLETE"),
-        (_body("EURUSD", "2024-06", "2025-01"), "TOO_MANY_MONTHS"),
         (_body("EURUSD", "1999-01", "1999-01"), "INVALID_MONTH"),
     ],
 )
@@ -238,7 +219,7 @@ def test_requests_that_cannot_work_are_refused_before_anything_starts(
     response = start(app_client, **body)
     assert (response.status_code, response.json()["code"]) == (422, code)
     assert archive.requests == []
-    assert app_client.get("/api/v1/data/download").json()["download"] is None
+    assert app_client.get("/api/v1/data/download").json()["queued"] == []
     assert (
         start(app_client, symbol="EURUSD", first_month="2025-3", last_month="2025-03").status_code
         == 422
@@ -247,10 +228,6 @@ def test_requests_that_cannot_work_are_refused_before_anything_starts(
 
 def test_the_report_service_offers_no_download(market_root: Path, tmp_path: Path) -> None:
     api = make_client(market_root, tmp_path)  # data_download off
-    assert api.get("/api/v1/data/download").json() == {
-        "available": False,
-        "max_months": 6,
-        "download": None,
-    }
+    assert api.get("/api/v1/data/download").json()["available"] is False
     response = start(api, symbol="EURUSD", first_month="2025-03", last_month="2025-03")
     assert (response.status_code, response.json()["code"]) == (404, "DOWNLOAD_UNAVAILABLE")

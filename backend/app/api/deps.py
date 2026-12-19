@@ -9,6 +9,7 @@ from fastapi import Depends, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.application.market_data import MonthFetcher
 from app.infrastructure.db.models import User
 from app.infrastructure.marketdata.reader import MarketDataStore
 
@@ -18,6 +19,15 @@ LOCAL_USER_ID = "00000000-0000-4000-8000-000000000001"
 def get_store(request: Request) -> MarketDataStore:
     store: MarketDataStore = request.app.state.market_store
     return store
+
+
+def get_fetcher(request: Request) -> MonthFetcher | None:
+    """The background month downloader; None where downloading is not offered."""
+    fetcher: MonthFetcher | None = getattr(request.app.state, "month_fetcher", None)
+    return fetcher
+
+
+FetcherDep = Annotated[MonthFetcher | None, Depends(get_fetcher)]
 
 
 def get_db(request: Request) -> Iterator[Session]:
