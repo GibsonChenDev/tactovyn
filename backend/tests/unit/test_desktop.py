@@ -7,7 +7,10 @@ import os
 import socket
 import subprocess
 import sys
+import threading
+import types
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -114,6 +117,88 @@ def test_smoke_run_starts_the_program_and_backtests_generated_data(tmp_path: Pat
             "auto_run": True,
             "report": True,
             "rr": True,
+            "window": True,
         }
     assert (tmp_path / "logs" / desktop.LOG_FILE).is_file()
     assert not (tmp_path / desktop.INSTANCE_FILE).exists()
+
+
+class _Hook:
+    def __init__(self) -> None:
+        self.handlers: list[Any] = []
+
+    def __iadd__(self, handler: Any) -> _Hook:
+        self.handlers.append(handler)
+        return self
+
+    def fire(self) -> None:
+        for handler in self.handlers:
+            handler()
+
+
+class _FakeWebview(types.ModuleType):
+    """Stands in for the window library: ``start`` runs the helper thread as the real one
+    does (not a daemon), then blocks until the window is closed or destroyed."""
+
+    def __init__(self, user_closes: bool, broken: bool = False) -> None:
+        super().__init__("webview")
+        self.user_closes = user_closes
+        self.broken = broken
+        self.destroyed = threading.Event()
+        self.closed = _Hook()
+        self.helper: threading.Thread | None = None
+
+    def create_window(self, *_args: Any, **_kwargs: Any) -> Any:
+        if self.broken:
+            raise OSError("WebView2 could not be loaded")
+        events = types.SimpleNamespace(closed=self.closed)
+        return types.SimpleNamespace(events=events, destroy=self.destroyed.set)
+
+    def start(self, func: Any) -> None:
+        self.helper = threading.Thread(target=func)
+        self.helper.start()
+        if not self.user_closes:
+            assert self.destroyed.wait(10), "the program never closed its window"
+        self.closed.fire()
+
+
+def test_closing_the_window_leaves_no_thread_that_keeps_the_program_alive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _FakeWebview(user_closes=True)
+    monkeypatch.setitem(sys.modules, "webview", fake)
+    desktop.open_window("http://127.0.0.1:1", close=threading.Event())
+    assert fake.helper is not None
+    fake.helper.join(5)
+    assert not fake.helper.is_alive()
+    assert not fake.destroyed.is_set()
+
+
+def test_a_restart_request_closes_the_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _FakeWebview(user_closes=False)
+    monkeypatch.setitem(sys.modules, "webview", fake)
+    close = threading.Event()
+    threading.Timer(0.2, close.set).start()
+    desktop.open_window("http://127.0.0.1:1", close=close)
+    assert fake.destroyed.is_set()
+    assert fake.helper is not None
+    fake.helper.join(5)
+    assert not fake.helper.is_alive()
+
+
+def test_a_window_that_cannot_open_says_why_in_the_log_and_falls_back_to_the_browser(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setitem(sys.modules, "webview", _FakeWebview(user_closes=True, broken=True))
+    opened: list[str] = []
+    monkeypatch.setitem(sys.modules, "webbrowser", types.SimpleNamespace(open=opened.append))
+    monkeypatch.setitem(sys.modules, "tkinter", types.ModuleType("tkinter"))
+    with caplog.at_level("ERROR"):
+        desktop.open_window("http://127.0.0.1:1", owner=False)
+    assert opened == ["http://127.0.0.1:1"]
+    assert "WebView2 could not be loaded" in caplog.text
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="on Windows the check loads the real window")
+def test_the_window_check_applies_to_windows_only() -> None:
+    assert desktop.window_problem() is None

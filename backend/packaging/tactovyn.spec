@@ -7,6 +7,7 @@
 #
 # Result: dist/Tactovyn/ (Tactovyn.exe on Windows plus its files). Market data is never
 # part of the bundle; each user downloads their own copy from inside the program.
+import sys
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_submodules
@@ -31,6 +32,13 @@ analysis = Analysis(
         *collect_submodules("uvicorn"),
         "sqlalchemy.dialects.sqlite",
         "logging.config",
+        # The program's own window on Windows: the .NET bridge and the WebView2 backend
+        # are chosen at run time, so they are named here rather than left to detection.
+        *(
+            ["clr", "clr_loader", "webview.platforms.winforms", "webview.platforms.edgechromium"]
+            if sys.platform == "win32"
+            else []
+        ),
     ],
     # The desktop program uses SQLite; the PostgreSQL driver is for the cloud service.
     excludes=["psycopg", "psycopg_binary", "pytest", "mypy", "ruff"],

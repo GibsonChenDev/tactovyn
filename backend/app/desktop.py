@@ -178,6 +178,24 @@ def smoke(server: Server, exercise: bool) -> dict[str, bool]:
     return checks
 
 
+def window_problem() -> str | None:
+    """Why this bundle could not show its own window on Windows, or None. Loads what the
+    window needs (the .NET bridge and the WebView2 bindings) without opening anything, so
+    a build that would silently fall back to the browser is caught before it is published."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import clr  # type: ignore[import-not-found]  # noqa: F401
+        import webview  # noqa: F401
+        from webview.platforms import winforms
+
+        logging.getLogger(__name__).info("window renderer: %s", winforms.renderer)
+    except Exception as exc:
+        logging.getLogger(__name__).exception("the embedded window cannot be loaded")
+        return f"{type(exc).__name__}: {exc}"
+    return None
+
+
 def notify(message: str) -> None:
     """Tell the user something when there is no window yet (and maybe no console)."""
     if sys.platform == "win32":
@@ -200,18 +218,29 @@ def open_window(url: str, owner: bool = True, close: threading.Event | None = No
         # No window: serve until asked to stop. For automated checks of the packaged program.
         close.wait()
         return
-    with contextlib.suppress(Exception):
+    try:
         import webview
 
         window = webview.create_window(APP_NAME, url, width=1440, height=900, min_size=(1024, 700))
+        if window is None:
+            raise RuntimeError("the window could not be created")
+        closed = threading.Event()
+        window.events.closed += closed.set
 
         def close_on_request() -> None:
-            close.wait()
-            if window is not None:
-                window.destroy()
+            # Ends with the window. A thread left waiting here would keep the program
+            # alive, invisible, after its window is closed.
+            while not closed.is_set():
+                if close.wait(0.5):
+                    window.destroy()
+                    return
 
         webview.start(close_on_request)
         return
+    except Exception:
+        # The reason must reach the log: without it, "why did it open in my browser?"
+        # cannot be answered from the user's computer.
+        logging.getLogger(__name__).exception("the embedded window failed; using the browser")
     # No embedded window on this computer (for example the WebView2 runtime is missing):
     # use the default browser, and keep a small window whose closing ends the program.
     import tkinter
@@ -334,6 +363,8 @@ def run_smoke(data_dir: Path, seed: bool) -> int:
         server = Server(free_port())
         server.start()
         checks = smoke(server, exercise=seed)
+        problem = window_problem()
+        checks["window" if problem is None else f"window ({problem})"] = problem is None
     except Exception as exc:
         logging.getLogger(__name__).exception("smoke check failed")
         checks[f"start ({type(exc).__name__}: {exc})"] = False

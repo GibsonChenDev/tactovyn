@@ -66,7 +66,9 @@ jobs:
         run: uv run pyinstaller packaging/tactovyn.spec --noconfirm
 
       # The built program itself: start, serve the page, seed generated data, run an
-      # automatic backtest and read its report. No window is opened.
+      # automatic backtest and read its report, and load what its own window needs
+      # (.NET bridge and WebView2 bindings). No window is opened. A build whose window
+      # would not open, and would fall back to the browser, fails here.
       - name: Check the built program
         shell: pwsh
         run: |
