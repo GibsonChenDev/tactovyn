@@ -125,3 +125,15 @@ def test_restart_waits_for_a_running_backtest(api: TestClient, tmp_path: Path) -
 def test_the_cloud_service_has_no_update_endpoints(tmp_path: Path) -> None:
     with make_cloud_client(tmp_path / "data") as client:
         assert client.get("/api/v1/update").status_code == 404
+
+
+def test_a_second_launch_can_ask_the_desktop_program_to_show_its_window(tmp_path: Path) -> None:
+    with make_client(tmp_path / "market", tmp_path / "data") as client:
+        requested = client.app.state.show_requested  # type: ignore[attr-defined]
+        assert not requested.is_set()
+        assert client.post("/api/v1/app/show").status_code == 204
+        assert requested.is_set()
+    with make_cloud_client(tmp_path / "cloud") as cloud:
+        assert (
+            cloud.post("/api/v1/app/show", headers={"X-Tactovyn-Request": "1"}).status_code == 404
+        )

@@ -202,3 +202,87 @@ def test_a_window_that_cannot_open_says_why_in_the_log_and_falls_back_to_the_bro
 @pytest.mark.skipif(sys.platform == "win32", reason="on Windows the check loads the real window")
 def test_the_window_check_applies_to_windows_only() -> None:
     assert desktop.window_problem() is None
+
+
+def test_only_one_copy_can_hold_a_data_folder(tmp_path: Path) -> None:
+    first = desktop.hold_instance_lock(tmp_path)
+    assert first is not None
+    assert desktop.hold_instance_lock(tmp_path) is None
+    # Another data folder is another installation and is not affected.
+    other = desktop.hold_instance_lock(tmp_path / "other")
+    assert other is not None
+    other.close()
+    # Released when the holder ends, without any clean-up by the program.
+    first.close()
+    again = desktop.hold_instance_lock(tmp_path)
+    assert again is not None
+    again.close()
+
+
+def test_a_copy_that_was_killed_does_not_block_the_next_start(tmp_path: Path) -> None:
+    code = (
+        "import sys, time; from pathlib import Path; from app import desktop;"
+        "lock = desktop.hold_instance_lock(Path(sys.argv[1]));"
+        "print('held', flush=True); time.sleep(60)"
+    )
+    holder = subprocess.Popen(
+        [sys.executable, "-c", code, str(tmp_path)], cwd=BACKEND, stdout=subprocess.PIPE, text=True
+    )
+    try:
+        assert holder.stdout is not None and holder.stdout.readline().strip() == "held"
+        assert desktop.hold_instance_lock(tmp_path) is None
+    finally:
+        holder.kill()
+        holder.wait(10)
+    lock = desktop.hold_instance_lock(tmp_path)
+    assert lock is not None
+    lock.close()
+
+
+def test_a_second_launch_asks_the_running_copy_to_show_itself(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[str] = []
+    opened: list[str] = []
+    monkeypatch.setattr(desktop, "running_instance", lambda _d: "http://127.0.0.1:9")
+    monkeypatch.setattr(desktop, "show_running_instance", lambda _d, url: asked.append(url) or True)
+    monkeypatch.setattr(desktop, "open_window", lambda url, **_k: opened.append(url))
+    assert desktop.defer_to_running_instance(tmp_path) is True
+    assert asked == ["http://127.0.0.1:9"]
+    assert opened == []  # no second window
+
+
+def test_a_second_launch_waits_for_a_copy_that_is_still_starting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answers = iter([None, None, "http://127.0.0.1:9"])
+    monkeypatch.setattr(desktop, "running_instance", lambda _d: next(answers))
+    monkeypatch.setattr(desktop, "show_running_instance", lambda _d, _u: True)
+    monkeypatch.setattr(desktop.time, "sleep", lambda _s: None)
+    assert desktop.defer_to_running_instance(tmp_path, wait_seconds=30) is True
+    # Nothing is running and nothing is starting: this launch is the program.
+    monkeypatch.setattr(desktop, "running_instance", lambda _d: None)
+    assert desktop.defer_to_running_instance(tmp_path) is False
+
+
+def test_the_window_comes_forward_when_asked_and_keeps_running(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _FakeWebview(user_closes=False)
+    calls: list[str] = []
+    real_create = fake.create_window
+
+    def create_window(*args: Any, **kwargs: Any) -> Any:
+        window = real_create(*args, **kwargs)
+        window.restore = lambda: calls.append("restore")
+        window.show = lambda: calls.append("show")
+        return window
+
+    fake.create_window = create_window  # type: ignore[method-assign]
+    monkeypatch.setitem(sys.modules, "webview", fake)
+    close, show = threading.Event(), threading.Event()
+    show.set()
+    threading.Timer(1.0, close.set).start()
+    desktop.open_window("http://127.0.0.1:1", close=close, show=show)
+    assert calls == ["restore", "show"]
+    assert not show.is_set()  # ready for the next request

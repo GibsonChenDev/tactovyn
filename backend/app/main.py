@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
@@ -136,6 +137,13 @@ def _desktop(app: FastAPI, settings: Settings) -> None:
         return AppInfo(
             mode="desktop", version=APP_VERSION, user=AppUser(username="local", role="LOCAL")
         )
+
+    #: Set by a second launch of the program; the running copy brings its window forward.
+    app.state.show_requested = threading.Event()
+
+    @app.post("/api/v1/app/show", status_code=204)
+    def show_window() -> None:
+        app.state.show_requested.set()
 
     app.include_router(auto.router)
     app.include_router(cloud_link.router)

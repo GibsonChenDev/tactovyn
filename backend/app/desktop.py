@@ -33,6 +33,7 @@ from app.paths import default_data_dir, is_packaged
 APP_NAME = "Tactovyn"
 HOST = "127.0.0.1"
 INSTANCE_FILE = "instance.json"
+LOCK_FILE = "instance.lock"
 SMOKE_FILE = "smoke.json"
 LOG_FILE = "tactovyn.log"
 START_TIMEOUT_SECONDS = 60.0
@@ -62,6 +63,62 @@ def running_instance(data_dir: Path) -> str | None:
         return None
     url = f"http://{HOST}:{port}"
     return url if answers(f"{url}/healthz") else None
+
+
+def hold_instance_lock(data_dir: Path) -> Any | None:
+    """Claim to be the one running copy for this data folder. Returns a handle to keep
+    for the life of the process (the system releases it when the process ends, however
+    it ends), or None when another copy already holds it."""
+    data_dir.mkdir(parents=True, exist_ok=True)
+    handle = (data_dir / LOCK_FILE).open("a+b")
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
+
+
+def show_running_instance(data_dir: Path, url: str) -> bool:
+    """Ask the copy that is already running to bring its window forward."""
+    if sys.platform == "win32":
+        # Windows lets a program take the foreground only if the one that has it (this
+        # process, which the user just started) allows it.
+        with contextlib.suppress(Exception):
+            import ctypes
+
+            pid = int(json.loads((data_dir / INSTANCE_FILE).read_text())["pid"])
+            ctypes.windll.user32.AllowSetForegroundWindow(pid)
+    try:
+        request = urllib.request.Request(f"{url}/api/v1/app/show", data=b"", method="POST")
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return bool(response.status == 204)
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
+
+
+def defer_to_running_instance(data_dir: Path, wait_seconds: float = 0.0) -> bool:
+    """True when another copy is running and has been asked to show itself, so this
+    launch has nothing left to do. ``wait_seconds`` covers a copy that is still starting."""
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        existing = running_instance(data_dir)
+        if existing is not None:
+            if not show_running_instance(data_dir, existing):
+                # A copy from before this request existed: show it the old way.
+                open_window(existing, owner=False)
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.25)
 
 
 def prepare_environment(data_dir: Path) -> None:
@@ -210,10 +267,28 @@ def _never() -> threading.Event:
     return threading.Event()
 
 
-def open_window(url: str, owner: bool = True, close: threading.Event | None = None) -> None:
-    """Show the application. Returns when the user closes it. ``owner`` is false for a
-    second launch, which only shows the copy that is already running."""
+def bring_forward(window: Any) -> None:
+    """Un-minimize the window and put it in front. Never raises: failing to come
+    forward must not disturb the running program."""
+    with contextlib.suppress(Exception):
+        window.restore()
+        window.show()
+        # Briefly "always on top" is what reliably raises a window on Windows.
+        window.on_top = True
+        window.on_top = False
+
+
+def open_window(
+    url: str,
+    owner: bool = True,
+    close: threading.Event | None = None,
+    show: threading.Event | None = None,
+) -> None:
+    """Show the application. Returns when the user closes it. ``close`` closes it from
+    the program; ``show`` (set again each time) brings it in front of other windows.
+    ``owner`` is false when this process only shows a copy that is already running."""
     close = close or _never()
+    show = show or _never()
     if os.environ.get("TACTOVYN_HEADLESS") == "1":
         # No window: serve until asked to stop. For automated checks of the packaged program.
         close.wait()
@@ -231,9 +306,12 @@ def open_window(url: str, owner: bool = True, close: threading.Event | None = No
             # Ends with the window. A thread left waiting here would keep the program
             # alive, invisible, after its window is closed.
             while not closed.is_set():
-                if close.wait(0.5):
+                if close.wait(0.25):
                     window.destroy()
                     return
+                if show.is_set():
+                    show.clear()
+                    bring_forward(window)
 
         webview.start(close_on_request)
         return
@@ -258,8 +336,12 @@ def open_window(url: str, owner: bool = True, close: threading.Event | None = No
     def poll() -> None:
         if close.is_set():
             root.destroy()
-        else:
-            root.after(500, poll)
+            return
+        if show.is_set():
+            show.clear()
+            webbrowser.open(url)
+            root.lift()
+        root.after(500, poll)
 
     poll()
     root.mainloop()
@@ -276,13 +358,20 @@ def main(argv: list[str] | None = None) -> int:
     data_dir: Path = args.data_dir or Path(os.environ.get("TACTOVYN_DATA_DIR", default_data_dir()))
     if args.apply_update is not None:
         return apply_update(args.apply_update, data_dir, keep_data_dir=args.data_dir is not None)
-    if not args.smoke and (existing := running_instance(data_dir)) is not None:
-        open_window(existing, owner=False)
+    if not args.smoke and defer_to_running_instance(data_dir):
         return 0
     prepare_environment(data_dir)
     log_to_file(data_dir)
     if args.smoke:
         return run_smoke(data_dir, seed=args.seed)
+    # One running copy per data folder: two would share the database and keep the
+    # program files in use, which blocks updates. Kept until the process ends.
+    lock = hold_instance_lock(data_dir)
+    if lock is None:
+        # Started twice in quick succession: the other copy is still starting.
+        if not defer_to_running_instance(data_dir, wait_seconds=START_TIMEOUT_SECONDS):
+            notify(f"{APP_NAME} 已經在執行中。")
+        return 0
     if is_packaged() and start_staged_update(data_dir):
         return 0
 
@@ -295,7 +384,9 @@ def main(argv: list[str] | None = None) -> int:
         info: dict[str, Any] = {"port": server.port, "pid": os.getpid()}
         marker.write_text(json.dumps(info))
         updater: updates.Updater = server.app.state.updater
-        open_window(server.url, close=updater.restart_requested)
+        open_window(
+            server.url, close=updater.restart_requested, show=server.app.state.show_requested
+        )
         restart = updater.restart_requested.is_set()
     except Exception as exc:
         logging.getLogger(__name__).exception("start-up failed")
