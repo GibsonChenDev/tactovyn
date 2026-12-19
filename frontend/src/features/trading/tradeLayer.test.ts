@@ -74,8 +74,25 @@ describe('buildTradeLayer', () => {
     expect(layer.lines).toEqual([])
     expect(layer.marks.map((m) => [m.kind, m.timestamp, m.text, m.tone])).toEqual([
       ['entry', 1000, '#1', 'neutral'],
-      ['exit', 2000, '−30.20', 'loss'],
+      ['exit', 2000, '停損 −30.20', 'loss'],
     ])
+  })
+
+  it('gives every trade a block from its fill to its close, between its stop and its target', () => {
+    const closed = trade({ id: 3, side: 'SELL', state: 'CLOSED', sl_price: '1.10300', tp_price: '1.09400', exit_price: '1.09400', exit_ts_ms: 2000, exit_reason: 'TP', pnl: '60.00', unrealized_pnl: null })
+    const layer = buildTradeLayer({ quote: null, account, orders: [], trades: [closed, trade({})] }, [], 3)
+    expect(layer.boxes).toEqual([
+      { id: 'trade-3-box', side: 'SELL', entryTimestamp: 1000, entryPrice: 1.1, exitTimestamp: 2000, exitPrice: 1.094, slPrice: 1.103, tpPrice: 1.094, tone: 'profit', dim: false, selected: true },
+      // Still open: no exit, so the block runs to the replay position; other trades step back.
+      { id: 'trade-1-box', side: 'BUY', entryTimestamp: 1000, entryPrice: 1.1, exitTimestamp: null, exitPrice: null, slPrice: 1.097, tpPrice: 1.106, tone: 'neutral', dim: true, selected: false },
+    ])
+    expect(layer.marks.find((m) => m.id === 'trade-3-out')?.text).toBe('停利 +60.00')
+  })
+
+  it('labels a manual close as such', () => {
+    const closed = trade({ state: 'CLOSED', exit_price: '1.10050', exit_ts_ms: 2000, exit_reason: 'MANUAL', pnl: '5.00', unrealized_pnl: null })
+    const layer = buildTradeLayer({ quote: null, account, orders: [], trades: [closed] }, [], null)
+    expect(layer.marks.at(-1)?.text).toBe('平倉 +5.00')
   })
 
   it('never invents an exit for a trade left open at the end', () => {
@@ -106,6 +123,7 @@ describe('buildTradeLayer', () => {
     expect(buildTradeLayer(undefined, [{ kind: 'tp', price: 2 }], null)).toEqual({
       lines: [{ id: 'draft-tp', kind: 'tp', price: 2, label: '草稿 停利', draft: true, dim: false }],
       marks: [],
+      boxes: [],
     })
   })
 })

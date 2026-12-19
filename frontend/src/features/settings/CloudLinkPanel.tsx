@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
-import { hostOf } from '@/features/cloud/cloudView'
+import { DEFAULT_CLOUD_URL, hostOf } from '@/features/cloud/cloudView'
 import { api } from '@/shared/api/client'
 import { formatDateTime } from '@/shared/lib/time'
 import { Button } from '@/shared/ui/Button'
@@ -11,7 +11,9 @@ import { Field } from '@/shared/ui/Field'
 export function CloudLinkPanel() {
   const client = useQueryClient()
   const link = useQuery({ queryKey: ['cloud-link'], queryFn: api.cloudLink })
-  const [url, setUrl] = useState('')
+  const [url, setUrl] = useState(DEFAULT_CLOUD_URL)
+  // The address is set for the user; typing another one is the exception.
+  const [editingUrl, setEditingUrl] = useState(false)
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const settle = () => {
@@ -62,21 +64,40 @@ export function CloudLinkPanel() {
   return (
     <form onSubmit={submit} className="flex flex-col gap-4 px-4 py-4" data-testid="cloud-link-form">
       <div className="grid gap-4 md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)]">
-        <Field label="後台網址">
-          {(control) => (
-            <input
-              {...control}
-              inputMode="url"
-              spellCheck={false}
-              placeholder="https://"
-              maxLength={300}
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              className={controlClass}
-              data-testid="cloud-url"
-            />
-          )}
-        </Field>
+        {editingUrl ? (
+          <Field label="後台網址">
+            {(control) => (
+              <input
+                {...control}
+                inputMode="url"
+                spellCheck={false}
+                placeholder="https://"
+                maxLength={300}
+                value={url}
+                onChange={(e) => setUrl(e.target.value)}
+                className={controlClass}
+                data-testid="cloud-url"
+              />
+            )}
+          </Field>
+        ) : (
+          <div className="flex min-w-0 flex-col gap-1.5">
+            <span className="text-xs text-muted">後台網址</span>
+            <div className="flex h-9 items-center gap-2">
+              <span className="truncate text-[13px] text-text" data-testid="cloud-url-fixed">
+                {hostOf(url)}
+              </span>
+              <button
+                type="button"
+                onClick={() => setEditingUrl(true)}
+                className="shrink-0 text-xs text-muted underline-offset-2 hover:text-text hover:underline"
+                data-testid="cloud-url-change"
+              >
+                變更
+              </button>
+            </div>
+          </div>
+        )}
         <Field label="帳號">
           {(control) => (
             <input {...control} autoCapitalize="none" spellCheck={false} maxLength={80} value={username} onChange={(e) => setUsername(e.target.value)} className={controlClass} data-testid="cloud-username" />

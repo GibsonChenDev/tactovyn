@@ -9,6 +9,7 @@ import { CandleSchemeSwitch } from '@/shared/ui/CandleSchemeSwitch'
 import { Segmented } from '@/shared/ui/Segmented'
 import { CloudLinkPanel } from './CloudLinkPanel'
 import { DataDownloadPanel } from './DataDownloadPanel'
+import { summarizeDatasets } from './datasetSummary'
 
 export function SettingsPage() {
   const theme = useTheme((s) => s.theme)
@@ -54,18 +55,20 @@ export function SettingsPage() {
         ) : datasets.data.length === 0 ? (
           <Empty>還沒有行情資料。</Empty>
         ) : (
-          <Table head={['資料集', '商品', '涵蓋期間', '報價筆數', '非預期缺口', '來源']} testId="datasets-table">
-            {datasets.data.map((d) => (
-              <tr key={d.id} className="border-b border-border last:border-b-0">
-                <Cell className="max-w-[260px] truncate text-text" title={d.id}>{d.label}</Cell>
+          <Table head={['商品', '涵蓋期間', '報價筆數', '非預期缺口', '來源']} testId="datasets-table">
+            {summarizeDatasets(datasets.data).map((d) => (
+              <tr key={d.key} className="border-b border-border align-top last:border-b-0">
                 <Cell className="font-medium text-text">{d.symbol}</Cell>
-                <Cell className="tabular whitespace-nowrap">
-                  {formatDate(d.first_tick_utc_ms)} – {formatDate(d.last_tick_utc_ms)}
+                <Cell className="tabular">
+                  {d.ranges.map((range) => (
+                    <span key={range.firstUtcMs} className="block whitespace-nowrap">
+                      {formatDate(range.firstUtcMs)} – {formatDate(range.lastUtcMs)}
+                    </span>
+                  ))}
+                  {d.parts > 1 ? <span className="block text-xs text-faint">共 {d.parts} 個月份檔</span> : null}
                 </Cell>
-                <Cell className="tabular">{d.tick_count.toLocaleString('en-US')}</Cell>
-                <Cell className={d.unexpected_gap_count ? 'tabular text-warning' : 'tabular'}>
-                  {d.unexpected_gap_count}
-                </Cell>
+                <Cell className="tabular">{d.tickCount.toLocaleString('en-US')}</Cell>
+                <Cell className={d.unexpectedGaps ? 'tabular text-warning' : 'tabular'}>{d.unexpectedGaps}</Cell>
                 <Cell className="whitespace-nowrap">{d.synthetic ? '合成資料（非真實行情）' : d.provider}</Cell>
               </tr>
             ))}

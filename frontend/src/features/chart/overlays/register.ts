@@ -37,6 +37,15 @@ export interface TradeMarkExtendData {
   dim: boolean
 }
 
+export interface TradeBoxExtendData {
+  side: 'BUY' | 'SELL'
+  tone: 'profit' | 'loss' | 'neutral'
+  /** False while the position is open: there is no exit to draw a path to. */
+  closed: boolean
+  dim: boolean
+  selected: boolean
+}
+
 export interface SwingExtendData {
   kind: 'HIGH' | 'LOW'
 }
@@ -72,6 +81,20 @@ const labelStyle = (color: string) => ({
   family: FONT_FAMILY,
   backgroundColor: 'transparent',
   borderColor: 'transparent',
+})
+
+/** A label that stays readable on top of candles: its own small backdrop. */
+const pillStyle = (color: string, dim = false) => ({
+  color,
+  size: 11,
+  family: FONT_FAMILY,
+  backgroundColor: withAlpha(palette().bg, dim ? 0.4 : 0.82),
+  borderColor: 'transparent',
+  paddingLeft: 4,
+  paddingRight: 4,
+  paddingTop: 2,
+  paddingBottom: 2,
+  borderRadius: 3,
 })
 
 /** Index of the first bar at or after `timestamp`. */
@@ -471,6 +494,80 @@ export function registerOverlays(): void {
     },
   })
 
+  // One trade as a block, the way a position tool shows it: a green zone from the entry
+  // to the target and a red zone from the entry to the stop, as wide as the trade lasted.
+  // Points: entry, end (exit, or the replay position while open), stop, target.
+  registerOverlay<TradeBoxExtendData>({
+    name: OVERLAY.tradeBox,
+    totalStep: 5,
+    lock: true,
+    needDefaultPointFigure: false,
+    needDefaultXAxisFigure: false,
+    needDefaultYAxisFigure: false,
+    createPointFigures: ({ chart, coordinates, overlay }) => {
+      const [entry, end, stop, target] = coordinates
+      if (!entry || !end || !stop || !target) return []
+      const p = palette()
+      const data = overlay.extendData
+      const precision = precisionOf(chart)
+      // A trade closed within its entry bar still gets a visible width.
+      const left = entry.x
+      const right = Math.max(end.x, left + 10)
+      const width = right - left
+      const fill = data.dim ? 0.04 : data.selected ? 0.2 : 0.12
+      const edge = data.dim ? 0.2 : 0.85
+      const zone = (y: number, color: string): OverlayFigure => ({
+        type: 'rect',
+        attrs: { x: left, y: Math.min(entry.y, y), width, height: Math.abs(y - entry.y) },
+        styles: { style: 'fill', color: withAlpha(color, fill) },
+        ignoreEvent: true,
+      })
+      const level = (y: number, color: string, dashed: boolean): OverlayFigure => ({
+        type: 'line',
+        attrs: { coordinates: [{ x: left, y }, { x: right, y }] },
+        styles: { style: dashed ? 'dashed' : 'solid', dashedValue: [3, 3], size: 1, color: withAlpha(color, edge) },
+        ignoreEvent: true,
+      })
+      const figures: OverlayFigure[] = [
+        zone(target.y, p.profit),
+        zone(stop.y, p.loss),
+        level(target.y, p.profit, false),
+        level(stop.y, p.loss, false),
+        level(entry.y, p.text, true),
+      ]
+      if (data.closed) {
+        // From the fill to where the trade actually ended.
+        const toned = data.tone === 'profit' ? p.profit : data.tone === 'loss' ? p.loss : p.text
+        figures.push({
+          type: 'line',
+          attrs: { coordinates: [{ x: left, y: entry.y }, { x: right, y: end.y }] },
+          styles: { style: 'dashed', dashedValue: [2, 3], size: 1, color: withAlpha(toned, data.dim ? 0.2 : 0.7) },
+          ignoreEvent: true,
+        })
+      }
+      // Prices are written when there is room for them, or when the trade is the chosen one.
+      // They sit just left of the block, each on its own line, so the candles inside stay clear.
+      const entryValue = overlay.points[0]?.value
+      const stopValue = overlay.points[2]?.value
+      const targetValue = overlay.points[3]?.value
+      const roomy = width >= 96 && Math.abs(target.y - stop.y) >= 44
+      if ((data.selected || (roomy && !data.dim)) && entryValue !== undefined && stopValue !== undefined && targetValue !== undefined) {
+        const label = (y: number, text: string, color: string): OverlayFigure => ({
+          type: 'text',
+          attrs: { x: left - 6, y, text, align: 'right', baseline: 'middle' },
+          styles: pillStyle(withAlpha(color, data.dim ? 0.5 : 1), data.dim),
+          ignoreEvent: true,
+        })
+        figures.push(
+          label(target.y, `停利 ${targetValue.toFixed(precision)}`, p.profit),
+          label(entry.y, `${data.side === 'BUY' ? '買進' : '賣出'} ${entryValue.toFixed(precision)}`, p.text),
+          label(stop.y, `停損 ${stopValue.toFixed(precision)}`, p.loss),
+        )
+      }
+      return figures
+    },
+  })
+
   // Where a trade was filled or closed. Entries point in the trade's direction.
   registerOverlay<TradeMarkExtendData>({
     name: OVERLAY.tradeMark,
@@ -503,7 +600,7 @@ export function registerOverlays(): void {
           {
             type: 'text',
             attrs: { x: point.x, y: base + direction * 3, text: data.text, align: 'center', baseline: direction === 1 ? 'top' : 'bottom' },
-            styles: { ...labelStyle(color), size: 10 },
+            styles: { ...pillStyle(color, data.dim), size: 10 },
             ignoreEvent: true,
           },
         )
@@ -517,8 +614,9 @@ export function registerOverlays(): void {
           },
           {
             type: 'text',
+            // Beyond the exit, on the side away from the trade's entry.
             attrs: { x: point.x, y: point.y - direction * 9, text: data.text, align: 'center', baseline: direction === 1 ? 'bottom' : 'top' },
-            styles: { ...labelStyle(toned), size: 10 },
+            styles: pillStyle(toned, data.dim),
             ignoreEvent: true,
           },
         )

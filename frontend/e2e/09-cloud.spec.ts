@@ -73,6 +73,9 @@ test('the cloud asks everyone to sign in, and says nothing about which part was 
 test('the desktop links to the cloud with an account and keeps no password', async ({ page }) => {
   await page.goto('/settings')
   await expect(page.getByTestId('cloud-link-form')).toBeVisible()
+  // The address is already set; another one is typed only on request.
+  await expect(page.getByTestId('cloud-url-fixed')).toHaveText('tactovyn-reports.onrender.com')
+  await page.getByTestId('cloud-url-change').click()
   await page.getByTestId('cloud-url').fill('example.com')
   await page.getByTestId('cloud-username').fill(INVESTOR.username)
   await page.getByTestId('cloud-password').fill(INVESTOR.password)

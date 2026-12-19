@@ -88,6 +88,21 @@ test.describe.serial('backtests: create, list, copy', () => {
     await expect(rows(page)).toHaveCount(1) // nothing was created
   })
 
+  test('a click beside the dialog keeps it and what was typed; 取消 closes it', async ({ page }) => {
+    await page.goto('/')
+    await page.getByRole('button', { name: '新增回測' }).first().click()
+    const dialog = page.getByTestId('new-backtest-dialog')
+    await expect(dialog).toBeVisible()
+    const name = dialog.getByTestId('form-start')
+    await name.fill('2025-03-20')
+    await page.mouse.click(8, 8)
+    await page.mouse.click(8, 400)
+    await expect(dialog).toBeVisible()
+    await expect(name).toHaveValue('2025-03-20')
+    await dialog.getByRole('button', { name: '取消' }).click()
+    await expect(dialog).toBeHidden()
+  })
+
   test('auto backtest on gold: SL and TP rules are shown up front', async ({ page }) => {
     await page.goto('/')
     await page.getByTestId('new-backtest').click()
@@ -208,7 +223,7 @@ test('strategy page states the provisional status, the original wording and the 
 
 test('settings: theme and candle colours persist; data and instrument specs are listed', async ({ page }) => {
   await page.goto('/settings')
-  await expect(page.getByTestId('datasets-table')).toContainText('SYNTHETIC EURUSD')
+  await expect(page.getByTestId('datasets-table')).toContainText('EURUSD')
   await expect(page.getByTestId('datasets-table')).toContainText('合成資料（非真實行情）')
   await expect(page.getByTestId('instruments-table')).toContainText('未核對')
   await page.screenshot({ path: `${SHOTS}/settings-1440x900-dark.png`, fullPage: true })

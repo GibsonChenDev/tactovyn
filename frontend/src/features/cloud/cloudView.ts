@@ -1,6 +1,9 @@
 import type { CloudReport, CloudUpload } from '@/shared/api/client'
 import { formatDateTime } from '@/shared/lib/time'
 
+/** The report service this program uploads to unless the user chooses another. */
+export const DEFAULT_CLOUD_URL = 'https://tactovyn-reports.onrender.com'
+
 export interface ReportFilters {
   text: string
   symbol: string

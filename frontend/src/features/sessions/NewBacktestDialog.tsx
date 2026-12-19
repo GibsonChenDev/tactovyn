@@ -100,6 +100,9 @@ export function NewBacktestDialog({ onClose, datasets, strategies, initial, copi
         <Dialog.Overlay className="fixed inset-0 z-40 bg-black/55" />
         <Dialog.Content
           data-testid="new-backtest-dialog"
+          // A click beside the form must not throw away what was filled in: the dialog
+          // closes with 取消, the close button or Esc.
+          onInteractOutside={(event) => event.preventDefault()}
           className="fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100vh-32px)] w-[min(580px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border border-border-strong bg-surface shadow-pop"
         >
           <header className="flex shrink-0 items-start justify-between gap-3 px-6 pt-5 pb-4">

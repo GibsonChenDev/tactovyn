@@ -9,6 +9,7 @@ export const OVERLAY = {
   marker: 'tvMarker',
   tradeLine: 'tvTradeLine',
   tradeMark: 'tvTradeMark',
+  tradeBox: 'tvTradeBox',
   swing: 'tvSwing',
   structureLevel: 'tvStructureLevel',
   signal: 'tvSignal',

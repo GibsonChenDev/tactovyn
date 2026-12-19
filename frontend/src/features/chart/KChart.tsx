@@ -15,6 +15,7 @@ import {
   type SignalExtendData,
   type StructureLevelExtendData,
   type SwingExtendData,
+  type TradeBoxExtendData,
   type TradeLineExtendData,
   type TradeMarkExtendData,
 } from './overlays/register'
@@ -295,9 +296,25 @@ export function KChart(props: KChartProps) {
     const chart = chartRef.current
     if (!chart) return
     const stale = new Set(chart.getOverlays({ groupId: TRADES_GROUP }).map((o) => o.id))
-    const draw = (id: string, name: string, point: { timestamp: number; value: number }, extendData: unknown, zLevel: number) => {
-      if (stale.delete(id)) chart.overrideOverlay({ id, points: [point], extendData })
-      else chart.createOverlay({ name, id, groupId: TRADES_GROUP, lock: true, zLevel, points: [point], extendData })
+    type Point = { timestamp: number; value: number }
+    const draw = (id: string, name: string, at: Point | Point[], extendData: unknown, zLevel: number) => {
+      const points = Array.isArray(at) ? at : [at]
+      if (stale.delete(id)) chart.overrideOverlay({ id, points, extendData })
+      else chart.createOverlay({ name, id, groupId: TRADES_GROUP, lock: true, zLevel, points, extendData })
+    }
+    // An open position's block runs to the last bar shown, which is the replay position.
+    const lastBarMs = chart.getDataList().at(-1)?.timestamp
+    for (const box of tradeLayer.boxes) {
+      const from = bucketOpenMs(box.entryTimestamp, timeframe)
+      const to = box.exitTimestamp !== null ? bucketOpenMs(box.exitTimestamp, timeframe) : Math.max(lastBarMs ?? from, from)
+      const extendData: TradeBoxExtendData = { side: box.side, tone: box.tone, closed: box.exitPrice !== null, dim: box.dim, selected: box.selected }
+      const points = [
+        { timestamp: from, value: box.entryPrice },
+        { timestamp: to, value: box.exitPrice ?? box.entryPrice },
+        { timestamp: from, value: box.slPrice },
+        { timestamp: from, value: box.tpPrice },
+      ]
+      draw(box.id, OVERLAY.tradeBox, points, extendData, 4)
     }
     for (const line of tradeLayer.lines) {
       const extendData: TradeLineExtendData = { kind: line.kind, label: line.label, draft: line.draft, dim: line.dim }
