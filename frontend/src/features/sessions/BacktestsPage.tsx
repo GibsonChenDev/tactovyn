@@ -1,5 +1,5 @@
-import { useQuery } from '@tanstack/react-query'
-import { ChartNoAxesCombined, Copy, DatabaseZap, LineChart, Plus, Search, SearchX } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ChartNoAxesCombined, Copy, DatabaseZap, LineChart, Plus, Search, SearchX, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { formatSigned, pnlClass } from '@/features/trading/format'
@@ -8,6 +8,7 @@ import { cn } from '@/shared/lib/cn'
 import { formatDateTime } from '@/shared/lib/time'
 import { ProvisionalBadge } from '@/shared/ui/Badges'
 import { Button } from '@/shared/ui/Button'
+import { ConfirmDialog } from '@/shared/ui/ConfirmDialog'
 import { controlClass } from '@/shared/ui/controlClass'
 import { IconButton } from '@/shared/ui/IconButton'
 import { PageState } from '@/shared/ui/PageState'
@@ -66,6 +67,18 @@ export function BacktestsPage() {
   const [filters, setFilters] = useState(NO_FILTERS)
   const [dialog, setDialog] = useState<DialogState | null>(null)
   const setFilter = (key: keyof Filters, value: string) => setFilters((f) => ({ ...f, [key]: value }))
+  const queryClient = useQueryClient()
+  const [deleting, setDeleting] = useState<BacktestSession | null>(null)
+  const remove = useMutation({
+    mutationFn: (id: string) => api.deleteSession(id),
+    onSuccess: (_done, id) => {
+      // Nothing of the deleted backtest may be served from memory afterwards.
+      queryClient.setQueryData<BacktestSession[]>(['sessions'], (list) => list?.filter((s) => s.id !== id))
+      void queryClient.invalidateQueries({ queryKey: ['sessions'] })
+      void queryClient.invalidateQueries({ queryKey: ['session-results'] })
+      queryClient.removeQueries({ predicate: (query) => query.queryKey.includes(id) })
+    },
+  })
 
   const all = sessions.data
   const shown = useMemo(() => all?.filter((s) => matches(s, filters)) ?? [], [all, filters])
@@ -259,6 +272,17 @@ export function BacktestsPage() {
                           <IconButton label="複製設定，建立新的回測" className="size-7" onClick={() => openCopy(session)} data-testid="copy-session">
                             <Copy size={14} />
                           </IconButton>
+                          <IconButton
+                            label="刪除這筆回測"
+                            className="size-7 hover:text-loss"
+                            onClick={() => {
+                              remove.reset()
+                              setDeleting(session)
+                            }}
+                            data-testid="delete-session"
+                          >
+                            <Trash2 size={14} />
+                          </IconButton>
                         </div>
                       </td>
                     </tr>
@@ -267,11 +291,25 @@ export function BacktestsPage() {
               </table>
             </div>
           )}
+          {remove.isError ? (
+            <p role="alert" className="mt-2 text-xs text-loss" data-testid="delete-error">
+              無法刪除：{remove.error.message}
+            </p>
+          ) : null}
           <p className="tabular mt-2 text-xs text-faint" data-testid="sessions-count">
             {filtered ? `顯示 ${shown.length}／${all?.length ?? 0} 筆` : `共 ${all?.length ?? 0} 筆`}
           </p>
         </>
       )}
+
+      <ConfirmDialog
+        open={deleting !== null}
+        title="刪除這筆回測？"
+        description={`「${deleting?.name ?? ''}」的設定、交易紀錄、報表與畫線都會從這台電腦刪除，無法復原。下載的行情資料會保留。如果已經上傳到雲端後台，後台的那一份不會被刪除，需要到後台另外刪除。`}
+        confirmLabel="刪除"
+        onConfirm={() => deleting && remove.mutate(deleting.id)}
+        onOpenChange={(open) => !open && setDeleting(null)}
+      />
 
       {dialog && ready ? (
         <NewBacktestDialog

@@ -129,6 +129,11 @@ def get_session(
     return session_out(session, store, fetcher)
 
 
+@router.delete("/{session_id}", status_code=204)
+def delete_session(session_id: str, db: DbDep, user: UserDep) -> None:
+    use_cases.delete_session(db, user, session_id)
+
+
 @router.post("/{session_id}/data/retry")
 def retry_data(
     session_id: str, db: DbDep, store: StoreDep, user: UserDep, fetcher: FetcherDep

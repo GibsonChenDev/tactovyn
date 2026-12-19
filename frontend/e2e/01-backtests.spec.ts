@@ -182,6 +182,28 @@ test.describe.serial('backtests: create, list, copy', () => {
     await page.getByTestId('back-to-list').click()
     await expect(rows(page)).toHaveCount(4) // one more, not two
   })
+
+  test('deleting a backtest asks first, then removes it for good', async ({ page }) => {
+    await page.goto('/')
+    await expect(rows(page)).toHaveCount(4)
+    const name = (await rows(page).first().locator('td').first().innerText()).split('\n')[0] as string
+    await rows(page).first().getByTestId('delete-session').click()
+    const confirm = page.getByRole('dialog')
+    await expect(confirm).toContainText(name)
+    await expect(confirm).toContainText('無法復原')
+    await expect(confirm).toContainText('後台的那一份不會被刪除')
+    await page.screenshot({ path: `${SHOTS}/delete-confirm-1440x900-dark.png` })
+    // Changing one's mind keeps everything.
+    await confirm.getByRole('button', { name: '取消' }).click()
+    await expect(rows(page)).toHaveCount(4)
+
+    await rows(page).first().getByTestId('delete-session').click()
+    await page.getByRole('dialog').getByRole('button', { name: '刪除' }).click()
+    await expect(rows(page)).toHaveCount(3)
+    await expect(page.getByTestId('sessions-count')).toHaveText('共 3 筆')
+    await page.reload()
+    await expect(rows(page)).toHaveCount(3) // gone on the server, not only on the page
+  })
 })
 
 test('list shows a recoverable error when its data cannot be loaded', async ({ page }) => {

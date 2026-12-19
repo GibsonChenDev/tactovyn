@@ -814,6 +814,8 @@ export const api = {
   /** `commandId` makes the create safe to resend: the same id returns the same session. */
   createSession: (commandId: string, request: SessionRequest) =>
     send<BacktestSession>('POST', '/api/v1/sessions', { command_id: commandId, request }),
+  /** Removes the backtest and everything recorded for it on this computer. */
+  deleteSession: (id: string) => send<void>('DELETE', `/api/v1/sessions/${id}`),
   sessionBars: (id: string, timeframe: string, before?: number, limit = 800) =>
     getJson<BarsPage>(`/api/v1/sessions/${id}/bars`, { timeframe, before, limit }),
   advance: (id: string, request: AdvanceRequest) =>

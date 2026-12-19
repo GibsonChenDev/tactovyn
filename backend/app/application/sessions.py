@@ -28,7 +28,7 @@ from app.domain.backtesting.policy import PolicyRejected, check_policy
 from app.domain.market.instrument import SUPPORTED_SYMBOLS, get_instrument
 from app.domain.market.timeframe import BAR_CALENDAR_ID, MS_DAY, Timeframe
 from app.domain.strategy.registry import get_strategy
-from app.infrastructure.db.models import BacktestSession, SessionDrawings, User
+from app.infrastructure.db.models import AutoJob, BacktestSession, SessionDrawings, User
 from app.infrastructure.marketdata.manifest import DatasetManifest
 from app.infrastructure.marketdata.monthly import (
     Month,
@@ -446,6 +446,20 @@ def get_session(db: Session, owner: User, session_id: str) -> BacktestSession:
     if session is None or session.owner_id != owner.id:
         raise NotFound("找不到這個回測。", code="SESSION_NOT_FOUND")
     return session
+
+
+def delete_session(db: Session, owner: User, session_id: str) -> None:
+    """Remove a backtest with everything recorded for it: orders, trades, equity, the
+    strategy's events, drawings and the note that it was uploaded. Market data is shared
+    by all backtests and stays. A copy uploaded to the cloud service is not on this
+    computer and is not touched."""
+    session = get_session(db, owner, session_id)
+    job = db.get(AutoJob, session.id)
+    if job is not None and job.state in ("QUEUED", "RUNNING"):
+        # The worker is writing this backtest's results right now.
+        raise Conflict("這筆自動回測正在執行，請等它完成後再刪除。", code="BACKTEST_RUNNING")
+    db.delete(session)
+    db.commit()
 
 
 def session_config(session: BacktestSession) -> SessionConfig:
