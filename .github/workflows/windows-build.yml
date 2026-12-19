@@ -1,8 +1,15 @@
 # Builds the Windows desktop program and proves the bundle works before publishing it.
 #
-# Runs on every version tag (v*) and on demand from the Actions page. The result is a zip
-# with Tactovyn.exe and its files: unzip anywhere and run Tactovyn.exe. Market data is not
-# part of it; each user downloads their own from inside the program.
+# Runs on every version tag (v1.2.3) and on demand from the Actions page. The result is a
+# zip with Tactovyn.exe and its files: unzip anywhere and run Tactovyn.exe. Market data is
+# not part of it; each user downloads their own from inside the program.
+#
+# A tag also publishes a release. Installed programs look at the latest release of
+# RELEASES_REPO when they start and update themselves from it, so that repository must be
+# public. By default it is this repository. To keep the source private, create a public
+# repository that only holds releases, then in this repository's settings add
+#   variable TACTOVYN_RELEASES_REPO = owner/name of the public repository
+#   secret   TACTOVYN_RELEASES_TOKEN = a token allowed to create releases there
 name: windows-build
 
 on:
@@ -12,6 +19,9 @@ on:
 
 permissions:
   contents: write
+
+env:
+  RELEASES_REPO: ${{ vars.TACTOVYN_RELEASES_REPO || github.repository }}
 
 jobs:
   build:
@@ -40,6 +50,17 @@ jobs:
         working-directory: backend
         run: uv sync --frozen --group desktop
 
+      # The version the program reports and where it looks for newer ones.
+      - name: Stamp the version
+        working-directory: backend
+        shell: pwsh
+        run: |
+          if ("${{ github.ref_type }}" -eq "tag") {
+            uv run python packaging/stamp.py --repo "$env:RELEASES_REPO" --tag "${{ github.ref_name }}"
+          } else {
+            uv run python packaging/stamp.py --repo "$env:RELEASES_REPO"
+          }
+
       - name: Build the program
         working-directory: backend
         run: uv run pyinstaller packaging/tactovyn.spec --noconfirm
@@ -58,17 +79,30 @@ jobs:
 
       - name: Zip
         shell: pwsh
-        run: Compress-Archive -Path backend/dist/Tactovyn -DestinationPath Tactovyn-windows-x64.zip
+        run: |
+          Compress-Archive -Path backend/dist/Tactovyn -DestinationPath Tactovyn-windows-x64.zip
+          # Installed programs refuse an update whose download does not match this.
+          $hash = (Get-FileHash Tactovyn-windows-x64.zip -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText("$PWD/Tactovyn-windows-x64.zip.sha256", "$hash  Tactovyn-windows-x64.zip`n")
 
       - uses: actions/upload-artifact@v4
         with:
           name: Tactovyn-windows-x64
-          path: Tactovyn-windows-x64.zip
+          path: |
+            Tactovyn-windows-x64.zip
+            Tactovyn-windows-x64.zip.sha256
           if-no-files-found: error
 
-      - name: Attach to the release
+      # Publishing is what makes installed programs update: they take the latest release.
+      - name: Publish the release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.TACTOVYN_RELEASES_TOKEN || github.token }}
         shell: pwsh
-        run: gh release create "${{ github.ref_name }}" Tactovyn-windows-x64.zip --title "Tactovyn ${{ github.ref_name }}" --generate-notes
+        run: >
+          gh release create "${{ github.ref_name }}"
+          Tactovyn-windows-x64.zip Tactovyn-windows-x64.zip.sha256
+          --repo "$env:RELEASES_REPO"
+          --title "Tactovyn ${{ github.ref_name }}"
+          --notes "Tactovyn ${{ github.ref_name }}"
+          --latest

@@ -26,7 +26,9 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from app.paths import default_data_dir
+from app.application import updates
+from app.build_info import VERSION
+from app.paths import default_data_dir, is_packaged
 
 APP_NAME = "Tactovyn"
 HOST = "127.0.0.1"
@@ -92,6 +94,7 @@ class Server:
         # Importing the module builds the application once, from the environment set above.
         from app.main import app
 
+        self.app = app
         self.port = port
         self.url = f"http://{HOST}:{port}"
         config = uvicorn.Config(app, host=HOST, port=port, log_config=None, workers=1)
@@ -185,14 +188,29 @@ def notify(message: str) -> None:
         print(message, file=sys.stderr)
 
 
-def open_window(url: str, owner: bool = True) -> None:
+def _never() -> threading.Event:
+    return threading.Event()
+
+
+def open_window(url: str, owner: bool = True, close: threading.Event | None = None) -> None:
     """Show the application. Returns when the user closes it. ``owner`` is false for a
     second launch, which only shows the copy that is already running."""
+    close = close or _never()
+    if os.environ.get("TACTOVYN_HEADLESS") == "1":
+        # No window: serve until asked to stop. For automated checks of the packaged program.
+        close.wait()
+        return
     with contextlib.suppress(Exception):
         import webview
 
-        webview.create_window(APP_NAME, url, width=1440, height=900, min_size=(1024, 700))
-        webview.start()
+        window = webview.create_window(APP_NAME, url, width=1440, height=900, min_size=(1024, 700))
+
+        def close_on_request() -> None:
+            close.wait()
+            if window is not None:
+                window.destroy()
+
+        webview.start(close_on_request)
         return
     # No embedded window on this computer (for example the WebView2 runtime is missing):
     # use the default browser, and keep a small window whose closing ends the program.
@@ -207,6 +225,14 @@ def open_window(url: str, owner: bool = True) -> None:
     root.geometry("420x150")
     text = f"{APP_NAME} 已在瀏覽器開啟：\n{url}\n\n關閉這個視窗就會結束程式。"
     tkinter.Label(root, text=text, justify="left", padx=16, pady=16).pack(anchor="w")
+
+    def poll() -> None:
+        if close.is_set():
+            root.destroy()
+        else:
+            root.after(500, poll)
+
+    poll()
     root.mainloop()
 
 
@@ -215,9 +241,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--smoke", action="store_true", help="start, check and exit (no window)")
     parser.add_argument("--seed", action="store_true", help="with --smoke: seed generated data")
     parser.add_argument("--data-dir", type=Path, default=None)
+    parser.add_argument("--apply-update", type=Path, default=None, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
     data_dir: Path = args.data_dir or Path(os.environ.get("TACTOVYN_DATA_DIR", default_data_dir()))
+    if args.apply_update is not None:
+        return apply_update(args.apply_update, data_dir, keep_data_dir=args.data_dir is not None)
     if not args.smoke and (existing := running_instance(data_dir)) is not None:
         open_window(existing, owner=False)
         return 0
@@ -225,16 +254,20 @@ def main(argv: list[str] | None = None) -> int:
     log_to_file(data_dir)
     if args.smoke:
         return run_smoke(data_dir, seed=args.seed)
+    if is_packaged() and start_staged_update(data_dir):
+        return 0
 
     server: Server | None = None
+    restart = False
     marker = data_dir / INSTANCE_FILE
     try:
         server = Server(free_port())
         server.start()
         info: dict[str, Any] = {"port": server.port, "pid": os.getpid()}
         marker.write_text(json.dumps(info))
-        open_window(server.url)
-        return 0
+        updater: updates.Updater = server.app.state.updater
+        open_window(server.url, close=updater.restart_requested)
+        restart = updater.restart_requested.is_set()
     except Exception as exc:
         logging.getLogger(__name__).exception("start-up failed")
         notify(f"{APP_NAME} 無法啟動：{exc}")
@@ -244,6 +277,46 @@ def main(argv: list[str] | None = None) -> int:
             server.stop()
         with contextlib.suppress(OSError):
             marker.unlink()
+    # "Restart now": the service has stopped, so the program files are free to be replaced.
+    if restart and is_packaged():
+        start_staged_update(data_dir)
+    return 0
+
+
+def start_staged_update(data_dir: Path) -> bool:
+    """Hand over to a downloaded newer version, if one is waiting. True means this
+    process must exit now so that its files can be replaced."""
+    executable = Path(sys.executable)
+    staged = updates.staged_update(data_dir, VERSION, executable.name)
+    if staged is None:
+        return False
+    try:
+        updates.hand_over(staged, executable.parent, data_dir)
+    except OSError:
+        logging.getLogger(__name__).exception("could not start the update to %s", staged.version)
+        return False
+    return True
+
+
+def apply_update(target_dir: Path, data_dir: Path, keep_data_dir: bool) -> int:
+    """Run by the downloaded copy: install this copy over ``target_dir`` and start the
+    result. Whatever happens, the user ends up with a running program."""
+    data_dir.mkdir(parents=True, exist_ok=True)
+    log_to_file(data_dir)
+    log = logging.getLogger(__name__)
+    executable = Path(sys.executable)
+    code = 0
+    try:
+        updates.install(
+            executable.parent, target_dir, executable.name, updates.HANDOVER_TIMEOUT_SECONDS
+        )
+        log.info("updated %s to %s", target_dir, VERSION)
+    except Exception:
+        log.exception("update to %s failed; the previous version was kept", VERSION)
+        code = 1
+    extra = ["--data-dir", str(data_dir)] if keep_data_dir else []
+    updates.spawn([str(target_dir / executable.name), *extra])
+    return code
 
 
 def run_smoke(data_dir: Path, seed: bool) -> int:

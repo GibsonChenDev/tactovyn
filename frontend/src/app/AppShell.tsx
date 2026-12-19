@@ -1,5 +1,6 @@
 import { BookOpen, ChartNoAxesCombined, LineChart, LogOut, Moon, Settings, Sun, UserRound, type LucideIcon } from 'lucide-react'
 import { NavLink, Outlet } from 'react-router-dom'
+import { UpdateNotice } from '@/features/update/UpdateNotice'
 import { cn } from '@/shared/lib/cn'
 import { useTheme } from '@/shared/theme/theme'
 import { IconButton } from '@/shared/ui/IconButton'
@@ -61,6 +62,7 @@ export function AppShell() {
             </NavLink>
           ))}
         </nav>
+        {info?.mode === 'desktop' ? <UpdateNotice /> : null}
         {cloud && info.user ? <SignedIn username={info.user.username} role={info.user.role} /> : null}
         <div className="flex items-center justify-center border-t border-border p-2 xl:justify-end">
           <IconButton

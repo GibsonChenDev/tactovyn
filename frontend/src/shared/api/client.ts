@@ -623,6 +623,20 @@ export interface AppInfo {
   user: AppUser | null
 }
 
+/** Desktop: where the program's own update stands. */
+export interface UpdateStatus {
+  /** OFF: this copy does not update itself. MANUAL: a newer version exists but must be installed by hand. */
+  state: 'OFF' | 'IDLE' | 'CHECKING' | 'CURRENT' | 'DOWNLOADING' | 'READY' | 'MANUAL' | 'FAILED'
+  current: string
+  latest: string | null
+  /** Downloaded share, 0 to 1. */
+  progress: number | null
+  message: string | null
+  page_url: string | null
+  /** True on the first start after an update was installed. */
+  just_updated: boolean
+}
+
 /** Cloud: what the list shows for an uploaded backtest. */
 export interface CloudReportSummary {
   name: string
@@ -751,6 +765,9 @@ function getJson<T>(path: string, params?: Record<string, string | number | unde
 
 export const api = {
   appInfo: () => getJson<AppInfo>('/api/v1/app'),
+  update: () => getJson<UpdateStatus>('/api/v1/update'),
+  checkUpdate: () => send<UpdateStatus>('POST', '/api/v1/update/check'),
+  restartToUpdate: () => send<UpdateStatus>('POST', '/api/v1/update/restart'),
   signIn: (username: string, password: string) => send<AppUser>('POST', '/api/v1/auth/login', { username, password }),
   signOut: () => send<void>('POST', '/api/v1/auth/logout'),
   changePassword: (currentPassword: string, newPassword: string) =>

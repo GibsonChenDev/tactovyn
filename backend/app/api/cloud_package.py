@@ -19,11 +19,12 @@ from app.api.routes import strategy as strategy_routes
 from app.api.routes import trading as trading_routes
 from app.api.schemas import DatasetOut
 from app.application.errors import Invalid
+from app.build_info import VERSION
 from app.infrastructure.db.models import User
 from app.infrastructure.marketdata.reader import MarketDataStore
 
 PACKAGE_VERSION = 1
-APP_VERSION = "0.1.0"
+APP_VERSION = VERSION
 
 
 class Studies(BaseModel):

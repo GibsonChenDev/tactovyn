@@ -28,6 +28,10 @@ class Settings(BaseSettings):
     # Let the user download Exness tick history from inside the application. The cloud
     # report service holds no market data and turns this off.
     data_download: bool = True
+    # Desktop: look for a newer release when the program starts. The address is GitHub's
+    # "latest release" of the repository named in the build; update_url replaces it.
+    update_check: bool = True
+    update_url: str = ""
     # "desktop": backtests on this computer, no sign-in. "cloud": the report service, which
     # only stores and shows reports uploaded from desktop programs and requires sign-in.
     mode: Literal["desktop", "cloud"] = "desktop"

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -21,15 +24,19 @@ from app.api.routes import (
     sessions,
     strategy,
     trading,
+    update,
 )
 from app.application import accounts
 from app.application.auto import Worker
 from app.application.errors import AppError
 from app.application.market_data import DownloadManager
+from app.application.updates import Updater
+from app.build_info import UPDATE_REPO
 from app.config import Settings, get_settings
 from app.infrastructure import cloud_client
 from app.infrastructure.db.engine import make_engine, make_session_factory, run_migrations
 from app.infrastructure.marketdata.reader import MarketDataStore
+from app.paths import is_packaged
 
 
 class AppUser(BaseModel):
@@ -110,6 +117,20 @@ def _desktop(app: FastAPI, settings: Settings) -> None:
         app.state.auto_worker = Worker(app.state.session_factory, app.state.market_store)
         app.state.auto_worker.start()
 
+    source = settings.update_url or (
+        f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest" if UPDATE_REPO else ""
+    )
+    executable = Path(sys.executable)
+    app.state.updater = Updater(
+        data_dir=settings.data_dir,
+        current=APP_VERSION,
+        source_url=source if settings.update_check else "",
+        # Only a packaged program can replace itself; from source there is nothing to swap.
+        install_dir=executable.parent if is_packaged() else None,
+        executable_name=executable.name,
+    )
+    app.state.updater.start()
+
     @app.get("/api/v1/app")
     def app_info() -> AppInfo:
         return AppInfo(
@@ -124,6 +145,7 @@ def _desktop(app: FastAPI, settings: Settings) -> None:
     app.include_router(sessions.router)
     app.include_router(strategy.router)
     app.include_router(trading.router)
+    app.include_router(update.router)
 
 
 def _cloud(app: FastAPI, settings: Settings) -> None:

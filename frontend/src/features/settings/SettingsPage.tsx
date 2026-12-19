@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
+import { UpdatePanel } from '@/features/update/UpdatePanel'
 import { useWorkspace } from '@/features/workspace/workspaceStore'
 import { api } from '@/shared/api/client'
 import { DISPLAY_TIME_ZONE, formatDate } from '@/shared/lib/time'
@@ -107,6 +108,10 @@ export function SettingsPage() {
         description="回測都在這台電腦上進行，不需要登入。連結雲端後台後，可以把回測與交易報表上傳，讓有帳號的人在瀏覽器檢視；沒有上傳的回測不會離開這台電腦。"
       >
         <CloudLinkPanel />
+      </Group>
+
+      <Group title="版本與更新" description="啟動時會自動檢查新版本並在背景下載，下載好之後重新啟動就會換成新版。更新只替換程式本身，行情資料與所有回測紀錄都不會變動。">
+        <UpdatePanel />
       </Group>
     </div>
   )
