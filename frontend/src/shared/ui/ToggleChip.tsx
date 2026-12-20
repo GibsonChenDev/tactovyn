@@ -1,6 +1,7 @@
 import { Check } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { cn } from '@/shared/lib/cn'
+import { Tooltip } from './Tooltip'
 
 interface ToggleChipProps {
   pressed: boolean
@@ -8,12 +9,14 @@ interface ToggleChipProps {
   /** Token colour shown in the check box, e.g. `var(--london)`. */
   color?: string
   children: ReactNode
+  /** Shown on hover: what the toggle does and where it applies. */
+  hint?: ReactNode
   'data-testid'?: string
 }
 
 /** A labelled on/off control. State is shown by the check mark, not by colour alone. */
-export function ToggleChip({ pressed, onPressedChange, color, children, ...rest }: ToggleChipProps) {
-  return (
+export function ToggleChip({ pressed, onPressedChange, color, children, hint, ...rest }: ToggleChipProps) {
+  const button = (
     <button
       type="button"
       aria-pressed={pressed}
@@ -36,4 +39,5 @@ export function ToggleChip({ pressed, onPressedChange, color, children, ...rest 
       {children}
     </button>
   )
+  return hint ? <Tooltip label={hint}>{button}</Tooltip> : button
 }

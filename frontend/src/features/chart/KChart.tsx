@@ -202,7 +202,7 @@ export function KChart(props: KChartProps) {
       lock: true,
       zLevel: -10,
       points: [{ timestamp: 0, value: 0 }],
-      extendData: { london: false, newyork: false } satisfies SessionsExtendData,
+      extendData: { london: false, newyork: false, barMs: TIMEFRAME_MS['1m'] } satisfies SessionsExtendData,
     })
 
     // Crosshair sync is by timestamp, not bar index: the two charts show different timeframes.
@@ -257,13 +257,15 @@ export function KChart(props: KChartProps) {
     chartRef.current?.setStyles(chartStyles(refreshPalette(), candleScheme))
   }, [theme, candleScheme])
 
-  // Session shading. A nine-hour session is only two 4H bars, so from 4H up the shading
-  // would be mostly boundary lines; it is shown up to 1H.
+  // Session shading, on every timeframe up to 4H. On 4H the edges fall inside bars and are
+  // placed by time, not rounded to a bar. On 1D and 1W a session is a slice of every bar,
+  // so there is nothing to shade.
   useEffect(() => {
-    const intraday = TIMEFRAME_MS[timeframe] <= TIMEFRAME_MS['1H']
+    const barMs = TIMEFRAME_MS[timeframe]
+    const shown = barMs <= TIMEFRAME_MS['4H']
     chartRef.current?.overrideOverlay({
       id: SESSIONS_ID,
-      extendData: { london: london && intraday, newyork: newyork && intraday } satisfies SessionsExtendData,
+      extendData: { london: london && shown, newyork: newyork && shown, barMs } satisfies SessionsExtendData,
     })
   }, [london, newyork, timeframe, dataVersion])
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { SESSIONS, sessionWindows, zonedTimeToUtcMs } from './sessions'
+import { barPosition, SESSIONS, sessionWindows, zonedTimeToUtcMs } from './sessions'
 
 const utc = (text: string) => Date.parse(`${text}Z`)
 const iso = (ms: number) => new Date(ms).toISOString().slice(0, 16)
@@ -63,5 +63,29 @@ describe('sessionWindows', () => {
     const windows = sessionWindows(SESSIONS.newyork, utc('2025-03-05T20:00'), utc('2025-03-05T20:30'))
     expect(windows).toHaveLength(1)
     expect(iso(windows[0]!.openUtcMs)).toBe('2025-03-05T13:00')
+  })
+})
+
+describe('barPosition', () => {
+  const H = 3_600_000
+  const fourHour = [0, 4, 8, 12, 16, 20].map((h) => utc('2025-07-15T00:00') + h * H)
+
+  it('places a time inside a 4H bar by how much of the bar has passed', () => {
+    // London opens 07:00 UTC in summer: three quarters into the 04:00 bar.
+    expect(barPosition(fourHour, 4 * H, utc('2025-07-15T07:00'))).toBe(1.75)
+    // and closes 16:00 UTC: exactly the start of the 16:00 bar.
+    expect(barPosition(fourHour, 4 * H, utc('2025-07-15T16:00'))).toBe(4)
+  })
+
+  it('keeps hourly bars on whole positions', () => {
+    const hourly = [7, 8, 9].map((h) => utc('2025-07-15T00:00') + h * H)
+    expect(barPosition(hourly, H, utc('2025-07-15T08:00'))).toBe(1)
+  })
+
+  it('clamps before the first bar and inside data gaps', () => {
+    expect(barPosition(fourHour, 4 * H, utc('2025-07-14T12:00'))).toBe(0)
+    expect(barPosition(fourHour, 4 * H, utc('2025-07-16T09:00'))).toBe(6) // after the last bar
+    const gap = [utc('2025-07-15T00:00'), utc('2025-07-15T12:00')]
+    expect(barPosition(gap, 4 * H, utc('2025-07-15T07:00'))).toBe(1) // edge of the bar before the gap
   })
 })

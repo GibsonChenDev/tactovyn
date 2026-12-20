@@ -16,12 +16,14 @@ import {
 } from '../drawingMath'
 import { useFibSettings, type FibStyle } from '../fibSettings'
 import { FONT_FAMILY, palette } from '../palette'
-import { SESSIONS, sessionWindows, type SessionId } from '../sessions'
+import { barPosition, SESSIONS, sessionWindows, type SessionId } from '../sessions'
 import { OVERLAY } from './names'
 
 export interface SessionsExtendData {
   london: boolean
   newyork: boolean
+  /** Length of one bar of the chart's timeframe, to place session edges inside a bar. */
+  barMs: number
 }
 
 export interface TradeLineExtendData {
@@ -380,7 +382,13 @@ export function registerOverlays(): void {
       const last = bars[Math.min(bars.length - 1, Math.max(0, range.to - 1))]
       if (!xAxis || !first || !last) return []
       const p = palette()
-      const halfBar = chart.getBarSpace().halfBar
+      const { bar, halfBar } = chart.getBarSpace()
+      const openTimes = bars.map((b) => b.timestamp)
+      // Left edge of the bar, plus the part of the bar already elapsed.
+      const xAt = (position: number) => {
+        const index = Math.floor(position)
+        return xAxis.convertToPixel(index) - halfBar + (position - index) * bar
+      }
       const figures: OverlayFigure[] = []
       const ids: SessionId[] = ['london', 'newyork']
       for (const id of ids) {
@@ -389,11 +397,11 @@ export function registerOverlays(): void {
         const definition = SESSIONS[id]
         const windows = sessionWindows(definition, first.timestamp, last.timestamp)
         for (const window of windows) {
-          const openIndex = barIndexAt(chart, window.openUtcMs)
-          const closeIndex = barIndexAt(chart, window.closeUtcMs)
-          if (closeIndex <= openIndex) continue // no bars in this session (holiday / gap)
-          const x1 = xAxis.convertToPixel(openIndex) - halfBar
-          const x2 = xAxis.convertToPixel(closeIndex) - halfBar
+          const open = barPosition(openTimes, toggles.barMs, window.openUtcMs)
+          const close = barPosition(openTimes, toggles.barMs, window.closeUtcMs)
+          if (close <= open) continue // no bars in this session (holiday / gap)
+          const x1 = xAt(open)
+          const x2 = xAt(close)
           const width = x2 - x1
           figures.push({
             type: 'rect',

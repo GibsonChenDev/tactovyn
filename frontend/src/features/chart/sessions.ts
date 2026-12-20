@@ -104,3 +104,24 @@ export function sessionWindows(
   }
   return windows
 }
+
+/**
+ * Position of `utcMs` on a bar series, in bars: 3.25 is a quarter of the way through
+ * bar 3. Bars are `barMs` long and sorted by open time. A time before the first bar is
+ * 0; a time in a data gap (weekend, holiday, the replay's unseen future) sits at the
+ * right edge of the last bar before it. On 4H a London open at 07:00 UTC lands three
+ * quarters into the 04:00 bar instead of being rounded to a bar boundary.
+ */
+export function barPosition(openTimes: readonly number[], barMs: number, utcMs: number): number {
+  let lo = 0
+  let hi = openTimes.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if ((openTimes[mid] ?? 0) <= utcMs) lo = mid + 1
+    else hi = mid
+  }
+  const index = lo - 1 // last bar that opened at or before utcMs
+  if (index < 0) return 0
+  const into = (utcMs - (openTimes[index] ?? 0)) / barMs
+  return index + Math.min(1, Math.max(0, into))
+}

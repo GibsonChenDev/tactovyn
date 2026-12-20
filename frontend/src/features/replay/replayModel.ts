@@ -3,9 +3,9 @@ import { TIMEFRAMES, type Timeframe } from '@/features/chart/timeframes'
 export const SPEEDS = [1, 2, 5, 10] as const
 export type Speed = (typeof SPEEDS)[number]
 
-/** Step sizes offered: one minute, and the session's confirmation and anchor timeframes. */
+/** Step sizes offered: one minute, one hour, and the session's confirmation and anchor timeframes. */
 export function stepUnits(anchor: Timeframe, confirm: Timeframe): Timeframe[] {
-  const wanted = new Set<Timeframe>(['1m', confirm, anchor])
+  const wanted = new Set<Timeframe>(['1m', '1H', confirm, anchor])
   return TIMEFRAMES.filter((tf) => wanted.has(tf))
 }
 

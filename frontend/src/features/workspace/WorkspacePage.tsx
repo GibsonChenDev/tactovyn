@@ -331,10 +331,16 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
           </div>
         )}
         <div className="mx-1 h-4 w-px shrink-0 bg-border" />
-        <ToggleChip pressed={london} onPressedChange={() => toggle('london')} color="var(--london)" data-testid="toggle-london">
+        <ToggleChip pressed={london} onPressedChange={() => toggle('london')} color="var(--london)"
+          hint="倫敦時段：倫敦當地時間 08:00–17:00（自動換算夏令時間）。1m 到 4H 的圖表會顯示，日線與週線不顯示。"
+          data-testid="toggle-london"
+        >
           London
         </ToggleChip>
-        <ToggleChip pressed={newyork} onPressedChange={() => toggle('newyork')} color="var(--newyork)" data-testid="toggle-newyork">
+        <ToggleChip pressed={newyork} onPressedChange={() => toggle('newyork')} color="var(--newyork)"
+          hint="紐約時段：紐約當地時間 08:00–17:00（自動換算夏令時間）。1m 到 4H 的圖表會顯示，日線與週線不顯示。"
+          data-testid="toggle-newyork"
+        >
           New York
         </ToggleChip>
         <div className="mx-1 h-4 w-px shrink-0 bg-border" />
