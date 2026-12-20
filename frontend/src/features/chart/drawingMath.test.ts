@@ -3,6 +3,8 @@ import {
   FIB_EXTENSION_LEVELS,
   FIB_RETRACEMENT_LEVELS,
   fibExtension,
+  fibSpan,
+  normalizeFibLevels,
   fibRetracement,
   formatDuration,
   formatSigned,
@@ -72,5 +74,27 @@ describe('formatting', () => {
     expect(formatSigned(12.345, 1)).toBe('+12.3')
     expect(formatSigned(-12.345, 1)).toBe('−12.3')
     expect(formatSigned(-0.0001, 1)).toBe('0.0')
+  })
+})
+
+describe('normalizeFibLevels', () => {
+  it('keeps offered ratios once, ascending', () => {
+    expect(normalizeFibLevels([1.618, 0.5, 0, 0.5, -0.272])).toEqual([-0.272, 0, 0.5, 1.618])
+  })
+  it('drops anything not offered and falls back to the defaults when nothing is left', () => {
+    expect(normalizeFibLevels([0.3, 'x', null])).toEqual([...FIB_RETRACEMENT_LEVELS])
+    expect(normalizeFibLevels([0.3, 0.618])).toEqual([0.618])
+  })
+})
+
+describe('fibSpan', () => {
+  it('stops at the swing ends by default, whichever way it was drawn', () => {
+    expect(fibSpan(300, 120, 1000, false)).toEqual({ from: 120, to: 300 })
+  })
+  it('runs to the right edge when extended', () => {
+    expect(fibSpan(300, 120, 1000, true)).toEqual({ from: 120, to: 1000 })
+  })
+  it('keeps a minimum width for a near-vertical swing', () => {
+    expect(fibSpan(200, 203, 1000, false, 24)).toEqual({ from: 200, to: 224 })
   })
 })

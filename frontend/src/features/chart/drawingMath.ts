@@ -1,6 +1,15 @@
 /** Pure calculations behind the drawing tools, kept apart from canvas code so they are testable. */
 
 export const FIB_RETRACEMENT_LEVELS = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1] as const
+/**
+ * Ratios offered in the retracement settings. Above 1 lies beyond the swing's start (A);
+ * below 0 beyond its end (B), where they serve as targets.
+ */
+export const FIB_RETRACEMENT_CHOICES = [
+  -0.618, -0.272, 0, 0.236, 0.382, 0.5, 0.618, 0.65, 0.705, 0.786, 0.886, 1, 1.272, 1.414, 1.618, 2, 2.618,
+] as const
+/** Drawn a little stronger than the rest. */
+export const FIB_MAJOR_LEVELS: ReadonlySet<number> = new Set([0, 0.5, 0.618, 1])
 export const FIB_EXTENSION_LEVELS = [1, 1.272, 1.618, 2, 2.618] as const
 
 export interface FibLevel {
@@ -24,6 +33,30 @@ export function fibExtension(
   levels: readonly number[],
 ): FibLevel[] {
   return levels.map((level) => ({ level, price: c + (b - a) * level }))
+}
+
+/** Offered ratios only, each once, in ascending order. An empty choice keeps the defaults. */
+export function normalizeFibLevels(levels: readonly unknown[]): number[] {
+  const allowed = new Set<number>(FIB_RETRACEMENT_CHOICES)
+  const picked = [...new Set(levels)].filter((v): v is number => typeof v === 'number' && allowed.has(v))
+  return picked.length ? picked.sort((x, y) => x - y) : [...FIB_RETRACEMENT_LEVELS]
+}
+
+/**
+ * Horizontal extent of the level lines: between the two anchor points, or from the left one to
+ * the chart's right edge when extended. Never shorter than `minWidth`, so a near-vertical swing
+ * still shows its levels.
+ */
+export function fibSpan(
+  xa: number,
+  xb: number,
+  chartWidth: number,
+  extendRight: boolean,
+  minWidth = 0,
+): { from: number; to: number } {
+  const from = Math.min(xa, xb)
+  const to = extendRight ? Math.max(chartWidth, from + minWidth) : Math.max(Math.max(xa, xb), from + minWidth)
+  return { from, to }
 }
 
 export interface Measurement {

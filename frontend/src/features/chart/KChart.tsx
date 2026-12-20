@@ -21,6 +21,8 @@ import {
 } from './overlays/register'
 import { barFeeds, type BarFeed } from './barFeed'
 import { charts } from './chartRegistry'
+import { FibToolbar } from './FibSettings'
+import { useFibSettings, type FibStyle } from './fibSettings'
 import { chartStyles, refreshPalette, type CandleScheme } from './palette'
 import { bucketOpenMs, TIMEFRAME_MS, TIMEFRAME_PERIOD, type Timeframe } from './timeframes'
 
@@ -36,6 +38,18 @@ const NO_CROSSHAIR = undefined as unknown as Crosshair
 
 /** Built-in tools would otherwise leave permanent time/price tags on the axes for every drawing. */
 const CLEAN_AXES = { needDefaultXAxisFigure: false, needDefaultYAxisFigure: false } as const
+
+const FIB_OVERLAYS: ReadonlySet<string> = new Set([OVERLAY.fibRetracement, OVERLAY.fibExtension])
+
+/** Style data for a drawing's overlay: only Fibonacci drawings take any. */
+function drawingExtendData(overlay: string, fib: FibStyle): FibStyle | undefined {
+  return FIB_OVERLAYS.has(overlay) ? fib : undefined
+}
+
+/** Double-clicking a Fibonacci drawing opens its settings, as on TradingView. */
+function openFibSettings(event: OverlayEvent<unknown>): void {
+  if (FIB_OVERLAYS.has(event.overlay.name)) useFibSettings.getState().setDialogOpen(true)
+}
 
 type Status = 'loading' | 'ready' | 'empty' | 'error'
 
@@ -89,8 +103,13 @@ export function KChart(props: KChartProps) {
   const theme = useTheme((s) => s.theme)
 
   const drawings = useDrawings((s) => s.drawings)
+  const selectedDrawing = useDrawings((s) => s.drawings.find((d) => d.id === s.selectedId))
+  const showFibToolbar =
+    !!selectedDrawing && selectedDrawing.chartId === chartId && FIB_OVERLAYS.has(selectedDrawing.overlay)
   const hidden = useDrawings((s) => s.hidden)
   const activeTool = useDrawings((s) => s.activeTool)
+  const fibLevels = useFibSettings((s) => s.levels)
+  const fibExtendRight = useFibSettings((s) => s.extendRight)
   const pricePick = useTradingUi((s) => s.pricePick)
 
   // The data loader reads the latest request target from a ref so one loader serves all changes.
@@ -254,10 +273,16 @@ export function KChart(props: KChartProps) {
     if (!chart) return
     const store = useDrawings.getState()
     const mine = drawings.filter((d) => d.chartId === chartId && d.symbol === instrument.symbol)
+    const fib: FibStyle = { levels: fibLevels, extendRight: fibExtendRight }
     const existing = new Set(chart.getOverlays({ groupId: DRAWINGS_GROUP }).map((o) => o.id))
     for (const drawing of mine) {
       if (existing.has(drawing.id)) {
-        chart.overrideOverlay({ id: drawing.id, points: drawing.points, visible: !hidden })
+        chart.overrideOverlay({
+          id: drawing.id,
+          points: drawing.points,
+          visible: !hidden,
+          extendData: drawingExtendData(drawing.overlay, fib),
+        })
       } else {
         chart.createOverlay({
           name: drawing.overlay,
@@ -265,6 +290,7 @@ export function KChart(props: KChartProps) {
           groupId: DRAWINGS_GROUP,
           points: drawing.points,
           visible: !hidden,
+          extendData: drawingExtendData(drawing.overlay, fib),
           ...CLEAN_AXES,
           ...drawingHandlers(),
         })
@@ -282,6 +308,7 @@ export function KChart(props: KChartProps) {
           if (points) store.updatePoints(event.overlay.id, points)
         },
         onSelected: (event: OverlayEvent<unknown>) => store.select(event.overlay.id),
+        onDoubleClick: openFibSettings,
         onDeselected: (event: OverlayEvent<unknown>) => {
           if (useDrawings.getState().selectedId === event.overlay.id) store.select(null)
         },
@@ -289,7 +316,7 @@ export function KChart(props: KChartProps) {
         onRightClick: (event: OverlayEvent<unknown>) => event.preventDefault?.(),
       }
     }
-  }, [drawings, hidden, chartId, instrument.symbol, dataVersion])
+  }, [drawings, hidden, chartId, instrument.symbol, dataVersion, fibLevels, fibExtendRight])
 
   // The account's levels and fills. Rebuilt from the given layer; the user cannot move them.
   useEffect(() => {
@@ -406,6 +433,7 @@ export function KChart(props: KChartProps) {
         if (points) store.updatePoints(id, points)
       },
       onSelected: () => store.select(id),
+      onDoubleClick: openFibSettings,
       onDeselected: () => {
         if (useDrawings.getState().selectedId === id) store.select(null)
       },
@@ -415,6 +443,7 @@ export function KChart(props: KChartProps) {
 
   return (
     <div className="relative size-full min-h-0">
+      {showFibToolbar && selectedDrawing ? <FibToolbar drawingId={selectedDrawing.id} /> : null}
       <div
         ref={containerRef}
         className={pricePick ? 'size-full cursor-crosshair' : 'size-full'}

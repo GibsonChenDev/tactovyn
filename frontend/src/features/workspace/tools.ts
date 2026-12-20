@@ -38,7 +38,7 @@ export const TOOL_GROUPS: ToolDefinition[][] = [
       label: 'Fibonacci 回撤',
       shortcut: 'F',
       icon: FibRetracementIcon,
-      hint: '點兩下：波段起點、終點',
+      hint: '點兩下：波段起點、終點；選取後可在工具列設定比例',
     },
     { id: 'fibExtension', label: 'Fibonacci 擴展', icon: FibExtensionIcon, hint: '點三下：A、B、C' },
     { id: 'measure', label: '測距', shortcut: 'M', icon: Ruler, hint: '點兩下：價差、Pips、K 棒數、時間' },

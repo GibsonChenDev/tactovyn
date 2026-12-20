@@ -6,13 +6,15 @@ import { registerOverlay, type Chart, type OverlayFigure } from 'klinecharts'
 import { withAlpha } from '@/shared/theme/theme'
 import {
   FIB_EXTENSION_LEVELS,
-  FIB_RETRACEMENT_LEVELS,
+  FIB_MAJOR_LEVELS,
   fibExtension,
+  fibSpan,
   fibRetracement,
   formatDuration,
   formatSigned,
   measure,
 } from '../drawingMath'
+import { useFibSettings, type FibStyle } from '../fibSettings'
 import { FONT_FAMILY, palette } from '../palette'
 import { SESSIONS, sessionWindows, type SessionId } from '../sessions'
 import { OVERLAY } from './names'
@@ -44,6 +46,47 @@ export interface TradeBoxExtendData {
   closed: boolean
   dim: boolean
   selected: boolean
+}
+
+/** Fibonacci drawings carry the current style so a settings change redraws them. */
+export type FibExtendData = FibStyle
+
+function fibStyleOf(extendData: unknown): FibStyle {
+  const data = extendData as Partial<FibStyle> | undefined
+  if (data && Array.isArray(data.levels)) return { levels: data.levels, extendRight: data.extendRight === true }
+  const { levels, extendRight } = useFibSettings.getState()
+  return { levels, extendRight }
+}
+
+/** Shortest level line, so a swing drawn almost straight up still shows its levels. */
+const FIB_MIN_WIDTH = 24
+
+/** A level's line, and its ratio and price to the left of the line as on TradingView. */
+function fibLevelFigures(
+  from: number,
+  to: number,
+  y: number,
+  text: string,
+  color: string,
+  major: boolean,
+): OverlayFigure[] {
+  return [
+    {
+      type: 'line',
+      attrs: { coordinates: [{ x: from, y }, { x: to, y }] },
+      styles: { color: withAlpha(color, major ? 0.95 : 0.55), size: 1 },
+    },
+    {
+      type: 'text',
+      attrs: { x: from - 4, y, text, align: 'right', baseline: 'middle' },
+      styles: pillStyle(color),
+      ignoreEvent: true,
+    },
+  ]
+}
+
+function fibLabel(level: number, price: number, precision: number): string {
+  return `${level} (${price.toFixed(precision)})`
 }
 
 export interface SwingExtendData {
@@ -184,7 +227,8 @@ export function registerOverlays(): void {
       if (!ca || !cb || a === undefined || b === undefined) return []
       const p = palette()
       const precision = precisionOf(chart)
-      const startX = Math.min(ca.x, cb.x)
+      const style = fibStyleOf(overlay.extendData)
+      const { from, to } = fibSpan(ca.x, cb.x, bounding.width, style.extendRight, FIB_MIN_WIDTH)
       const figures: OverlayFigure[] = [
         {
           type: 'line',
@@ -193,25 +237,9 @@ export function registerOverlays(): void {
           ignoreEvent: true,
         },
       ]
-      for (const { level, price } of fibRetracement(a, b, FIB_RETRACEMENT_LEVELS)) {
+      for (const { level, price } of fibRetracement(a, b, style.levels)) {
         const y = cb.y + (ca.y - cb.y) * level
-        const major = level === 0 || level === 0.5 || level === 0.618 || level === 1
-        figures.push({
-          type: 'line',
-          attrs: { coordinates: [{ x: startX, y }, { x: bounding.width, y }] },
-          styles: { color: withAlpha(p.accent, major ? 0.95 : 0.55), size: 1 },
-        })
-        figures.push({
-          type: 'text',
-          attrs: {
-            x: startX + 4,
-            y: y - 3,
-            text: `${level}  ${price.toFixed(precision)}`,
-            baseline: 'bottom',
-          },
-          styles: labelStyle(p.accent),
-          ignoreEvent: true,
-        })
+        figures.push(...fibLevelFigures(from, to, y, fibLabel(level, price, precision), p.accent, FIB_MAJOR_LEVELS.has(level)))
       }
       return figures
     },
@@ -240,20 +268,14 @@ export function registerOverlays(): void {
       const c = overlay.points[2]?.value
       if (!cc || !yAxis || a === undefined || b === undefined || c === undefined) return guides
       const precision = precisionOf(chart)
+      const { extendRight } = fibStyleOf(overlay.extendData)
+      const left = Math.min(ca.x, cb.x, cc.x)
+      const right = Math.max(ca.x, cb.x, cc.x)
+      const { from, to } = fibSpan(left, right, bounding.width, extendRight, FIB_MIN_WIDTH)
       const figures = guides
       for (const { level, price } of fibExtension(a, b, c, FIB_EXTENSION_LEVELS)) {
         const y = yAxis.convertToPixel(price)
-        figures.push({
-          type: 'line',
-          attrs: { coordinates: [{ x: cc.x, y }, { x: bounding.width, y }] },
-          styles: { color: withAlpha(p.accent, level === 1 || level === 1.618 ? 0.95 : 0.55), size: 1 },
-        })
-        figures.push({
-          type: 'text',
-          attrs: { x: cc.x + 4, y: y - 3, text: `${level}  ${price.toFixed(precision)}`, baseline: 'bottom' },
-          styles: labelStyle(p.accent),
-          ignoreEvent: true,
-        })
+        figures.push(...fibLevelFigures(from, to, y, fibLabel(level, price, precision), p.accent, level === 1 || level === 1.618))
       }
       return figures
     },

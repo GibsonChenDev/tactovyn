@@ -136,6 +136,64 @@ test.describe('workspace', () => {
     await expect(rail(page)).toHaveAttribute('data-drawing-count', '6')
   })
 
+  test('Fibonacci: toolbar and double-click open its settings; ratios and extension apply at once and are kept', async ({ page }) => {
+    await openWorkspace(page)
+    const anchor = page.getByTestId('chart-anchor')
+    await page.getByTestId('tool-fibRetracement').click()
+    await expect(page.getByTestId('tool-fibRetracement')).toHaveAttribute('aria-pressed', 'true')
+    await clickAt(page, anchor, 0.55, 0.82)
+    await clickAt(page, anchor, 0.38, 0.2)
+    await expect(rail(page)).toHaveAttribute('data-drawing-count', '1')
+
+    // Selecting the drawing shows its toolbar; its gear opens the settings.
+    const box = (await anchor.boundingBox())!
+    await page.mouse.click(box.x + box.width * 0.9, box.y + box.height * 0.95)
+    await expect(page.getByTestId('fib-toolbar')).toBeHidden()
+    // The 0.5 level runs between the two clicks, halfway up.
+    await page.mouse.click(box.x + box.width * 0.47, box.y + box.height * 0.51)
+    await expect(page.getByTestId('fib-toolbar')).toBeVisible()
+    await page.screenshot({ path: `${SHOTS}/fib-toolbar-1440x900-dark.png` })
+    await page.getByTestId('fib-open-settings').click()
+    const dialog = page.getByTestId('fib-settings-dialog')
+    await expect(dialog).toBeVisible()
+    await expect(page.getByTestId('fib-level-0.618')).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByTestId('fib-level-1.618')).toHaveAttribute('aria-pressed', 'false')
+    await expect(page.getByTestId('fib-extend-right')).toHaveAttribute('aria-pressed', 'false')
+    await page.getByTestId('fib-level-1.618').click()
+    await page.getByTestId('fib-level-0.236').click()
+    await page.getByTestId('fib-level-0.705').click()
+    await page.screenshot({ path: `${SHOTS}/fib-settings-1440x900-dark.png` })
+    await page.getByRole('button', { name: '完成' }).click()
+    await expect(dialog).toBeHidden()
+    await page.mouse.click(box.x + box.width * 0.9, box.y + box.height * 0.95)
+    await page.screenshot({ path: `${SHOTS}/fib-levels-1440x900-dark.png` })
+    // Shortcuts work again once the dialog is closed.
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('tool-cursor')).toHaveAttribute('aria-pressed', 'true')
+
+    const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('tactovyn.fib') ?? 'null'))
+    expect(await stored()).toEqual({ levels: [0, 0.382, 0.5, 0.618, 0.705, 0.786, 1, 1.618], extendRight: false })
+
+    // Double-clicking the drawing opens the settings too; they survive a reload.
+    await page.reload()
+    await expect(anchor).toHaveAttribute('data-status', 'ready')
+    await expect(rail(page)).toHaveAttribute('data-drawing-count', '1')
+    await page.mouse.dblclick(box.x + box.width * 0.47, box.y + box.height * 0.51)
+    await expect(dialog).toBeVisible()
+    await expect(page.getByTestId('fib-level-1.618')).toHaveAttribute('aria-pressed', 'true')
+    await page.getByTestId('fib-extend-right').click()
+    expect((await stored()).extendRight).toBe(true)
+    await page.getByTestId('fib-reset').click()
+    expect(await stored()).toEqual({ levels: [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1], extendRight: false })
+    await page.getByRole('button', { name: '完成' }).click()
+
+    // The toolbar's delete removes the drawing.
+    await page.mouse.click(box.x + box.width * 0.47, box.y + box.height * 0.51)
+    await page.getByTestId('fib-delete').click()
+    await expect(rail(page)).toHaveAttribute('data-drawing-count', '0')
+    await expect(page.getByTestId('fib-toolbar')).toBeHidden()
+  })
+
   test('drawings are saved with their session and come back after a reload', async ({ page }) => {
     const session = await openWorkspace(page)
     const anchor = page.getByTestId('chart-anchor')
