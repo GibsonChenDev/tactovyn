@@ -233,13 +233,13 @@ export function registerOverlays(): void {
         {
           type: 'line',
           attrs: { coordinates: [ca, cb] },
-          styles: { style: 'dashed', color: withAlpha(p.accent, 0.6), size: 1 },
+          styles: { style: 'dashed', color: withAlpha(p.text, 0.6), size: 1 },
           ignoreEvent: true,
         },
       ]
       for (const { level, price } of fibRetracement(a, b, style.levels)) {
         const y = cb.y + (ca.y - cb.y) * level
-        figures.push(...fibLevelFigures(from, to, y, fibLabel(level, price, precision), p.accent, FIB_MAJOR_LEVELS.has(level)))
+        figures.push(...fibLevelFigures(from, to, y, fibLabel(level, price, precision), p.text, FIB_MAJOR_LEVELS.has(level)))
       }
       return figures
     },
@@ -259,7 +259,7 @@ export function registerOverlays(): void {
         {
           type: 'line',
           attrs: { coordinates: cc ? [ca, cb, cc] : [ca, cb] },
-          styles: { style: 'dashed', color: withAlpha(p.accent, 0.6), size: 1 },
+          styles: { style: 'dashed', color: withAlpha(p.text, 0.6), size: 1 },
           ignoreEvent: true,
         },
       ]
@@ -275,7 +275,7 @@ export function registerOverlays(): void {
       const figures = guides
       for (const { level, price } of fibExtension(a, b, c, FIB_EXTENSION_LEVELS)) {
         const y = yAxis.convertToPixel(price)
-        figures.push(...fibLevelFigures(from, to, y, fibLabel(level, price, precision), p.accent, level === 1 || level === 1.618))
+        figures.push(...fibLevelFigures(from, to, y, fibLabel(level, price, precision), p.text, level === 1 || level === 1.618))
       }
       return figures
     },
