@@ -21,7 +21,7 @@ import {
 } from './overlays/register'
 import { barFeeds, type BarFeed } from './barFeed'
 import { charts } from './chartRegistry'
-import { FibToolbar } from './FibSettings'
+import { FibToolbar } from './FibSettingsDialog'
 import { useFibSettings, type FibStyle } from './fibSettings'
 import { chartStyles, refreshPalette, type CandleScheme } from './palette'
 import { bucketOpenMs, TIMEFRAME_MS, TIMEFRAME_PERIOD, type Timeframe } from './timeframes'
