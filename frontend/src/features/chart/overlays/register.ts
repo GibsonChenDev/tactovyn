@@ -58,6 +58,38 @@ function fibStyleOf(extendData: unknown): FibStyle {
   return { levels, extendRight }
 }
 
+/**
+ * Half the height of the invisible band that takes clicks along a drawn edge. The library's own
+ * tolerance is 2 px, which makes thin lines hard to pick.
+ */
+const HIT_HALF = 4
+
+/** An invisible, clickable band along a horizontal or vertical edge. */
+function hitBand(x1: number, y1: number, x2: number, y2: number): OverlayFigure {
+  const horizontal = Math.abs(y2 - y1) <= Math.abs(x2 - x1)
+  return {
+    type: 'rect',
+    attrs: horizontal
+      ? { x: Math.min(x1, x2), y: y1 - HIT_HALF, width: Math.abs(x2 - x1), height: HIT_HALF * 2 }
+      : { x: x1 - HIT_HALF, y: Math.min(y1, y2), width: HIT_HALF * 2, height: Math.abs(y2 - y1) },
+    styles: { style: 'fill', color: 'rgba(0, 0, 0, 0)' },
+  }
+}
+
+/**
+ * A box whose inside never takes clicks: only its four edges do. A filled inside would sit over
+ * every drawing within it and make those impossible to select.
+ */
+function boxFigures(x: number, y: number, width: number, height: number, styles: Record<string, unknown>): OverlayFigure[] {
+  return [
+    { type: 'rect', attrs: { x, y, width, height }, styles, ignoreEvent: true },
+    hitBand(x, y, x + width, y),
+    hitBand(x, y + height, x + width, y + height),
+    hitBand(x, y, x, y + height),
+    hitBand(x + width, y, x + width, y + height),
+  ]
+}
+
 /** Shortest level line, so a swing drawn almost straight up still shows its levels. */
 const FIB_MIN_WIDTH = 24
 
@@ -75,7 +107,9 @@ function fibLevelFigures(
       type: 'line',
       attrs: { coordinates: [{ x: from, y }, { x: to, y }] },
       styles: { color: withAlpha(color, major ? 0.95 : 0.55), size: 1 },
+      ignoreEvent: true,
     },
+    hitBand(from, y, to, y),
     {
       type: 'text',
       attrs: { x: from - 4, y, text, align: 'right', baseline: 'middle' },
@@ -172,8 +206,10 @@ export function registerOverlays(): void {
       return [
         {
           type: 'line',
+          ignoreEvent: true,
           attrs: { coordinates: [{ x: 0, y: point.y }, { x: bounding.width, y: point.y }] },
         },
+        hitBand(0, point.y, bounding.width, point.y),
         {
           type: 'text',
           attrs: {
@@ -199,18 +235,9 @@ export function registerOverlays(): void {
     createPointFigures: ({ coordinates }) => {
       const [a, b] = coordinates
       if (!a || !b) return []
-      return [
-        {
-          type: 'rect',
-          attrs: {
-            x: Math.min(a.x, b.x),
-            y: Math.min(a.y, b.y),
-            width: Math.abs(b.x - a.x),
-            height: Math.abs(b.y - a.y),
-          },
-          styles: { style: 'stroke_fill' },
-        },
-      ]
+      return boxFigures(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y), {
+        style: 'stroke_fill',
+      })
     },
   })
 
@@ -314,16 +341,11 @@ export function registerOverlays(): void {
       const rawY = below ? Math.max(ca.y, cb.y) + 8 : Math.min(ca.y, cb.y) - boxHeight - 8
       const boxY = Math.max(4, Math.min(bounding.height - boxHeight - 4, rawY))
       return [
-        {
-          type: 'rect',
-          attrs: {
-            x: Math.min(ca.x, cb.x),
-            y: Math.min(ca.y, cb.y),
-            width: Math.abs(cb.x - ca.x),
-            height: Math.abs(cb.y - ca.y),
-          },
-          styles: { style: 'stroke_fill', color: withAlpha(color, 0.12), borderColor: withAlpha(color, 0.7) },
-        },
+        ...boxFigures(Math.min(ca.x, cb.x), Math.min(ca.y, cb.y), Math.abs(cb.x - ca.x), Math.abs(cb.y - ca.y), {
+          style: 'stroke_fill',
+          color: withAlpha(color, 0.12),
+          borderColor: withAlpha(color, 0.7),
+        }),
         {
           type: 'rect',
           attrs: { x: boxX, y: boxY, width: boxWidth, height: boxHeight },

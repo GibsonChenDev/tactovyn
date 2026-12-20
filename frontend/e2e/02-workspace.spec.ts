@@ -194,6 +194,47 @@ test.describe('workspace', () => {
     await expect(page.getByTestId('fib-toolbar')).toBeHidden()
   })
 
+  test('overlapping drawings: a box drawn over others never hides them; only its edges select it', async ({ page }) => {
+    await openWorkspace(page)
+    const anchor = page.getByTestId('chart-anchor')
+    const box = (await anchor.boundingBox())!
+    const at = (fx: number, fy: number) => ({ x: box.x + box.width * fx, y: box.y + box.height * fy })
+
+    // A Fibonacci first, then a larger rectangle and a measurement over it, both on top.
+    await page.getByTestId('tool-fibRetracement').click()
+    await expect(page.getByTestId('tool-fibRetracement')).toHaveAttribute('aria-pressed', 'true')
+    await clickAt(page, anchor, 0.55, 0.82)
+    await clickAt(page, anchor, 0.38, 0.2)
+    await page.keyboard.press('r')
+    await clickAt(page, anchor, 0.3, 0.12)
+    await clickAt(page, anchor, 0.65, 0.9)
+    await page.keyboard.press('m')
+    await clickAt(page, anchor, 0.33, 0.15)
+    await clickAt(page, anchor, 0.6, 0.86)
+    await expect(rail(page)).toHaveAttribute('data-drawing-count', '3')
+    await clickAt(page, anchor, 0.9, 0.95)
+    await expect(page.getByTestId('delete-selected')).toBeDisabled()
+
+    // The Fibonacci's 0.5 level, inside both boxes, can still be picked — a few px off the line too.
+    const mid = at(0.47, 0.51)
+    await page.mouse.move(mid.x, mid.y + 3, { steps: 4 })
+    await page.mouse.click(mid.x, mid.y + 3)
+    await expect(page.getByTestId('fib-toolbar')).toBeVisible()
+    await page.screenshot({ path: `${SHOTS}/overlap-select-1440x900-dark.png` })
+
+    // Empty space inside the boxes selects nothing.
+    await clickAt(page, anchor, 0.9, 0.95)
+    await clickAt(page, anchor, 0.5, 0.7)
+    await expect(page.getByTestId('delete-selected')).toBeDisabled()
+
+    // The rectangle is picked by its edge and can be deleted; the others stay.
+    await clickAt(page, anchor, 0.3, 0.6)
+    await expect(page.getByTestId('delete-selected')).toBeEnabled()
+    await expect(page.getByTestId('fib-toolbar')).toBeHidden()
+    await page.keyboard.press('Delete')
+    await expect(rail(page)).toHaveAttribute('data-drawing-count', '2')
+  })
+
   test('the positions panel can be dragged taller or shorter, is kept, and double-click restores it', async ({ page }) => {
     await openWorkspace(page)
     const body = page.getByTestId('panel-body')
