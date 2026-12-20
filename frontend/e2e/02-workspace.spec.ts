@@ -194,6 +194,50 @@ test.describe('workspace', () => {
     await expect(page.getByTestId('fib-toolbar')).toBeHidden()
   })
 
+  test('the positions panel can be dragged taller or shorter, is kept, and double-click restores it', async ({ page }) => {
+    await openWorkspace(page)
+    const body = page.getByTestId('panel-body')
+    const handle = page.getByTestId('panel-resize')
+    if (!(await body.isVisible())) await page.getByTestId('panel-toggle').click()
+    const height = async () => (await body.boundingBox())!.height
+    expect(Math.round(await height())).toBe(168)
+
+    const box = (await handle.boundingBox())!
+    const x = box.x + box.width / 2
+    const y = box.y + box.height / 2
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x, y - 150, { steps: 6 })
+    await page.mouse.up()
+    expect(Math.round(await height())).toBe(318)
+    await expect(page.getByTestId('chart-anchor')).toHaveAttribute('data-status', 'ready')
+    await page.screenshot({ path: `${SHOTS}/panel-resized-1440x900-dark.png` })
+
+    // Never past the charts' minimum, never below three rows.
+    await page.mouse.move(x, y - 150)
+    await page.mouse.down()
+    await page.mouse.move(x, 0, { steps: 6 })
+    await page.mouse.up()
+    const chartBox = (await page.getByTestId('chart-anchor').boundingBox())!
+    expect(chartBox.height).toBeGreaterThan(150)
+    const top = (await handle.boundingBox())!
+    await page.mouse.move(x, top.y + 3)
+    await page.mouse.down()
+    await page.mouse.move(x, 2000, { steps: 6 })
+    await page.mouse.up()
+    expect(Math.round(await height())).toBe(96)
+
+    // Arrow keys on the focused bar, kept after a reload.
+    await handle.focus()
+    await page.keyboard.press('ArrowUp')
+    expect(Math.round(await height())).toBe(120)
+    await page.reload()
+    await expect(page.getByTestId('chart-anchor')).toHaveAttribute('data-status', 'ready')
+    expect(Math.round(await height())).toBe(120)
+    await handle.dblclick()
+    expect(Math.round(await height())).toBe(168)
+  })
+
   test('drawings are saved with their session and come back after a reload', async ({ page }) => {
     const session = await openWorkspace(page)
     const anchor = page.getByTestId('chart-anchor')

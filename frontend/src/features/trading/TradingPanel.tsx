@@ -1,5 +1,6 @@
 import { ChevronDown, ChevronUp } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
+import { PANEL_HEIGHT_DEFAULT, PANEL_HEIGHT_MIN, useWorkspace } from '@/features/workspace/workspaceStore'
 import { SignalsTab } from '@/features/strategy/SignalsTab'
 import { countSignals } from '@/features/strategy/setupRows'
 import type { Order, SignalIntent, StrategyState, Trade, Trading } from '@/shared/api/client'
@@ -41,6 +42,72 @@ function Empty({ children }: { children: ReactNode }) {
   return <p className="px-3 py-6 text-center text-xs text-faint">{children}</p>
 }
 
+/** The charts above never get shorter than this while the panel is dragged taller. */
+const CHARTS_MIN_HEIGHT = 220
+const KEY_STEP = 24
+
+/**
+ * The bar on the panel's top edge: drag it, or focus it and use the arrow keys, to change the
+ * tables' height. Double-click restores the default.
+ */
+function ResizeHandle({ sectionRef }: { sectionRef: React.RefObject<HTMLElement | null> }) {
+  const height = useWorkspace((s) => s.panelHeight)
+  const setHeight = useWorkspace((s) => s.setPanelHeight)
+  const drag = useRef<{ startY: number; startHeight: number; max: number } | null>(null)
+
+  /** Tallest the tables may be now: whatever the charts can give up above their minimum. */
+  const maxHeight = (current: number) => {
+    const charts = sectionRef.current?.parentElement?.firstElementChild as HTMLElement | null | undefined
+    const spare = charts ? charts.clientHeight - CHARTS_MIN_HEIGHT : 0
+    return Math.max(PANEL_HEIGHT_MIN, current + Math.max(0, spare))
+  }
+  const clamp = (value: number, max: number) => Math.min(max, Math.max(PANEL_HEIGHT_MIN, value))
+
+  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return
+    event.preventDefault()
+    event.currentTarget.setPointerCapture(event.pointerId)
+    drag.current = { startY: event.clientY, startHeight: height, max: maxHeight(height) }
+  }
+  const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    const d = drag.current
+    if (!d) return
+    setHeight(clamp(d.startHeight + d.startY - event.clientY, d.max))
+  }
+  const onPointerUp = (event: PointerEvent<HTMLDivElement>) => {
+    drag.current = null
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
+  }
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+    event.preventDefault()
+    event.stopPropagation()
+    setHeight(clamp(height + (event.key === 'ArrowUp' ? KEY_STEP : -KEY_STEP), maxHeight(height)))
+  }
+
+  return (
+    <div
+      role="separator"
+      aria-orientation="horizontal"
+      aria-label="拖拉調整高度（雙擊恢復預設）"
+      aria-valuenow={height}
+      aria-valuemin={PANEL_HEIGHT_MIN}
+      tabIndex={0}
+      title="拖拉調整高度，雙擊恢復預設"
+      data-testid="panel-resize"
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerUp}
+      onKeyDown={onKeyDown}
+      onDoubleClick={() => setHeight(PANEL_HEIGHT_DEFAULT)}
+      className="group absolute inset-x-0 -top-[3px] z-10 h-[7px] cursor-row-resize touch-none outline-none"
+    >
+      <div className="mx-auto mt-[3px] h-px w-full bg-transparent transition-colors duration-150 group-hover:bg-accent group-focus-visible:bg-accent group-active:bg-accent" />
+    </div>
+  )
+}
+
 type Confirm = { kind: 'close'; trade: Trade } | { kind: 'cancel'; order: Order }
 
 /** Positions, orders, finished trades and strategy signals of the session, under the charts. */
@@ -50,6 +117,8 @@ export function TradingPanel({ trading, strategy, strategyError, intents, open, 
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null)
   const selectedTradeId = useTradingUi((s) => s.selectedTradeId)
   const selectTrade = useTradingUi((s) => s.selectTrade)
+  const panelHeight = useWorkspace((s) => s.panelHeight)
+  const sectionRef = useRef<HTMLElement>(null)
 
   const data: Trading | undefined = trading.data
   const positions = data?.trades.filter((t) => t.state === 'OPEN') ?? []
@@ -82,7 +151,14 @@ export function TradingPanel({ trading, strategy, strategyError, intents, open, 
   }
 
   return (
-    <section aria-label="持倉與交易" data-testid="trading-panel" data-open={open} className="flex shrink-0 flex-col border-t border-border bg-surface">
+    <section
+      ref={sectionRef}
+      aria-label="持倉與交易"
+      data-testid="trading-panel"
+      data-open={open}
+      className="relative flex shrink-0 flex-col border-t border-border bg-surface"
+    >
+      {open ? <ResizeHandle sectionRef={sectionRef} /> : null}
       <div className="flex h-9 shrink-0 items-center gap-1 px-2">
         <div role="tablist" aria-label="持倉與交易" className="flex items-center gap-0.5">
           {tabs.map((item) => (
@@ -119,7 +195,12 @@ export function TradingPanel({ trading, strategy, strategyError, intents, open, 
       </div>
 
       {open ? (
-        <div className="tabular h-[168px] overflow-auto border-t border-border text-xs text-text" role="tabpanel">
+        <div
+          className="tabular overflow-auto border-t border-border text-xs text-text"
+          style={{ height: panelHeight }}
+          role="tabpanel"
+          data-testid="panel-body"
+        >
           {tab === 'signals' ? (
             <SignalsTab state={strategy} error={strategyError} intents={intents} orders={data?.orders} completed={completed} onLocate={onLocate} />
           ) : trading.error && !data ? (
