@@ -200,6 +200,21 @@ def test_a_month_exness_does_not_have_fails_cleanly(
     assert app_client.get("/api/v1/data/download").json()["failed"] == []
 
 
+def test_months_exness_never_published_are_left_out_of_a_range(
+    app_client: TestClient, archive: Archive
+) -> None:
+    archive.hold.clear()
+    response = start(app_client, symbol="SOLUSD", first_month="2024-06", last_month="2024-10")
+    assert response.status_code == 202, response.text
+    assert [m["month"] for m in response.json()["added"]] == ["2024-06", "2024-07"]
+    archive.hold.set()
+    assert fetcher(app_client).wait_idle(60)
+    assert [d["id"] for d in app_client.get("/api/v1/datasets").json()] == [
+        "exness-solusd-202406",
+        "exness-solusd-202407",
+    ]
+
+
 def _body(symbol: str, first: str, last: str) -> dict[str, str]:
     return {"symbol": symbol, "first_month": first, "last_month": last}
 
@@ -211,6 +226,8 @@ def _body(symbol: str, first: str, last: str) -> dict[str, str]:
         (_body("EURUSD", "2025-04", "2025-03"), "INVALID_MONTH_RANGE"),
         (_body("EURUSD", "2025-05", "2025-05"), "MONTH_NOT_COMPLETE"),
         (_body("EURUSD", "1999-01", "1999-01"), "INVALID_MONTH"),
+        (_body("EURUSD", "2015-01", "2015-08"), "MONTH_OUTSIDE_ARCHIVE"),
+        (_body("SOLUSD", "2024-09", "2025-04"), "MONTH_OUTSIDE_ARCHIVE"),
     ],
 )
 def test_requests_that_cannot_work_are_refused_before_anything_starts(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pyarrow.parquet as pq
 import pytest
 
@@ -246,3 +247,12 @@ def test_float_noise_in_source_is_snapped_and_counted(tmp_path: Path) -> None:
     assert ticks["bid"] == [115736, 115736, 115736]
     assert ticks["ask"] == [115742, 115742, 115742]
     assert manifest.quality.float_noise_rows == 2
+
+
+def test_a_market_that_never_closes_has_no_known_closures() -> None:
+    from app.infrastructure.marketdata.importer import find_gaps
+
+    # Friday 21:59 → Sunday 22:00 UTC: a weekend for EURUSD, a hole for BTCUSD.
+    ts = np.array([1741384799000, 1741557601000], dtype=np.int64)
+    assert [g.kind for g in find_gaps(ts, 10)] == ["weekend"]
+    assert [g.kind for g in find_gaps(ts, 10, always_open=True)] == ["unexpected"]

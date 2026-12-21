@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import datetime as dt
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from app.api.deps import StoreDep
+from app.api.deps import FetcherDep, StoreDep
 from app.api.schemas import DatasetOut, InstrumentOut
 from app.domain.market.instrument import SUPPORTED_SYMBOLS, list_instruments
 from app.domain.strategy.registry import list_strategies
@@ -36,8 +38,9 @@ class StrategyOut(BaseModel):
 
 
 @router.get("/instruments")
-def instruments() -> list[InstrumentOut]:
-    return [InstrumentOut.from_spec(spec) for spec in list_instruments()]
+def instruments(fetcher: FetcherDep) -> list[InstrumentOut]:
+    today = fetcher.today() if fetcher else dt.datetime.now(dt.UTC).date()
+    return [InstrumentOut.from_spec(spec, today) for spec in list_instruments()]
 
 
 @router.get("/datasets")

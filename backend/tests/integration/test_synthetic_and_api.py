@@ -88,8 +88,22 @@ def test_health_instruments_datasets(market_root: Path) -> None:
     assert instruments["EURUSD"]["pip_size"] == "0.0001"
     assert instruments["XAUUSD"]["contract_size"] == "100"
     assert instruments["EURUSD"]["verified"] is False
+    assert list(instruments) == [
+        "EURUSD", "XAUUSD", "BTCUSD", "ETHUSD", "XRPUSD", "LTCUSD", "SOLUSD",
+        "USTEC", "US500", "USOIL",
+    ]  # fmt: skip
+    assert {i["category"] for i in instruments.values()} == {"FOREX", "METAL", "CRYPTO", "FUTURES"}
+    assert (instruments["BTCUSD"]["category"], instruments["USOIL"]["category"]) == (
+        "CRYPTO",
+        "FUTURES",
+    )
+    assert instruments["USTEC"]["name"] == "那斯達克 100 指數"
+    # Months Exness has, up to last month; SOLUSD has a hole in the middle.
+    assert instruments["EURUSD"]["data_spans"][0]["first"] == "2015-09"
+    assert [s["first"] for s in instruments["SOLUSD"]["data_spans"]] == ["2021-10", "2025-10"]
+    assert instruments["SOLUSD"]["data_spans"][0]["last"] == "2024-07"
     datasets = api.get("/api/v1/datasets", params={"symbol": "XAUUSD"}).json()
     assert len(datasets) == 1
     assert datasets[0]["synthetic"] is True
     assert datasets[0]["permission_status"] == "SYNTHETIC_NO_LICENSE_REQUIRED"
-    assert api.get("/api/v1/datasets", params={"symbol": "BTCUSD"}).status_code == 422
+    assert api.get("/api/v1/datasets", params={"symbol": "GBPUSD"}).status_code == 422

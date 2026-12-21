@@ -39,6 +39,16 @@ class SyntheticProfile:
 PROFILES: dict[str, SyntheticProfile] = {
     "EURUSD": SyntheticProfile("EURUSD", 20250301, 1.04000, 55.0, 1.2e-4, 8.0, None),
     "XAUUSD": SyntheticProfile("XAUUSD", 20250302, 2860.000, 110.0, 3.0e-4, 160.0, 22),
+    # The generated calendar closes at weekends for every symbol, the round-the-clock
+    # ones included: these only feed tests.
+    "BTCUSD": SyntheticProfile("BTCUSD", 20250303, 85000.00, 60.0, 4.0e-4, 1260.0, None),
+    "ETHUSD": SyntheticProfile("ETHUSD", 20250304, 2400.00, 50.0, 5.0e-4, 98.0, None),
+    "XRPUSD": SyntheticProfile("XRPUSD", 20250305, 1.60000, 60.0, 6.0e-4, 700.0, None),
+    "LTCUSD": SyntheticProfile("LTCUSD", 20250306, 58.00, 20.0, 6.0e-4, 126.0, None),
+    "SOLUSD": SyntheticProfile("SOLUSD", 20250307, 105.0000, 60.0, 7.0e-4, 4200.0, None),
+    "USTEC": SyntheticProfile("USTEC", 20250308, 25000.00, 100.0, 3.0e-4, 150.0, 22),
+    "US500": SyntheticProfile("US500", 20250309, 6900.00, 60.0, 2.0e-4, 50.0, 22),
+    "USOIL": SyntheticProfile("USOIL", 20250310, 63.000, 30.0, 5.0e-4, 13.0, 22),
 }
 
 # Relative activity by UTC hour: quiet Asia, busy London, busiest London/NY overlap.

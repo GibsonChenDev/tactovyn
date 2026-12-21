@@ -22,9 +22,14 @@ from pathlib import Path
 from typing import Any, Literal
 
 from app.application.errors import Invalid
-from app.application.sessions import exness_prefix
+from app.application.sessions import exness_prefix, spans_text
 from app.domain.market.instrument import SUPPORTED_SYMBOLS
-from app.infrastructure.marketdata.exness import DownloadError, archive_name, download_month
+from app.infrastructure.marketdata.exness import (
+    DownloadError,
+    archive_name,
+    download_month,
+    span_of,
+)
 from app.infrastructure.marketdata.importer import DatasetImportError, ImportRequest, import_dataset
 from app.infrastructure.marketdata.manifest import DatasetManifest
 from app.infrastructure.marketdata.monthly import (
@@ -37,8 +42,6 @@ from app.infrastructure.marketdata.reader import MarketDataStore
 
 log = logging.getLogger(__name__)
 
-#: Exness' archive starts in 2015 for the supported symbols.
-FIRST_MONTH: Month = (2015, 1)
 #: How many queued months may be downloaded ahead of the one being imported. Download and
 #: import take about as long as each other, so overlapping them nearly halves the wait.
 DOWNLOAD_AHEAD = 2
@@ -51,17 +54,26 @@ def exness_month_id(symbol: str, month: Month) -> str:
 
 
 def check_months(symbol: str, first: Month, last: Month, today: dt.date) -> list[Month]:
-    """The months ``first``..``last``; raises when Exness cannot have them."""
+    """The months of ``first``..``last`` that Exness has; raises when it has none of them.
+    Months inside the range that Exness never published are left out, not an error."""
     if symbol not in SUPPORTED_SYMBOLS:
         raise Invalid(f"不支援的商品：{symbol}。", code="UNSUPPORTED_SYMBOL")
     for year, month in (first, last):
-        if not (FIRST_MONTH[0] <= year <= 2100 and 1 <= month <= 12):
+        if not (2000 <= year <= 2100 and 1 <= month <= 12):
             raise Invalid("月份格式不正確。", code="INVALID_MONTH")
     if first > last:
         raise Invalid("起始月份不能晚於結束月份。", code="INVALID_MONTH_RANGE")
-    if last >= (today.year, today.month):
+    this_month = (today.year, today.month)
+    if last >= this_month:
         raise Invalid("Exness 只提供已經結束的月份，請選到上個月為止。", code="MONTH_NOT_COMPLETE")
-    return month_range(first, last)
+    months = [m for m in month_range(first, last) if span_of(symbol, m, this_month)]
+    if not months:
+        raise Invalid(
+            f"{symbol} 在這段期間沒有 Exness 資料。"
+            f"有資料的期間：{spans_text(symbol, this_month)}。",
+            code="MONTH_OUTSIDE_ARCHIVE",
+        )
+    return months
 
 
 def import_exness_month(

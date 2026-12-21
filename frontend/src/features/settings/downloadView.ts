@@ -1,4 +1,5 @@
-import type { DataActivity, DataDownloadStatus } from '@/shared/api/client'
+import type { DataActivity, DataDownloadStatus, MonthSpan } from '@/shared/api/client'
+import { spansText } from '@/shared/lib/instruments'
 
 export const DATA_DOWNLOAD_KEY = ['data-download'] as const
 
@@ -18,17 +19,25 @@ export function monthCount(first: string, last: string): number {
   return (ly - fy) * 12 + (lm - fm) + 1
 }
 
-/** Exness' archive starts here for the supported symbols. */
-export const FIRST_MONTH = '2015-01'
-
 /** Why the form cannot be sent, in the user's words; null when it can. There is no limit on
- * the number of months: each month is downloaded and imported on its own. */
-export function rangeError(first: string, last: string, today: Date): string | null {
+ * the number of months: each month is downloaded and imported on its own. `spans` are the
+ * months Exness has for the symbol; months of the range it never published are skipped. */
+export function rangeError(first: string, last: string, today: Date, symbol: string, spans: MonthSpan[]): string | null {
   if (!/^\d{4}-\d{2}$/.test(first) || !/^\d{4}-\d{2}$/.test(last)) return '請選擇起始與結束月份。'
-  if (first < FIRST_MONTH) return `Exness 的資料從 ${FIRST_MONTH} 開始。`
   if (first > last) return '起始月份不能晚於結束月份。'
   if (last >= monthOf(today)) return 'Exness 只提供已經結束的月份，請選到上個月為止。'
+  if (!spans.length) return `${symbol} 沒有可以下載的 Exness 資料。`
+  if (!availableMonths(first, last, spans)) return `${symbol} 在這段期間沒有資料。有資料的期間：${spansText(spans)}。`
   return null
+}
+
+/** How many months of `first`..`last` Exness has. */
+export function availableMonths(first: string, last: string, spans: MonthSpan[]): number {
+  return spans.reduce((count, span) => {
+    const from = first > span.first ? first : span.first
+    const to = last < span.last ? last : span.last
+    return from <= to ? count + monthCount(from, to) : count
+  }, 0)
 }
 
 const MB = 1024 * 1024

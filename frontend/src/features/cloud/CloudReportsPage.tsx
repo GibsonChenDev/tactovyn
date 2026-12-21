@@ -35,6 +35,7 @@ export function CloudReportsPage() {
   const all = reports.data
   const shown = useMemo(() => all?.filter((r) => matchesReport(r, filters)) ?? [], [all, filters])
   const owners = useMemo(() => [...new Set(all?.map((r) => r.owner))].sort(), [all])
+  const symbols = useMemo(() => [...new Set(all?.map((r) => r.summary.symbol))].sort(), [all])
   const filtered = JSON.stringify(filters) !== JSON.stringify(NO_REPORT_FILTERS)
 
   return (
@@ -75,7 +76,7 @@ export function CloudReportsPage() {
               />
             </div>
             <Select label="商品" value={filters.symbol} onChange={(v) => setFilter('symbol', v)} testId="cloud-filter-symbol"
-              options={[[ALL, '全部商品'], ['EURUSD', 'EURUSD'], ['XAUUSD', 'XAUUSD']]} />
+              options={[[ALL, '全部商品'], ...symbols.map((s): [string, string] => [s, s])]} />
             <Select label="類型" value={filters.mode} onChange={(v) => setFilter('mode', v)} testId="cloud-filter-mode"
               options={[[ALL, '全部類型'], ['MANUAL', MODE_LABEL.MANUAL], ['AUTO', MODE_LABEL.AUTO]]} />
             {admin ? (

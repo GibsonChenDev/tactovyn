@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+import datetime as dt
+
 from pydantic import BaseModel
 
 from app.domain.market.instrument import InstrumentSpec
+from app.infrastructure.marketdata.exness import archive_spans
 from app.infrastructure.marketdata.manifest import DatasetManifest, Gap
+from app.infrastructure.marketdata.monthly import month_text
 from app.infrastructure.marketdata.reader import BarRow
+
+
+class MonthSpanOut(BaseModel):
+    first: str
+    last: str
 
 
 class InstrumentOut(BaseModel):
@@ -21,10 +30,24 @@ class InstrumentOut(BaseModel):
     volume_step: str
     volume_max: str
     quote_currency: str
+    #: FOREX, METAL, CRYPTO or FUTURES.
+    category: str
+    name: str
+    default_sl_pips: str
+    #: Months Exness has for the symbol, as inclusive YYYY-MM spans up to last month.
+    #: Empty where market data cannot be downloaded.
+    data_spans: list[MonthSpanOut]
 
     @classmethod
-    def from_spec(cls, spec: InstrumentSpec) -> InstrumentOut:
+    def from_spec(cls, spec: InstrumentSpec, today: dt.date) -> InstrumentOut:
         return cls(
+            category=spec.category,
+            name=spec.name,
+            default_sl_pips=format(spec.default_sl_pips, "f"),
+            data_spans=[
+                MonthSpanOut(first=month_text(first), last=month_text(last))
+                for first, last in archive_spans(spec.symbol, (today.year, today.month))
+            ],
             symbol=spec.symbol,
             spec_version=spec.version,
             verified=spec.verified,

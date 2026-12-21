@@ -3,6 +3,8 @@ import type { ReactNode } from 'react'
 import { UpdatePanel } from '@/features/update/UpdatePanel'
 import { useWorkspace } from '@/features/workspace/workspaceStore'
 import { api } from '@/shared/api/client'
+import { cn } from '@/shared/lib/cn'
+import { CATEGORY_LABEL, availabilityText, holesOf } from '@/shared/lib/instruments'
 import { DISPLAY_TIME_ZONE, formatDate } from '@/shared/lib/time'
 import { useTheme } from '@/shared/theme/theme'
 import { CandleSchemeSwitch } from '@/shared/ui/CandleSchemeSwitch'
@@ -47,7 +49,7 @@ export function SettingsPage() {
       </Group>
 
       <Group title="行情資料" description="從 Exness 官方的歷史報價檔下載到這台電腦，只供自己研究使用。匯入後不會被修改；期間以台北時間顯示。">
-        <DataDownloadPanel />
+        <DataDownloadPanel instruments={instruments.data ?? []} />
         {datasets.isPending ? (
           <Empty>載入中…</Empty>
         ) : datasets.isError ? (
@@ -78,24 +80,28 @@ export function SettingsPage() {
 
       <Group
         title="商品規格"
-        description="採用公開的一般規格，尚未與實際交易帳戶的 MT5 規格核對；手數與損益計算以此為準。"
+        description="採用公開的一般規格，尚未與實際交易帳戶的 MT5 規格核對；手數與損益計算以此為準。XRPUSD、LTCUSD、SOLUSD 的規格取自 Exness 先前公布的資料，現在的說明中心沒有列出。"
       >
         {instruments.isPending ? (
           <Empty>載入中…</Empty>
         ) : instruments.isError ? (
           <Empty>無法載入：{instruments.error.message}</Empty>
         ) : (
-          <Table head={['商品', '合約大小', '1 pip', '最小跳動', '小數位', '手數（最小／級距／最大）', '規格版本']} testId="instruments-table">
+          <Table head={['商品', '類別', '合約大小', '1 pip', '最小跳動', '手數（最小／級距／最大）', 'Exness 資料', '規格版本']} testId="instruments-table">
             {instruments.data.map((i) => (
               <tr key={i.symbol} className="border-b border-border last:border-b-0">
-                <Cell className="font-medium text-text">{i.symbol}</Cell>
+                <Cell className="whitespace-nowrap">
+                  <span className="font-medium text-text">{i.symbol}</span>
+                  <span className="ml-2 text-faint">{i.name}</span>
+                </Cell>
+                <Cell className="whitespace-nowrap">{CATEGORY_LABEL[i.category]}</Cell>
                 <Cell className="tabular">{Number(i.contract_size).toLocaleString('en-US')}</Cell>
                 <Cell className="tabular">{i.pip_size}</Cell>
                 <Cell className="tabular">{i.tick_size}</Cell>
-                <Cell className="tabular">{i.price_digits}</Cell>
                 <Cell className="tabular">
                   {i.volume_min}／{i.volume_step}／{i.volume_max}
                 </Cell>
+                <Cell className={cn('tabular whitespace-nowrap', holesOf(i.data_spans).length > 0 && 'text-warning')}>{availabilityText(i.data_spans)}</Cell>
                 <Cell className="whitespace-nowrap">
                   {i.spec_version}
                   {i.verified ? '' : '（未核對）'}

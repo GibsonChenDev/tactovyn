@@ -162,15 +162,60 @@ def test_waiting_backtests_resume_after_a_restart(tmp_path: Path, archive: Archi
     ("dates", "code"),
     [
         (("2025-05-01", "2025-05-02"), "MONTH_NOT_COMPLETE"),
-        (("2014-06-02", "2014-06-03"), "DATE_BEFORE_ARCHIVE"),
+        (("2014-06-02", "2014-06-03"), "DATE_OUTSIDE_ARCHIVE"),
+        # The archive's first month, 2015-08, starts on the 10th and is not offered.
+        (("2015-08-20", "2015-08-21"), "DATE_OUTSIDE_ARCHIVE"),
     ],
 )
 def test_dates_exness_cannot_have_are_refused(
     api: TestClient, archive: Archive, dates: tuple[str, str], code: str
 ) -> None:
-    response = create(api, f"bad-{code}", start_date=dates[0], end_date=dates[1])
+    response = create(api, f"bad-{dates[0]}", start_date=dates[0], end_date=dates[1])
     assert (response.status_code, response.json()["code"]) == (422, code)
     assert archive.requests == []
+
+
+@pytest.mark.parametrize(
+    "dates",
+    [
+        ("2024-10-01", "2024-10-05"),  # inside the months Exness never published
+        ("2024-07-20", "2024-08-10"),  # runs from data into the hole
+        ("2021-09-20", "2021-09-25"),  # the first month only has its last days
+    ],
+)
+def test_a_period_in_a_hole_of_the_archive_is_refused_and_says_what_exists(
+    api: TestClient, archive: Archive, dates: tuple[str, str]
+) -> None:
+    response = create(
+        api, f"hole-{dates[0]}", symbol="SOLUSD", start_date=dates[0], end_date=dates[1]
+    )
+    assert (response.status_code, response.json()["code"]) == (422, "DATE_OUTSIDE_ARCHIVE")
+    # As of the test's today (2025-05) the second span has not begun.
+    assert "2021-10 至 2024-07" in response.json()["message"]
+    assert archive.requests == []
+
+
+def test_new_symbols_fetch_their_own_months_and_warm_up_stops_where_data_begins(
+    api: TestClient, archive: Archive
+) -> None:
+    # SOLUSD begins in 2021-10: a start early that month has no earlier month to warm up on.
+    sol = create(api, "sol-1", symbol="SOLUSD", start_date="2021-10-05", end_date="2021-10-07")
+    assert sol.status_code == 201, sol.text
+    assert sol.json()["config"]["dataset_id"] == "exness-solusd@202110-202110"
+    assert sol.json()["config"]["execution"]["sl_pips"] == "2000"
+    index = create(api, "us500-1", symbol="US500", start_date="2025-03-04", end_date="2025-03-06")
+    assert index.json()["config"]["dataset_id"] == "exness-us500@202502-202503"
+    wait(api)
+    assert sorted(url.rsplit("/", 1)[1] for url in archive.requests) == [
+        "Exness_SOLUSD_2021_10.zip",
+        "Exness_US500_2025_02.zip",
+        "Exness_US500_2025_03.zip",
+    ]
+    for created in (sol, index):
+        ready = api.get(f"/api/v1/sessions/{created.json()['id']}").json()
+        assert ready["data"]["state"] == "READY"
+        bars = api.get(f"/api/v1/sessions/{ready['id']}/bars", params={"timeframe": "1H"})
+        assert bars.status_code == 200 and bars.json()["bars"]
 
 
 def test_without_downloads_only_months_already_here_can_be_used(

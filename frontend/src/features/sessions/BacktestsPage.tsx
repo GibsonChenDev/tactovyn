@@ -62,6 +62,7 @@ export function BacktestsPage() {
   const download = useQuery({ queryKey: DATA_DOWNLOAD_KEY, queryFn: api.dataDownload })
   const datasets = useQuery({ queryKey: ['datasets'], queryFn: api.datasets })
   const strategies = useQuery({ queryKey: ['strategies'], queryFn: api.strategies })
+  const instruments = useQuery({ queryKey: ['instruments'], queryFn: api.instruments })
   const results = useQuery({ queryKey: ['session-results'], queryFn: api.sessionResults, staleTime: 0 })
   const resultById = useMemo(() => new Map(results.data?.map((r) => [r.session_id, r])), [results.data])
   const [filters, setFilters] = useState(NO_FILTERS)
@@ -84,23 +85,29 @@ export function BacktestsPage() {
   const shown = useMemo(() => all?.filter((s) => matches(s, filters)) ?? [], [all, filters])
   const filtered = JSON.stringify(filters) !== JSON.stringify(NO_FILTERS)
   const states = useMemo(() => [...new Set(all?.map((s) => s.state))], [all])
+  const symbols = useMemo(() => [...new Set(all?.map((s) => s.symbol))].sort(), [all])
   const versions = useMemo(
     () => [...new Set(all?.map((s) => `${s.config.strategy_id}@${s.config.strategy_version}`))],
     [all],
   )
 
-  const queries = [sessions, datasets, strategies]
+  const queries = [sessions, datasets, strategies, instruments]
   const failed = queries.find((q) => q.isError)
   const loading = queries.some((q) => q.isPending)
-  const ready = datasets.data && strategies.data
+  const ready = datasets.data && strategies.data && instruments.data
   const canDownload = Boolean(download.data?.available)
   const hasData = Boolean(datasets.data?.length) || canDownload
 
   const openNew = () => {
-    if (ready) setDialog({ initial: initialForm(datasets.data, strategies.data, 'EURUSD', canDownload) })
+    if (!ready) return
+    // Start on the first symbol that can be used here: any when months can be downloaded,
+    // otherwise one that has imported data.
+    const usable = instruments.data.find((i) => canDownload || datasets.data.some((d) => d.symbol === i.symbol))
+    const first = usable ?? instruments.data[0]
+    if (first) setDialog({ initial: initialForm(datasets.data, strategies.data, first, canDownload) })
   }
   const openCopy = (session: BacktestSession) => {
-    if (ready) setDialog({ initial: formFromSession(session), copiedFrom: session.name })
+    if (ready) setDialog({ initial: formFromSession(session, instruments.data), copiedFrom: session.name })
   }
 
   return (
@@ -162,7 +169,7 @@ export function BacktestsPage() {
               />
             </div>
             <FilterSelect label="商品" value={filters.symbol} onChange={(v) => setFilter('symbol', v)} testId="filter-symbol"
-              options={[[ALL, '全部商品'], ['EURUSD', 'EURUSD'], ['XAUUSD', 'XAUUSD']]} />
+              options={[[ALL, '全部商品'], ...symbols.map((s): [string, string] => [s, s])]} />
             <FilterSelect label="模式" value={filters.mode} onChange={(v) => setFilter('mode', v)} testId="filter-mode"
               options={[[ALL, '全部模式'], ['MANUAL', MODE_LABEL.MANUAL], ['AUTO', MODE_LABEL.AUTO]]} />
             <FilterSelect label="狀態" value={filters.state} onChange={(v) => setFilter('state', v)} testId="filter-state"
@@ -315,6 +322,8 @@ export function BacktestsPage() {
         <NewBacktestDialog
           datasets={datasets.data}
           strategies={strategies.data}
+          instruments={instruments.data}
+          canDownload={canDownload}
           initial={dialog.initial}
           copiedFrom={dialog.copiedFrom}
           onClose={() => setDialog(null)}

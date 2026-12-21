@@ -1,17 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CircleAlert, CircleCheck, Download } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { api, type DataDownloadStatus } from '@/shared/api/client'
+import { api, type DataDownloadStatus, type Instrument } from '@/shared/api/client'
 import { cn } from '@/shared/lib/cn'
 import { Button } from '@/shared/ui/Button'
 import { controlClass } from '@/shared/ui/controlClass'
-import { DATA_DOWNLOAD_KEY, FIRST_MONTH, activityOf, addMonths, isBusy, monthCount, monthOf, rangeError } from './downloadView'
-
-const SYMBOLS = ['EURUSD', 'XAUUSD'] as const
+import { availabilityText, groupInstruments, holesOf } from '@/shared/lib/instruments'
+import { DATA_DOWNLOAD_KEY, activityOf, addMonths, availableMonths, isBusy, monthCount, monthOf, rangeError } from './downloadView'
 
 /** Download Exness months into this computer ahead of time, and watch the queue. Creating a
  * backtest fetches its own months too, so this is only needed to prepare in advance. */
-export function DataDownloadPanel() {
+export function DataDownloadPanel({ instruments }: { instruments: Instrument[] }) {
   const queryClient = useQueryClient()
   const [today] = useState(() => new Date())
   const lastMonth = addMonths(monthOf(today), -1)
@@ -40,8 +39,11 @@ export function DataDownloadPanel() {
   }, [finished, queryClient])
 
   if (!data?.available) return null
-  const error = rangeError(first, last, today)
-  const months = error ? 0 : monthCount(first, last)
+  const spans = instruments.find((i) => i.symbol === symbol)?.data_spans ?? []
+  const error = rangeError(first, last, today, symbol, spans)
+  const months = error ? 0 : availableMonths(first, last, spans)
+  const skipped = error ? 0 : monthCount(first, last) - months
+  const firstMonth = spans[0]?.first
   const activities = [data.importing, data.downloading].filter((a) => a !== null)
   const waiting = data.queued.length - activities.length
   const lastDone = data.finished.at(-1)
@@ -51,28 +53,38 @@ export function DataDownloadPanel() {
       <div className="flex flex-wrap items-end gap-3">
         <label className="flex flex-col gap-1 text-xs text-muted">
           商品
-          <select className={cn(controlClass, 'w-[120px]')} value={symbol} onChange={(e) => setSymbol(e.target.value)} data-testid="download-symbol">
-            {SYMBOLS.map((s) => (
-              <option key={s}>{s}</option>
+          <select className={cn(controlClass, 'w-[190px]')} value={symbol} onChange={(e) => setSymbol(e.target.value)} data-testid="download-symbol">
+            {groupInstruments(instruments).map((group) => (
+              <optgroup key={group.category} label={group.label}>
+                {group.instruments.map((i) => (
+                  <option key={i.symbol} value={i.symbol}>
+                    {i.symbol}　{i.name}
+                  </option>
+                ))}
+              </optgroup>
             ))}
           </select>
         </label>
         <label className="flex flex-col gap-1 text-xs text-muted">
           從
-          <input type="month" className={cn(controlClass, 'tabular w-[150px]')} value={first} min={FIRST_MONTH} max={lastMonth} onChange={(e) => setFirst(e.target.value)} data-testid="download-first" />
+          <input type="month" className={cn(controlClass, 'tabular w-[150px]')} value={first} min={firstMonth} max={lastMonth} onChange={(e) => setFirst(e.target.value)} data-testid="download-first" />
         </label>
         <label className="flex flex-col gap-1 text-xs text-muted">
           到
-          <input type="month" className={cn(controlClass, 'tabular w-[150px]')} value={last} min={FIRST_MONTH} max={lastMonth} onChange={(e) => setLast(e.target.value)} data-testid="download-last" />
+          <input type="month" className={cn(controlClass, 'tabular w-[150px]')} value={last} min={firstMonth} max={lastMonth} onChange={(e) => setLast(e.target.value)} data-testid="download-last" />
         </label>
         <Button variant="primary" disabled={Boolean(error) || start.isPending} onClick={() => start.mutate()} data-testid="download-start">
           <Download size={15} />
           {months > 1 ? `下載 ${months} 個月` : '下載'}
         </Button>
         <p className="min-w-[220px] flex-1 pb-2 text-xs text-faint">
-          每個月分開下載與保存，已經有的月份不會重抓，期間長短沒有限制。近期 EURUSD 每月約 5–7 MB，XAUUSD 約 55–80 MB。建立回測時缺少的月份也會自動下載。
+          每個月分開下載與保存，已經有的月份不會重抓，期間長短沒有限制。檔案大小依商品與月份差很多：EURUSD 每月約 5–7 MB，XAUUSD、BTCUSD 約 40–80 MB，USTEC 行情大的月份可達 350 MB。建立回測時缺少的月份也會自動下載。
         </p>
       </div>
+      <p className={cn('tabular mt-2 text-xs', holesOf(spans).length ? 'text-warning' : 'text-faint')} data-testid="download-availability">
+        {symbol} 的 Exness 資料：{availabilityText(spans)}，到上個月為止。
+        {skipped > 0 ? `所選範圍有 ${skipped} 個月沒有資料，會略過。` : ''}
+      </p>
 
       {error ? (
         <p className="mt-2 text-xs text-loss" role="alert" data-testid="download-form-error">

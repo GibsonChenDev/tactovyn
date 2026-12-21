@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from app.application.market_data import check_months, exness_month_id, import_exness_month
 from app.config import get_settings
+from app.domain.market.instrument import SUPPORTED_SYMBOLS
 from app.infrastructure.marketdata.exness import DownloadError
 from app.infrastructure.marketdata.importer import DatasetImportError, ImportRequest, import_dataset
 from app.infrastructure.marketdata.manifest import load_manifest, verify_files
@@ -221,7 +222,7 @@ def build_parser() -> argparse.ArgumentParser:
     imp = data.add_parser("import", help="import real tick CSV files as a new dataset")
     imp.add_argument("dataset_id")
     imp.add_argument("files", nargs="+", type=Path)
-    imp.add_argument("--symbol", required=True, choices=["EURUSD", "XAUUSD"])
+    imp.add_argument("--symbol", required=True, choices=SUPPORTED_SYMBOLS)
     imp.add_argument("--provider", required=True)
     imp.add_argument("--quote-group", required=True)
     imp.add_argument("--permission", required=True, choices=["UNVERIFIED", "LICENSED"])
@@ -231,7 +232,7 @@ def build_parser() -> argparse.ArgumentParser:
     imp.set_defaults(func=cmd_import)
 
     exness = data.add_parser("download-exness", help="download + import Exness tick history")
-    exness.add_argument("--symbol", required=True, choices=["EURUSD", "XAUUSD"])
+    exness.add_argument("--symbol", required=True, choices=SUPPORTED_SYMBOLS)
     exness.add_argument("--first", required=True, help="first month, YYYY-MM")
     exness.add_argument("--last", required=True, help="last month, YYYY-MM (inclusive)")
     exness.add_argument("--out", type=Path)

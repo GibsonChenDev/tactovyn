@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Dataset, Strategy } from '@/shared/api/client'
+import type { Dataset, Instrument, MonthSpan, Strategy } from '@/shared/api/client'
 import {
   addDays,
   confirmOptions,
@@ -7,8 +7,10 @@ import {
   datasetsFor,
   defaultRange,
   initialForm,
+  insideOneSpan,
   localDate,
   MONTHLY,
+  monthlyRanges,
   monthsPresent,
   planMonths,
   rangeUtcMs,
@@ -16,6 +18,7 @@ import {
   toRequest,
   validate,
   withAnchor,
+  withSource,
   withSymbol,
 } from './formModel'
 
@@ -38,6 +41,32 @@ const dataset = (overrides: Partial<Dataset>): Dataset => ({
   notes: [],
   ...overrides,
 })
+
+const instrument = (symbol: string, defaultSlPips: string, spans: MonthSpan[], category: Instrument['category'] = 'FOREX'): Instrument => ({
+  symbol,
+  spec_version: 'public-v1',
+  verified: false,
+  contract_size: '1',
+  pip_size: '0.1',
+  tick_size: '0.01',
+  price_digits: 2,
+  volume_min: '0.01',
+  volume_step: '0.01',
+  volume_max: '200',
+  quote_currency: 'USD',
+  category,
+  name: symbol,
+  default_sl_pips: defaultSlPips,
+  data_spans: spans,
+})
+const EURUSD = instrument('EURUSD', '30', [{ first: '2015-09', last: '2026-11' }])
+const XAUUSD = instrument('XAUUSD', '500', [{ first: '2015-09', last: '2026-11' }], 'METAL')
+const SOL_SPANS = [
+  { first: '2021-10', last: '2024-07' },
+  { first: '2025-10', last: '2026-11' },
+]
+const SOLUSD = instrument('SOLUSD', '2000', SOL_SPANS, 'CRYPTO')
+const ETHUSD = instrument('ETHUSD', '200', [{ first: '2019-08', last: '2026-11' }], 'CRYPTO')
 
 const eur = dataset({ id: 'eur' })
 const gold = dataset({ id: 'gold', symbol: 'XAUUSD' })
@@ -90,7 +119,7 @@ describe('dataset choice', () => {
 })
 
 describe('form', () => {
-  const form = initialForm([eur, gold], strategies)
+  const form = initialForm([eur, gold], strategies, EURUSD)
 
   it('starts with the documented defaults', () => {
     expect(form).toMatchObject({
@@ -111,7 +140,7 @@ describe('form', () => {
   })
 
   it('switching symbol switches dataset and default stop distance', () => {
-    expect(withSymbol(form, [eur, gold], 'XAUUSD')).toMatchObject({ datasetId: 'gold', slPips: '500' })
+    expect(withSymbol(form, [eur, gold], XAUUSD)).toMatchObject({ datasetId: 'gold', slPips: '500' })
   })
 
   it('keeps the confirmation timeframe below the anchor', () => {
@@ -167,7 +196,7 @@ describe('form', () => {
 })
 
 describe('range', () => {
-  const form = initialForm([eur, gold], strategies)
+  const form = initialForm([eur, gold], strategies, EURUSD)
 
   it('maps Taipei dates to a half-open UTC range', () => {
     expect(rangeUtcMs('2026-11-18', '2026-11-18')).toEqual({
@@ -200,38 +229,92 @@ describe('range', () => {
 })
 
 describe('Exness months by date', () => {
-  const TODAY = new Date(2026, 11, 19)
   const strategies = [{ id: 'mtf_structure_choch', version: '0.1.0' }] as Strategy[]
   const month = (id: string) => dataset({ id, label: id })
+  const spans = EURUSD.data_spans
 
   it('starts on the last two weeks of last month and sends no dataset id', () => {
-    const form = initialForm([], strategies, 'EURUSD', true, TODAY)
+    const form = initialForm([], strategies, EURUSD, true)
     expect([form.datasetId, form.startDate, form.endDate]).toEqual([MONTHLY, '2026-11-17', '2026-11-30'])
-    expect(validate(form, undefined, TODAY)).toEqual({})
+    expect(validate(form, undefined, spans)).toEqual({})
     expect('dataset_id' in toRequest(form)).toBe(false)
   })
 
   it('refuses the current month and dates before the archive', () => {
-    const form = initialForm([], strategies, 'EURUSD', true, TODAY)
-    expect(validate({ ...form, endDate: '2026-12-01' }, undefined, TODAY).endDate).toContain('2026-11-30')
-    expect(validate({ ...form, startDate: '2014-12-30' }, undefined, TODAY).startDate).toContain('2015-01-02')
+    const form = initialForm([], strategies, EURUSD, true)
+    expect(validate({ ...form, endDate: '2026-12-01' }, undefined, spans).endDate).toContain('2026-11-30')
+    expect(validate({ ...form, startDate: '2015-08-30' }, undefined, spans).startDate).toContain('2015-09-02')
+    expect(validate(form, undefined, []).startDate).toContain('沒有可以下載')
   })
 
   it('plans the warm-up months like the server', () => {
-    const form = initialForm([], strategies, 'EURUSD', true, TODAY)
+    const form = initialForm([], strategies, EURUSD, true)
     // 1H: about ten days of warm-up before 2026-11-17 stay in November.
-    expect(planMonths(form)).toEqual(['2026-11'])
-    expect(planMonths({ ...form, startDate: '2026-11-03' })).toEqual(['2026-10', '2026-11'])
+    expect(planMonths(form, spans)).toEqual(['2026-11'])
+    expect(planMonths({ ...form, startDate: '2026-11-03' }, spans)).toEqual(['2026-10', '2026-11'])
     // 1D wants about five months; 1W is held to six.
-    expect(planMonths({ ...form, anchor: '1D', confirm: '4H' })).toEqual(['2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11'])
-    expect(planMonths({ ...form, anchor: '1W', confirm: '1D' })[0]).toBe('2026-05')
+    expect(planMonths({ ...form, anchor: '1D', confirm: '4H' }, spans)).toEqual(['2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11'])
+    expect(planMonths({ ...form, anchor: '1W', confirm: '1D' }, spans)[0]).toBe('2026-05')
     // A day ending at Taipei midnight on the 1st ends in the previous UTC month.
-    expect(planMonths({ ...form, startDate: '2026-10-25', endDate: '2026-10-31' })).toEqual(['2026-10'])
+    expect(planMonths({ ...form, startDate: '2026-10-25', endDate: '2026-10-31' }, spans)).toEqual(['2026-10'])
   })
 
   it('offers imported datasets but not the single months behind the monthly source', () => {
-    const all = [month('exness-eurusd-202611'), month('exness-eurusd-202609-202611')]
+    const all = [month('exness-eurusd-202611'), month('exness-eurusd-202609-202611'), month('exness-us500-202611')]
     expect(datasetsFor(all, 'EURUSD').map((d) => d.id)).toEqual(['exness-eurusd-202609-202611'])
     expect(monthsPresent(['2026-10', '2026-11'], all, 'EURUSD')).toEqual(['2026-11'])
+    // A symbol with digits in its name is a month part too.
+    expect(datasetsFor(all.map((d) => ({ ...d, symbol: 'US500' })), 'US500').map((d) => d.id)).toEqual([
+      'exness-eurusd-202609-202611',
+    ])
+  })
+})
+
+describe('a symbol whose data has a hole', () => {
+  const strategies = [{ id: 'mtf_structure_choch', version: '0.1.0' }] as Strategy[]
+  const form = initialForm([], strategies, SOLUSD, true)
+
+  it('offers each span as its own range of dates', () => {
+    expect(monthlyRanges(SOL_SPANS)).toEqual([
+      { first: '2021-10-02', last: '2024-07-31' },
+      { first: '2025-10-02', last: '2026-11-30' },
+    ])
+    expect([form.startDate, form.endDate, form.slPips]).toEqual(['2026-11-17', '2026-11-30', '2000'])
+    expect(validate(form, undefined, SOL_SPANS)).toEqual({})
+  })
+
+  it('refuses a date in the hole and names the days without data', () => {
+    const inHole = validate({ ...form, startDate: '2025-01-10', endDate: '2025-01-20' }, undefined, SOL_SPANS)
+    expect(inHole.startDate).toBe('SOLUSD 在 2024-08-01 至 2025-10-01 沒有資料，起日請選在這段期間以外。')
+    expect(inHole.endDate).toBe('迄日也在沒有資料的期間。')
+    const endOnly = validate({ ...form, startDate: '2024-07-20', endDate: '2025-01-20' }, undefined, SOL_SPANS)
+    expect(endOnly.endDate).toContain('迄日請選在這段期間以外')
+  })
+
+  it('refuses a period that runs across the hole', () => {
+    const across = validate({ ...form, startDate: '2024-07-01', endDate: '2025-10-20' }, undefined, SOL_SPANS)
+    expect(across.startDate).toBeUndefined()
+    expect(across.endDate).toBe('這段期間跨過 2024-08-01 至 2025-10-01 沒有資料的日子，請把起迄日選在同一側。')
+    expect(insideOneSpan(SOL_SPANS, '2024-07-01', '2025-10-20')).toBe(false)
+    expect(insideOneSpan(SOL_SPANS, '2024-07-01', '2024-07-31')).toBe(true)
+  })
+
+  it('stops the warm-up at the start of the span that holds the period', () => {
+    const late = { ...form, startDate: '2025-10-06', endDate: '2025-10-10' }
+    expect(planMonths(late, SOL_SPANS)).toEqual(['2025-10'])
+    expect(planMonths({ ...late, anchor: '1D', confirm: '4H' }, SOL_SPANS)).toEqual(['2025-10'])
+    // A period Exness does not have reads no months at all.
+    expect(planMonths({ ...form, startDate: '2025-01-10', endDate: '2025-01-20' }, SOL_SPANS)).toEqual([])
+  })
+
+  it('moves the dates when the symbol switched to has no data for them', () => {
+    const old = { ...initialForm([], strategies, EURUSD, true), startDate: '2018-03-05', endDate: '2018-03-16' }
+    // ETHUSD starts in 2019-08: the dates move to its most recent two weeks.
+    expect(withSymbol(old, [], ETHUSD)).toMatchObject({ symbol: 'ETHUSD', startDate: '2026-11-17', endDate: '2026-11-30', slPips: '200' })
+    // XAUUSD has that period: the dates stay.
+    expect(withSymbol(old, [], XAUUSD)).toMatchObject({ symbol: 'XAUUSD', startDate: '2018-03-05', endDate: '2018-03-16', slPips: '500' })
+    const inHole = { ...old, startDate: '2025-02-03', endDate: '2025-02-14' }
+    expect(withSymbol(inHole, [], SOLUSD)).toMatchObject({ startDate: '2026-11-17', endDate: '2026-11-30' })
+    expect(withSource({ ...inHole, symbol: 'SOLUSD', datasetId: 'x' }, [], MONTHLY, SOL_SPANS)).toMatchObject({ startDate: '2026-11-17' })
   })
 })

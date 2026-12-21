@@ -22,8 +22,6 @@ DecimalStr = Annotated[Decimal, PlainSerializer(lambda v: format(v, "f"), return
 SessionMode = Literal["MANUAL", "AUTO"]
 StopLossMode = Literal["FIXED_PIPS", "STRUCTURE"]
 
-DEFAULT_FIXED_SL_PIPS: dict[str, Decimal] = {"EURUSD": Decimal("30"), "XAUUSD": Decimal("500")}
-
 
 class _Frozen(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")

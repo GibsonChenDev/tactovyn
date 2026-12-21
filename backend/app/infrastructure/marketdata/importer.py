@@ -31,7 +31,12 @@ import pyarrow.parquet as pq
 from numpy.typing import NDArray
 
 from app.domain.market.bars import BarFrame, aggregate_bars, bars_from_ticks
-from app.domain.market.instrument import DEFAULT_SPEC_VERSION, InstrumentSpec, get_instrument
+from app.domain.market.instrument import (
+    DEFAULT_SPEC_VERSION,
+    InstrumentSpec,
+    get_instrument,
+    trades_around_the_clock,
+)
 from app.domain.market.timeframe import (
     BAR_CALENDAR_ID,
     MS_HOUR,
@@ -175,16 +180,28 @@ def _read_stream(source: object, name: str, spec: InstrumentSpec) -> tuple[I64, 
         raise DatasetImportError(f"{name}: cannot parse CSV ({exc})") from exc
     if not ts_parts:
         raise DatasetImportError(f"{name}: no rows")
+    # One column at a time, letting go of its pieces first: a busy month is tens of
+    # millions of rows, and holding every column twice is what decides the peak memory.
     return (
-        np.concatenate(ts_parts),
-        np.concatenate(price_parts["Bid"]),
-        np.concatenate(price_parts["Ask"]),
+        _join(ts_parts),
+        _join(price_parts["Bid"]),
+        _join(price_parts["Ask"]),
         noise,
     )
 
 
-def _classify_gap(start_ms: int, end_ms: int) -> GapKind:
-    """Known closures are named; anything else is 'unexpected' (never hidden)."""
+def _join(parts: list[I64]) -> I64:
+    """The pieces as one array; the list is emptied so the pieces can be freed."""
+    joined = parts[0] if len(parts) == 1 else np.concatenate(parts)
+    parts.clear()
+    return joined
+
+
+def _classify_gap(start_ms: int, end_ms: int, always_open: bool = False) -> GapKind:
+    """Known closures are named; anything else is 'unexpected' (never hidden). A market
+    that trades around the clock has no closures to name."""
+    if always_open:
+        return "unexpected"
     start = dt.datetime.fromtimestamp(start_ms / 1000, tz=dt.UTC)
     end = dt.datetime.fromtimestamp(end_ms / 1000, tz=dt.UTC)
     # Weekend: the gap contains a whole Saturday (UTC).
@@ -202,7 +219,7 @@ def _classify_gap(start_ms: int, end_ms: int) -> GapKind:
     return "unexpected"
 
 
-def find_gaps(ts: I64, threshold_minutes: float) -> list[Gap]:
+def find_gaps(ts: I64, threshold_minutes: float, *, always_open: bool = False) -> list[Gap]:
     if ts.shape[0] < 2:
         return []
     delta = np.diff(ts)
@@ -212,7 +229,7 @@ def find_gaps(ts: I64, threshold_minutes: float) -> list[Gap]:
             start_utc_ms=int(ts[i]),
             end_utc_ms=int(ts[i + 1]),
             minutes=round(float(delta[i]) / MS_MINUTE, 2),
-            kind=_classify_gap(int(ts[i]), int(ts[i + 1])),
+            kind=_classify_gap(int(ts[i]), int(ts[i + 1]), always_open),
         )
         for i in idx
     ]
@@ -269,9 +286,12 @@ def import_dataset(request: ImportRequest) -> DatasetManifest:
                 f"source files overlap in time: {sources[prev_i].name} and {sources[next_i].name}"
             )
     order = [i for _, _, i in spans]
-    ts = np.concatenate([parts[i][0] for i in order])
-    bid = np.concatenate([parts[i][1] for i in order])
-    ask = np.concatenate([parts[i][2] for i in order])
+    if len(order) == 1:
+        ts, bid, ask = parts[0]  # one file (every Exness month): nothing to join or copy
+    else:
+        ts = np.concatenate([parts[i][0] for i in order])
+        bid = np.concatenate([parts[i][1] for i in order])
+        ask = np.concatenate([parts[i][2] for i in order])
     parts.clear()  # the per-file arrays are no longer needed; do not hold them twice
 
     if request.month is not None:
@@ -287,33 +307,55 @@ def import_dataset(request: ImportRequest) -> DatasetManifest:
         raise DatasetImportError("ask < bid found")
 
     # Stable sort keeps the source order of equal timestamps (spec 02 §4).
-    sorter = np.argsort(ts, kind="stable")
-    reordered = int(np.count_nonzero(sorter != np.arange(ts.shape[0])))
-    ts, bid, ask = ts[sorter], bid[sorter], ask[sorter]
+    # Ticks that already are in order stay as they are: sorting them would give the same
+    # arrays, at the cost of holding a busy month three more times in memory.
+    reordered = 0
+    if bool(np.any(ts[1:] < ts[:-1])):
+        sorter = np.argsort(ts, kind="stable")
+        reordered = int(np.count_nonzero(sorter != np.arange(ts.shape[0])))
+        ts, bid, ask = ts[sorter], bid[sorter], ask[sorter]
+        del sorter
     seq = np.arange(ts.shape[0], dtype=np.int64)
 
     same_ts = ts[1:] == ts[:-1]
     exact_repeat = same_ts & (bid[1:] == bid[:-1]) & (ask[1:] == ask[:-1])
-    gaps = find_gaps(ts, request.gap_threshold_minutes)
+    same_timestamp_ticks = int(np.count_nonzero(same_ts))
+    exact_repeat_rows = int(np.count_nonzero(exact_repeat))
+    del same_ts, exact_repeat
+    gaps = find_gaps(
+        ts, request.gap_threshold_minutes, always_open=trades_around_the_clock(spec.symbol)
+    )
     spread = ask - bid
+    spread_median = float(np.median(spread))
+    spread_p95 = float(np.percentile(spread, 95))
+    spread_max = int(spread.max())
+    del spread
 
     files: list[FileEntry] = []
     try:
         # Ticks: one file per UTC calendar month.
-        months = ts.astype("datetime64[ms]").astype("datetime64[M]")
-        for month in np.unique(months):
-            mask = months == month
+        # The ticks are in time order, so each month is one run of rows: slices, not copies.
+        months = ts[[0, -1]].astype("datetime64[ms]").astype("datetime64[M]")
+        one_month = np.timedelta64(1, "M")
+        for month in np.arange(months[0], months[1] + one_month):
+            lo, hi = np.searchsorted(
+                ts, np.array([month, month + one_month]).astype("datetime64[ms]").astype(np.int64)
+            )
+            if lo == hi:
+                continue
             year, mon = str(month).split("-")
             table = pa.table(
                 {
-                    "ts_utc_ms": pa.array(ts[mask], pa.int64()),
-                    "seq": pa.array(seq[mask], pa.int64()),
-                    "bid": pa.array(bid[mask], pa.int32()),
-                    "ask": pa.array(ask[mask], pa.int32()),
+                    "ts_utc_ms": pa.array(ts[lo:hi], pa.int64()),
+                    "seq": pa.array(seq[lo:hi], pa.int64()),
+                    "bid": pa.array(bid[lo:hi], pa.int32()),
+                    "ask": pa.array(ask[lo:hi], pa.int32()),
                 }
             )
             path = dataset_dir / "ticks" / f"year={year}" / f"month={mon}" / "ticks.parquet"
             files.append(_write_parquet(table, path, dataset_dir))
+            del table
+        del seq
 
         # Bars: 1m from Bid ticks, the other seven timeframes from 1m.
         m1 = bars_from_ticks(ts, bid, Timeframe.M1)
@@ -353,13 +395,13 @@ def import_dataset(request: ImportRequest) -> DatasetManifest:
             gaps=gaps,
             quality=Quality(
                 tick_count=int(ts.shape[0]),
-                same_timestamp_ticks=int(np.count_nonzero(same_ts)),
-                exact_repeat_rows=int(np.count_nonzero(exact_repeat)),
+                same_timestamp_ticks=same_timestamp_ticks,
+                exact_repeat_rows=exact_repeat_rows,
                 reordered_rows=reordered,
                 float_noise_rows=float_noise_rows,
-                spread_points_median=float(np.median(spread)),
-                spread_points_p95=float(np.percentile(spread, 95)),
-                spread_points_max=int(spread.max()),
+                spread_points_median=spread_median,
+                spread_points_p95=spread_p95,
+                spread_points_max=spread_max,
                 unexpected_gap_count=sum(1 for g in gaps if g.kind == "unexpected"),
                 gap_threshold_minutes=request.gap_threshold_minutes,
             ),

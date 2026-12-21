@@ -4,20 +4,21 @@ import { ChevronRight, Hand, Info, TriangleAlert, Workflow, X } from 'lucide-rea
 import { useMemo, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { TIMEFRAMES, type Timeframe } from '@/features/chart/timeframes'
-import { api, type Dataset, type SessionMode, type Strategy } from '@/shared/api/client'
+import { api, type Dataset, type Instrument, type SessionMode, type Strategy } from '@/shared/api/client'
 import { cn } from '@/shared/lib/cn'
+import { holesOf } from '@/shared/lib/instruments'
 import { DISPLAY_TIME_ZONE_LABEL } from '@/shared/lib/time'
 import { Button } from '@/shared/ui/Button'
 import { controlClass } from '@/shared/ui/controlClass'
 import { Field } from '@/shared/ui/Field'
 import { IconButton } from '@/shared/ui/IconButton'
-import { Segmented } from '@/shared/ui/Segmented'
 import {
   MONTHLY,
   confirmOptions,
   coverageOf,
   datasetsFor,
   monthlyCoverage,
+  monthlyRanges,
   monthsPresent,
   planMonths,
   rangeWarnings,
@@ -29,15 +30,19 @@ import {
   withSymbol,
   type FormState,
 } from './formModel'
+import { DataTimeline } from './DataTimeline'
 import { MODE_DESCRIPTION, MODE_LABEL } from './labels'
+import { SymbolPicker } from './SymbolPicker'
 
-const SYMBOLS = ['EURUSD', 'XAUUSD']
 const MODE_ICON: Record<SessionMode, typeof Hand> = { MANUAL: Hand, AUTO: Workflow }
 
 interface NewBacktestDialogProps {
   onClose: () => void
   datasets: Dataset[]
   strategies: Strategy[]
+  instruments: Instrument[]
+  /** Whether months can be downloaded here; without it only imported datasets can be used. */
+  canDownload: boolean
   /** Starting values: defaults, or the settings of the session being copied. */
   initial: FormState
   /** Name of the session whose settings were copied, if any. */
@@ -45,22 +50,26 @@ interface NewBacktestDialogProps {
 }
 
 /** Mounted only while open, so every opening starts from `initial`. */
-export function NewBacktestDialog({ onClose, datasets, strategies, initial, copiedFrom }: NewBacktestDialogProps) {
+export function NewBacktestDialog({ onClose, datasets, strategies, instruments, canDownload, initial, copiedFrom }: NewBacktestDialogProps) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [form, setForm] = useState(initial)
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) => setForm((f) => ({ ...f, [key]: value }))
 
-  const [today] = useState(() => new Date())
+  const instrument = instruments.find((i) => i.symbol === form.symbol)
+  const spans = useMemo(() => instrument?.data_spans ?? [], [instrument])
+  const allSpans = useMemo(() => instruments.flatMap((i) => i.data_spans), [instruments])
   const symbolDatasets = datasetsFor(datasets, form.symbol)
   const monthly = form.datasetId === MONTHLY
   const dataset = monthly ? undefined : symbolDatasets.find((d) => d.id === form.datasetId)
-  const coverage = dataset ? coverageOf(dataset) : monthly ? monthlyCoverage(today) : null
-  const errors = validate(form, dataset, today)
+  const coverage = dataset ? coverageOf(dataset) : monthly ? monthlyCoverage(spans) : null
+  const errors = validate(form, dataset, spans)
   const valid = Object.keys(errors).length === 0
   const warnings = dataset && valid ? rangeWarnings(form, dataset) : []
-  const months = monthly && valid ? planMonths(form) : []
+  const months = monthly && valid ? planMonths(form, spans) : []
+  const ranges = monthlyRanges(spans)
+  const holes = holesOf(spans)
   const present = monthsPresent(months, datasets, form.symbol)
   const toFetch = months.length - present.length
   const request = toRequest(form)
@@ -79,7 +88,7 @@ export function NewBacktestDialog({ onClose, datasets, strategies, initial, copi
   })
 
   const stopSettings = (
-    <StopSettings form={form} errors={errors} set={set} pipHint={`${form.symbol} 預設 ${form.symbol === 'XAUUSD' ? '500' : '30'} pips`} />
+    <StopSettings form={form} errors={errors} set={set} pipHint={instrument ? `${form.symbol} 預設 ${instrument.default_sl_pips} pips，1 pip = ${instrument.pip_size}` : undefined} />
   )
   const advancedSummary = [
     `初始 $${Number(form.initialBalance || 0).toLocaleString('en-US')}`,
@@ -155,16 +164,22 @@ export function NewBacktestDialog({ onClose, datasets, strategies, initial, copi
                 })}
               </div>
 
-              <div className="grid grid-cols-[190px_1fr] gap-3">
+              <div className="grid grid-cols-2 gap-3">
                 <Field label="商品">
-                  {() => (
-                    <Segmented
-                      label="商品"
-                      size="md"
-                      className="h-9"
+                  {(control) => (
+                    <SymbolPicker
+                      id={control.id}
+                      instruments={instruments}
                       value={form.symbol}
-                      onChange={(symbol) => setForm((f) => withSymbol(f, datasets, symbol))}
-                      options={SYMBOLS.map((s) => ({ value: s, label: s, testId: `form-symbol-${s}` }))}
+                      onChange={(next) => setForm((f) => withSymbol(f, datasets, next))}
+                      describe={
+                        canDownload
+                          ? undefined
+                          : (i) => {
+                              const count = datasetsFor(datasets, i.symbol).length
+                              return count ? { text: `已匯入 ${count} 份資料` } : { text: '這台電腦沒有資料', disabled: true }
+                            }
+                      }
                     />
                   )}
                 </Field>
@@ -189,7 +204,7 @@ export function NewBacktestDialog({ onClose, datasets, strategies, initial, copi
                       {...control}
                       className={controlClass}
                       value={form.datasetId}
-                      onChange={(e) => setForm((f) => withSource(f, datasets, e.target.value, today))}
+                      onChange={(e) => setForm((f) => withSource(f, datasets, e.target.value, spans))}
                       data-testid="form-source"
                     >
                       <option value={MONTHLY}>Exness 逐月資料（依日期自動下載）</option>
@@ -240,9 +255,28 @@ export function NewBacktestDialog({ onClose, datasets, strategies, initial, copi
                   {coverage && dataset
                     ? `可用資料 ${coverage.first} 至 ${coverage.last} · ${dataset.synthetic ? '合成資料' : dataset.provider} · ${DISPLAY_TIME_ZONE_LABEL}`
                     : monthly
-                      ? `Exness · 可選 ${coverage?.first} 至 ${coverage?.last} · ${DISPLAY_TIME_ZONE_LABEL}`
+                      ? ranges.length
+                        ? `${form.symbol} 可回測 ${ranges.map((r) => `${r.first} 至 ${r.last}`).join('、')} · ${DISPLAY_TIME_ZONE_LABEL}`
+                        : `${form.symbol} 沒有可以下載的 Exness 資料。`
                       : errors.datasetId}
                 </p>
+                {monthly && holes.length ? (
+                  <p className="tabular mt-1 flex items-center gap-1.5 text-xs text-warning" data-testid="form-data-hole">
+                    <TriangleAlert size={13} className="shrink-0" />
+                    Exness 沒有 {holes.map((h) => `${h.first} 至 ${h.last}`).join('、')} 的 {form.symbol} 資料，這段期間不能回測。
+                  </p>
+                ) : null}
+                {monthly ? (
+                  <DataTimeline
+                    symbol={form.symbol}
+                    spans={spans}
+                    allSpans={allSpans}
+                    datasets={datasets}
+                    startDate={form.startDate}
+                    endDate={form.endDate}
+                    invalid={Boolean(errors.startDate || errors.endDate)}
+                  />
+                ) : null}
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -372,7 +406,7 @@ interface StopSettingsProps {
   form: FormState
   errors: ReturnType<typeof validate>
   set: <K extends keyof FormState>(key: K, value: FormState[K]) => void
-  pipHint: string
+  pipHint?: string
 }
 
 function StopSettings({ form, errors, set, pipHint }: StopSettingsProps) {

@@ -17,6 +17,52 @@ _TIMEOUT_SECONDS = 120
 _CHUNK_BYTES = 1 << 18
 
 
+#: The months of each symbol that Exness' archive holds complete and on today's price
+#: scale, as inclusive (first, last) spans; a last of None means "still published".
+#: Checked against the archive on 2026-12-21, every month of every symbol. Left out:
+#: a first or last month that only has some of its days, ETHUSD and LTCUSD before
+#: 2019-08 (quoted at a tenth and a hundredth of the price until 2019-07-11), and
+#: SOLUSD from 2024-08-08 to 2025-09-30, which Exness did not publish.
+Span = tuple[tuple[int, int], tuple[int, int] | None]
+ARCHIVE_SPANS: dict[str, tuple[Span, ...]] = {
+    "EURUSD": (((2015, 9), None),),
+    "XAUUSD": (((2015, 9), None),),
+    "BTCUSD": (((2017, 10), None),),
+    "ETHUSD": (((2019, 8), None),),
+    "XRPUSD": (((2018, 4), None),),
+    "LTCUSD": (((2019, 8), None),),
+    "SOLUSD": (((2021, 10), (2024, 7)), ((2025, 10), None)),
+    "USTEC": (((2019, 9), None),),
+    "US500": (((2019, 9), None),),
+    "USOIL": (((2019, 3), None),),
+}
+
+
+def archive_spans(
+    symbol: str, today_month: tuple[int, int]
+) -> list[tuple[tuple[int, int], tuple[int, int]]]:
+    """The spans of ``symbol`` with every open end closed at the last finished month
+    (Exness publishes a month once it is over). Spans that have not begun are left out."""
+    year, month = today_month
+    last_finished = (year - 1, 12) if month == 1 else (year, month - 1)
+    spans = []
+    for first, last in ARCHIVE_SPANS.get(symbol, ()):
+        end = last_finished if last is None else min(last, last_finished)
+        if first <= end:
+            spans.append((first, end))
+    return spans
+
+
+def span_of(
+    symbol: str, month: tuple[int, int], today_month: tuple[int, int]
+) -> tuple[tuple[int, int], tuple[int, int]] | None:
+    """The span that holds ``month``, or None when Exness has no file for it."""
+    for first, last in archive_spans(symbol, today_month):
+        if first <= month <= last:
+            return first, last
+    return None
+
+
 class DownloadError(Exception):
     pass
 

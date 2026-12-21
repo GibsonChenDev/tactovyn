@@ -1,5 +1,13 @@
 /** Typed access to the backend. Prices arrive as decimal strings; times as UTC epoch ms. */
 
+export type InstrumentCategory = 'FOREX' | 'METAL' | 'CRYPTO' | 'FUTURES'
+
+/** Inclusive months, `YYYY-MM`. */
+export interface MonthSpan {
+  first: string
+  last: string
+}
+
 export interface Instrument {
   symbol: string
   spec_version: string
@@ -12,6 +20,11 @@ export interface Instrument {
   volume_step: string
   volume_max: string
   quote_currency: string
+  category: InstrumentCategory
+  name: string
+  default_sl_pips: string
+  /** Months Exness has for the symbol, up to last month; more than one span means a hole. */
+  data_spans: MonthSpan[]
 }
 
 export interface DatasetGap {

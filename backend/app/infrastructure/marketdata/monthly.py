@@ -114,6 +114,7 @@ def parse_series_id(dataset_id: str) -> SeriesRef | None:
 def boundary_gaps(parts: list[DatasetManifest], threshold_minutes: float) -> list[Gap]:
     """Gaps between the last tick of one month and the first tick of the next: the only
     gaps a month-by-month import cannot see. Classified by the importer's own rule."""
+    from app.domain.market.instrument import trades_around_the_clock
     from app.infrastructure.marketdata.importer import find_gaps  # avoid an import cycle
 
     gaps: list[Gap] = []
@@ -121,7 +122,9 @@ def boundary_gaps(parts: list[DatasetManifest], threshold_minutes: float) -> lis
         pair = np.array(
             [before.coverage.last_tick_utc_ms, after.coverage.first_tick_utc_ms], dtype=np.int64
         )
-        gaps.extend(find_gaps(pair, threshold_minutes))
+        gaps.extend(
+            find_gaps(pair, threshold_minutes, always_open=trades_around_the_clock(before.symbol))
+        )
     return gaps
 
 

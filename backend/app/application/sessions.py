@@ -16,7 +16,6 @@ from sqlalchemy.orm import Session
 
 from app.application.errors import Conflict, Invalid, NotFound
 from app.domain.backtesting.config import (
-    DEFAULT_FIXED_SL_PIPS,
     DatasetPart,
     ExecutionPolicy,
     SessionConfig,
@@ -29,6 +28,7 @@ from app.domain.market.instrument import SUPPORTED_SYMBOLS, get_instrument
 from app.domain.market.timeframe import BAR_CALENDAR_ID, MS_DAY, Timeframe
 from app.domain.strategy.registry import get_strategy
 from app.infrastructure.db.models import AutoJob, BacktestSession, SessionDrawings, User
+from app.infrastructure.marketdata.exness import archive_spans, span_of
 from app.infrastructure.marketdata.manifest import DatasetManifest
 from app.infrastructure.marketdata.monthly import (
     Month,
@@ -77,6 +77,14 @@ def exness_prefix(symbol: str) -> str:
     return f"exness-{symbol.lower()}"
 
 
+def spans_text(symbol: str, today_month: Month) -> str:
+    """ "2021-10 至 2024-07、2025-10 至 2026-11": the months Exness has for ``symbol``."""
+    return "、".join(
+        f"{month_text(first)} 至 {month_text(last)}"
+        for first, last in archive_spans(symbol, today_month)
+    )
+
+
 def warmup_span_ms(anchor: Timeframe) -> int:
     """Calendar time that holds about WARMUP_TARGET_BARS closed anchor bars, with a few
     days to spare for holidays. Markets trade five days in seven; weekly bars do not care."""
@@ -114,8 +122,6 @@ def build_config(
     today: dt.date | None = None,
 ) -> SessionConfig:
     """Validate a request against the data that exists or can be fetched, and freeze it."""
-    from app.application.market_data import FIRST_MONTH  # avoid an import cycle
-
     strategy = get_strategy(request.strategy_id, request.strategy_version)
     if strategy is None:
         raise Invalid("找不到這個策略版本。", code="STRATEGY_NOT_FOUND")
@@ -142,23 +148,28 @@ def build_config(
         if request.symbol not in SUPPORTED_SYMBOLS:
             raise Invalid(f"不支援的商品：{request.symbol}。", code="UNSUPPORTED_SYMBOL")
         today = today or dt.datetime.now(dt.UTC).date()
-        if month_of_utc_ms(start_ms) < FIRST_MONTH:
-            raise Invalid(
-                f"Exness 的資料從 {month_text(FIRST_MONTH)} 開始，起日請選在這之後。",
-                code="DATE_BEFORE_ARCHIVE",
-            )
-        if month_of_utc_ms(end_exclusive_ms - 1) >= (today.year, today.month):
+        this_month = (today.year, today.month)
+        first_month, last_month = month_of_utc_ms(start_ms), month_of_utc_ms(end_exclusive_ms - 1)
+        if last_month >= this_month:
             raise Invalid(
                 "Exness 只提供已經結束的月份，迄日請選到上個月底為止。", code="MONTH_NOT_COMPLETE"
             )
-        months = plan_months(start_ms, end_exclusive_ms, request.anchor_timeframe, FIRST_MONTH)
+        span = span_of(request.symbol, first_month, this_month)
+        if span is None or last_month > span[1]:
+            raise Invalid(
+                f"{request.symbol} 在這段期間沒有完整的 Exness 資料。"
+                f"可以回測的期間：{spans_text(request.symbol, this_month)}。",
+                code="DATE_OUTSIDE_ARCHIVE",
+            )
+        # The warm-up stops at the start of the span: there is nothing before it to read.
+        months = plan_months(start_ms, end_exclusive_ms, request.anchor_timeframe, span[0])
         dataset_id = series_id(exness_prefix(request.symbol), months[0], months[-1])
         manifest = store.get_dataset(dataset_id)
         spec_version = get_instrument(request.symbol).version
         calendar = BAR_CALENDAR_ID
 
     execution = request.execution or ExecutionPolicy(
-        sl_mode="FIXED_PIPS", sl_pips=DEFAULT_FIXED_SL_PIPS[request.symbol]
+        sl_mode="FIXED_PIPS", sl_pips=get_instrument(request.symbol).default_sl_pips
     )
     try:
         check_policy(execution, get_instrument(request.symbol, spec_version))

@@ -61,3 +61,22 @@ def test_missing_month_and_network_failure_leave_no_file(tmp_path: Path) -> None
     with pytest.raises(DownloadError, match="無法連線"):
         download_month("EURUSD", 2025, 3, tmp_path, opener=offline)
     assert list(tmp_path.iterdir()) == []
+
+
+def test_spans_end_at_the_last_finished_month_and_know_their_holes() -> None:
+    from app.domain.market.instrument import SUPPORTED_SYMBOLS
+    from app.infrastructure.marketdata.exness import ARCHIVE_SPANS, archive_spans, span_of
+
+    assert set(ARCHIVE_SPANS) == set(SUPPORTED_SYMBOLS)
+    assert archive_spans("BTCUSD", (2026, 12)) == [((2017, 10), (2026, 11))]
+    assert archive_spans("BTCUSD", (2026, 1)) == [((2017, 10), (2025, 12))]
+    assert archive_spans("SOLUSD", (2026, 12)) == [
+        ((2021, 10), (2024, 7)),
+        ((2025, 10), (2026, 11)),
+    ]
+    # A span that has not begun yet is not offered.
+    assert archive_spans("SOLUSD", (2025, 10)) == [((2021, 10), (2024, 7))]
+    assert span_of("SOLUSD", (2024, 7), (2026, 12)) == ((2021, 10), (2024, 7))
+    assert span_of("SOLUSD", (2025, 2), (2026, 12)) is None
+    assert span_of("ETHUSD", (2019, 7), (2026, 12)) is None
+    assert span_of("GBPUSD", (2025, 2), (2026, 12)) is None

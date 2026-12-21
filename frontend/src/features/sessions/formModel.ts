@@ -1,6 +1,16 @@
 /** New-backtest form: defaults, validation and conversion to an API request. No UI here. */
 import { TIMEFRAMES, TIMEFRAME_MS, type Timeframe } from '@/features/chart/timeframes'
-import type { BacktestSession, Dataset, SessionMode, SessionRequest, StopLossMode, Strategy } from '@/shared/api/client'
+import type {
+  BacktestSession,
+  Dataset,
+  Instrument,
+  MonthSpan,
+  SessionMode,
+  SessionRequest,
+  StopLossMode,
+  Strategy,
+} from '@/shared/api/client'
+import { shiftMonth } from '@/shared/lib/instruments'
 
 import { DISPLAY_TIME_ZONE } from '@/shared/lib/time'
 
@@ -8,13 +18,12 @@ import { DISPLAY_TIME_ZONE } from '@/shared/lib/time'
 const DISPLAY_UTC_OFFSET_MS = 8 * 3_600_000
 /** Closed bars the strategy wants before the start date (spec 03 §3.1). */
 export const WARMUP_TARGET_BARS = 100
-export const DEFAULT_SL_PIPS: Record<string, string> = { EURUSD: '30', XAUUSD: '500' }
+/** Used only when the instrument list has no entry for a symbol. */
+const FALLBACK_SL_PIPS = '30'
 const DEFAULT_RANGE_DAYS = 14
 
 /** `datasetId` value for Exness months fetched by date (the default where downloads work). */
 export const MONTHLY = ''
-/** Exness' archive starts here for the supported symbols. */
-export const FIRST_MONTH = '2015-01'
 const MAX_WARMUP_MONTHS = 6
 
 export interface FormState {
@@ -63,7 +72,7 @@ export function coverageOf(dataset: Dataset): Coverage {
 
 /** A single Exness month: a building block of the monthly source, not offered on its own. */
 export function isMonthPart(dataset: Dataset): boolean {
-  return /^exness-[a-z]+-\d{6}$/.test(dataset.id)
+  return /^exness-[a-z0-9]+-\d{6}$/.test(dataset.id)
 }
 
 /** Imported datasets the form offers besides the monthly source. Real market data comes first;
@@ -89,16 +98,46 @@ export function defaultRange(coverage: Coverage): { startDate: string; endDate: 
   return { startDate: start < coverage.first ? coverage.first : start, endDate: coverage.last }
 }
 
-/** The months Exness can serve, as local dates: from the archive's start to the end of last month. */
-export function monthlyCoverage(today: Date): Coverage {
-  const firstOfMonth = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-01`
-  return { first: `${FIRST_MONTH}-02`, last: addDays(firstOfMonth, -1) }
+/**
+ * The months Exness has for a symbol, as local dates that can be chosen: one range per span.
+ * A span starts on the 2nd because local midnight of the 1st still lies in the month before
+ * (the display zone is ahead of UTC), and ends on the last day of its last month.
+ */
+export function monthlyRanges(spans: MonthSpan[]): Coverage[] {
+  return spans.map((span) => ({
+    first: `${span.first}-02`,
+    last: addDays(`${shiftMonth(span.last, 1)}-01`, -1),
+  }))
+}
+
+/** From the first date that can be chosen to the last, holes included; null without data. */
+export function monthlyCoverage(spans: MonthSpan[]): Coverage | null {
+  const ranges = monthlyRanges(spans)
+  const first = ranges[0]
+  const last = ranges.at(-1)
+  return first && last ? { first: first.first, last: last.last } : null
+}
+
+function rangeOf(ranges: Coverage[], date: string): Coverage | undefined {
+  return ranges.find((range) => range.first <= date && date <= range.last)
+}
+
+/** Whether a period lies inside one span, so every month it reads can be downloaded. */
+export function insideOneSpan(spans: MonthSpan[], startDate: string, endDate: string): boolean {
+  const range = rangeOf(monthlyRanges(spans), startDate)
+  return Boolean(range && startDate <= endDate && endDate <= range.last)
+}
+
+/** The most recent two weeks Exness has for the symbol. */
+function latestRange(spans: MonthSpan[]): { startDate: string; endDate: string } {
+  const last = monthlyRanges(spans).at(-1)
+  return last ? defaultRange(last) : { startDate: '', endDate: '' }
 }
 
 /** Where the form starts: Exness months by date when downloads work, otherwise imported data. */
-function sourceFor(datasets: Dataset[], symbol: string, monthly: boolean, today: Date) {
-  if (monthly) return { datasetId: MONTHLY, ...defaultRange(monthlyCoverage(today)) }
-  const dataset = datasetsFor(datasets, symbol)[0]
+function sourceFor(datasets: Dataset[], instrument: Instrument, monthly: boolean) {
+  if (monthly) return { datasetId: MONTHLY, ...latestRange(instrument.data_spans) }
+  const dataset = datasetsFor(datasets, instrument.symbol)[0]
   return {
     datasetId: dataset?.id ?? MONTHLY,
     ...(dataset ? defaultRange(coverageOf(dataset)) : { startDate: '', endDate: '' }),
@@ -108,15 +147,14 @@ function sourceFor(datasets: Dataset[], symbol: string, monthly: boolean, today:
 export function initialForm(
   datasets: Dataset[],
   strategies: Strategy[],
-  symbol = 'EURUSD',
+  instrument: Instrument,
   monthly = false,
-  today = new Date(),
 ): FormState {
   const strategy = strategies[0]
   return {
     mode: 'MANUAL',
-    symbol,
-    ...sourceFor(datasets, symbol, monthly, today),
+    symbol: instrument.symbol,
+    ...sourceFor(datasets, instrument, monthly),
     strategyKey: strategy ? strategyKey(strategy) : '',
     anchor: '1H',
     confirm: '30m',
@@ -125,15 +163,16 @@ export function initialForm(
     riskPct: '3',
     leverage: '100',
     slMode: 'FIXED_PIPS',
-    slPips: DEFAULT_SL_PIPS[symbol] ?? '30',
+    slPips: instrument.default_sl_pips,
     slBufferPips: '0',
     tpRr: '2',
   }
 }
 
 /** Pre-fill the form from an existing session ("copy settings"). */
-export function formFromSession(session: BacktestSession): FormState {
+export function formFromSession(session: BacktestSession, instruments: Instrument[] = []): FormState {
   const config = session.config
+  const instrument = instruments.find((i) => i.symbol === config.symbol)
   return {
     mode: config.mode,
     symbol: config.symbol,
@@ -148,27 +187,33 @@ export function formFromSession(session: BacktestSession): FormState {
     riskPct: config.account.risk_pct,
     leverage: String(config.account.leverage),
     slMode: config.execution.sl_mode,
-    slPips: config.execution.sl_pips ?? DEFAULT_SL_PIPS[config.symbol] ?? '30',
+    slPips: config.execution.sl_pips ?? instrument?.default_sl_pips ?? FALLBACK_SL_PIPS,
     slBufferPips: config.execution.sl_buffer_pips,
     tpRr: config.execution.tp_rr,
   }
 }
 
-/** Switching symbol keeps the monthly source and its dates, or moves to that symbol's dataset. */
-export function withSymbol(form: FormState, datasets: Dataset[], symbol: string): FormState {
-  const slPips = DEFAULT_SL_PIPS[symbol] ?? form.slPips
-  if (form.datasetId === MONTHLY) return { ...form, symbol, slPips }
-  const dataset = datasetsFor(datasets, symbol)[0]
+/**
+ * Switching symbol takes that symbol's default stop. On the monthly source the dates stay when
+ * the new symbol has data for them and move to its most recent two weeks when it does not;
+ * otherwise the form moves to that symbol's imported dataset.
+ */
+export function withSymbol(form: FormState, datasets: Dataset[], instrument: Instrument): FormState {
+  const next = { ...form, symbol: instrument.symbol, slPips: instrument.default_sl_pips }
+  if (form.datasetId === MONTHLY) {
+    const keep = insideOneSpan(instrument.data_spans, form.startDate, form.endDate)
+    return keep ? next : { ...next, ...latestRange(instrument.data_spans) }
+  }
+  const dataset = datasetsFor(datasets, instrument.symbol)[0]
   const range = dataset ? defaultRange(coverageOf(dataset)) : { startDate: '', endDate: '' }
-  return { ...form, symbol, datasetId: dataset?.id ?? MONTHLY, ...range, slPips }
+  return { ...next, datasetId: dataset?.id ?? MONTHLY, ...range }
 }
 
-/** Choosing a source: an imported dataset moves the dates inside its coverage. */
-export function withSource(form: FormState, datasets: Dataset[], datasetId: string, today = new Date()): FormState {
+/** Choosing a source: the dates move inside what that source has. */
+export function withSource(form: FormState, datasets: Dataset[], datasetId: string, spans: MonthSpan[]): FormState {
   if (datasetId === MONTHLY) {
-    const coverage = monthlyCoverage(today)
-    const inside = form.startDate >= coverage.first && form.endDate <= coverage.last && form.startDate <= form.endDate
-    return { ...form, datasetId, ...(inside ? {} : defaultRange(coverage)) }
+    const keep = insideOneSpan(spans, form.startDate, form.endDate)
+    return { ...form, datasetId, ...(keep ? {} : latestRange(spans)) }
   }
   const dataset = datasets.find((d) => d.id === datasetId)
   return { ...form, datasetId, ...(dataset ? defaultRange(coverageOf(dataset)) : {}) }
@@ -187,12 +232,36 @@ function positive(text: string): boolean {
   return DECIMAL.test(text.trim()) && Number(text) > 0
 }
 
-export function validate(form: FormState, dataset: Dataset | undefined, today = new Date()): FormErrors {
+/** What is wrong with one date of a period on Exness months, in the user's words. */
+function monthlyDateError(label: string, date: string, symbol: string, ranges: Coverage[]): string | undefined {
+  const first = ranges[0]
+  const last = ranges.at(-1)
+  if (!first || !last) return `${symbol} 沒有可以下載的 Exness 資料。`
+  if (date < first.first || date > last.last) return `${label}需在 ${first.first} 至 ${last.last} 之間。`
+  if (rangeOf(ranges, date)) return undefined
+  const after = ranges.findIndex((range) => range.first > date)
+  const before = ranges[after - 1]!
+  return `${symbol} 在 ${addDays(before.last, 1)} 至 ${addDays(ranges[after]!.first, -1)} 沒有資料，${label}請選在這段期間以外。`
+}
+
+export function validate(form: FormState, dataset: Dataset | undefined, spans: MonthSpan[] = []): FormErrors {
   const errors: FormErrors = {}
   if (!dataset && form.datasetId !== MONTHLY) {
     errors.datasetId = '找不到這份行情資料。'
+  } else if (!dataset) {
+    const ranges = monthlyRanges(spans)
+    const startError = form.startDate ? monthlyDateError('起日', form.startDate, form.symbol, ranges) : '請選擇起日。'
+    const endError = form.endDate ? monthlyDateError('迄日', form.endDate, form.symbol, ranges) : '請選擇迄日。'
+    if (startError) errors.startDate = startError
+    // One explanation is enough when both dates lie in the same hole.
+    if (endError) errors.endDate = endError === startError?.replace('起日', '迄日') ? '迄日也在沒有資料的期間。' : endError
+    else if (!startError && form.endDate < form.startDate) errors.endDate = '迄日不能早於起日。'
+    else if (!startError && rangeOf(ranges, form.startDate) !== rangeOf(ranges, form.endDate)) {
+      const hole = { first: addDays(rangeOf(ranges, form.startDate)!.last, 1), last: addDays(rangeOf(ranges, form.endDate)!.first, -1) }
+      errors.endDate = `這段期間跨過 ${hole.first} 至 ${hole.last} 沒有資料的日子，請把起迄日選在同一側。`
+    }
   } else {
-    const coverage = dataset ? coverageOf(dataset) : monthlyCoverage(today)
+    const coverage = coverageOf(dataset)
     if (!form.startDate) errors.startDate = '請選擇起日。'
     else if (form.startDate < coverage.first || form.startDate > coverage.last)
       errors.startDate = `起日需在 ${coverage.first} 至 ${coverage.last} 之間。`
@@ -286,22 +355,21 @@ export function rangeWarnings(form: FormState, dataset: Dataset): RangeWarning[]
 
 const utcMonth = (utcMs: number): string => new Date(utcMs).toISOString().slice(0, 7)
 
-function shiftMonth(month: string, delta: number): string {
-  const [year = 0, index = 1] = month.split('-').map(Number)
-  return new Date(Date.UTC(year, index - 1 + delta, 1)).toISOString().slice(0, 7)
-}
-
 /**
  * The UTC months a backtest on Exness months reads: its warm-up, then its period. The same rule
- * as the server's `plan_months`; the server's answer is the one that counts.
+ * as the server's `plan_months`; the server's answer is the one that counts. `spans` are the
+ * months Exness has for the symbol.
  */
-export function planMonths(form: FormState): string[] {
+export function planMonths(form: FormState, spans: MonthSpan[]): string[] {
   if (!form.startDate || !form.endDate || form.endDate < form.startDate) return []
   const { start, endExclusive } = rangeUtcMs(form.startDate, form.endDate)
   const anchor = TIMEFRAME_MS[form.anchor]
   const span = (form.anchor === '1W' ? WARMUP_TARGET_BARS * anchor : (WARMUP_TARGET_BARS * anchor * 7) / 5) + 4 * 86_400_000
   const startMonth = utcMonth(start)
-  const candidates = [utcMonth(start - span), shiftMonth(startMonth, -MAX_WARMUP_MONTHS), FIRST_MONTH].sort()
+  // The warm-up stops where the span that holds the start begins: nothing lies before it.
+  const firstAvailable = spans.find((s) => s.first <= startMonth && startMonth <= s.last)?.first
+  if (!firstAvailable) return []
+  const candidates = [utcMonth(start - span), shiftMonth(startMonth, -MAX_WARMUP_MONTHS), firstAvailable].sort()
   let month = candidates[2]!
   if (month > startMonth) month = startMonth
   const last = utcMonth(endExclusive - 1)
@@ -318,3 +386,4 @@ export function monthsPresent(months: string[], datasets: Dataset[], symbol: str
   const ids = new Set(datasets.map((d) => d.id))
   return months.filter((m) => ids.has(`exness-${symbol.toLowerCase()}-${m.replace('-', '')}`))
 }
+
