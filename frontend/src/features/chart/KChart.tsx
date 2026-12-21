@@ -7,7 +7,10 @@ import type { TradeLayer } from '@/features/trading/tradeLayer'
 import { useTradingUi } from '@/features/trading/tradingStore'
 import { useTheme } from '@/shared/theme/theme'
 import { Button } from '@/shared/ui/Button'
-import { TOOL_OVERLAY, useDrawings, type ChartId, type DrawingPoint } from './drawings'
+import { TOOL_OVERLAY, useDrawings, type ChartId, type Drawing, type DrawingPoint } from './drawings'
+import { overlayMode, useDrawingPrefs } from './drawingPrefs'
+import { overlayStyles } from './drawingStyle'
+import { defaultPosition, POSITION_ENTRY, type PositionSide } from './drawingMath'
 import { OVERLAY } from './overlays/names'
 import {
   registerOverlays,
@@ -18,12 +21,14 @@ import {
   type TradeBoxExtendData,
   type TradeLineExtendData,
   type TradeMarkExtendData,
+  type TextExtendData,
 } from './overlays/register'
 import { barFeeds, type BarFeed } from './barFeed'
 import { charts } from './chartRegistry'
-import { FibToolbar } from './FibSettingsDialog'
+import { DrawingToolbar } from './DrawingToolbar'
+import { useTextEditor } from './textEditorStore'
 import { useFibSettings, type FibStyle } from './fibSettings'
-import { chartStyles, refreshPalette, type CandleScheme } from './palette'
+import { chartStyles, palette, refreshPalette, type CandleScheme } from './palette'
 import { bucketOpenMs, TIMEFRAME_MS, TIMEFRAME_PERIOD, type Timeframe } from './timeframes'
 
 const PAGE_SIZE = 800
@@ -41,14 +46,28 @@ const CLEAN_AXES = { needDefaultXAxisFigure: false, needDefaultYAxisFigure: fals
 
 const FIB_OVERLAYS: ReadonlySet<string> = new Set([OVERLAY.fibRetracement, OVERLAY.fibExtension])
 
-/** Style data for a drawing's overlay: only Fibonacci drawings take any. */
-function drawingExtendData(overlay: string, fib: FibStyle): FibStyle | undefined {
-  return FIB_OVERLAYS.has(overlay) ? fib : undefined
+const POSITION_SIDE: Record<string, PositionSide> = {
+  [OVERLAY.longPosition]: 'long',
+  [OVERLAY.shortPosition]: 'short',
 }
 
-/** Double-clicking a Fibonacci drawing opens its settings, as on TradingView. */
-function openFibSettings(event: OverlayEvent<unknown>): void {
+/** A new position's size on screen: stop this far from the entry, and this wide. */
+const POSITION_RISK_PX = 40
+const POSITION_WIDTH_PX = 160
+
+/** Data a drawing's overlay draws from: the Fibonacci style, or a text drawing's words. */
+function drawingExtendData(drawing: Pick<Drawing, 'overlay' | 'text' | 'style'>, fib: FibStyle): FibStyle | TextExtendData | undefined {
+  if (FIB_OVERLAYS.has(drawing.overlay)) return fib
+  if (drawing.overlay === OVERLAY.text) {
+    return { text: drawing.text ?? '', color: drawing.style?.color ?? '', fontSize: drawing.style?.fontSize ?? 0 }
+  }
+  return undefined
+}
+
+/** Double-clicking a drawing opens its settings, as on TradingView: Fibonacci ratios, or a text's words. */
+function openDrawingSettings(event: OverlayEvent<unknown>): void {
   if (FIB_OVERLAYS.has(event.overlay.name)) useFibSettings.getState().setDialogOpen(true)
+  else if (event.overlay.name === OVERLAY.text) useTextEditor.getState().open(event.overlay.id)
 }
 
 type Status = 'loading' | 'ready' | 'empty' | 'error'
@@ -82,6 +101,15 @@ function toKLine(bar: { open_utc_ms: number; open: string; high: string; low: st
   }
 }
 
+/**
+ * Copies of a drawing's points for the chart. The chart moves a dragged handle by changing its
+ * point in place; sharing the stored objects would change the stored drawing behind the history's
+ * back, and the drag would then look like no change at all.
+ */
+function chartPoints(points: DrawingPoint[]): DrawingPoint[] {
+  return points.map((p) => ({ ...p }))
+}
+
 function overlayPoints(event: OverlayEvent<unknown>): DrawingPoint[] | null {
   const points: DrawingPoint[] = []
   for (const point of event.overlay.points) {
@@ -89,6 +117,30 @@ function overlayPoints(event: OverlayEvent<unknown>): DrawingPoint[] | null {
     points.push({ timestamp: point.timestamp, value: point.value })
   }
   return points
+}
+
+/**
+ * The four points of a new Long/Short Position placed at `entry`: a stop and a target (2R) at a
+ * fixed distance on screen, so the drawing starts readable at any zoom, and a right edge.
+ */
+function positionPoints(chart: Chart, side: PositionSide, entry: DrawingPoint | undefined): DrawingPoint[] | null {
+  if (!entry) return null
+  const at = [chart.convertToPixel({ timestamp: entry.timestamp, value: entry.value }, { paneId: CANDLE_PANE })].flat()[0]
+  if (at?.x === undefined || at.y === undefined) return null
+  const [riskEdge, rightEdge] = [
+    chart.convertFromPixel([{ x: at.x, y: at.y + POSITION_RISK_PX }], { paneId: CANDLE_PANE }),
+    chart.convertFromPixel([{ x: at.x + POSITION_WIDTH_PX, y: at.y }], { paneId: CANDLE_PANE }),
+  ].map((p) => [p].flat()[0])
+  const risk = Math.abs(entry.value - (riskEdge?.value ?? entry.value))
+  const end = rightEdge?.timestamp
+  if (!(risk > 0) || end === undefined) return null
+  const { stop, target } = defaultPosition(side, entry.value, risk)
+  return [
+    entry,
+    { timestamp: entry.timestamp, value: stop },
+    { timestamp: entry.timestamp, value: target },
+    { timestamp: end, value: entry.value },
+  ]
 }
 
 export function KChart(props: KChartProps) {
@@ -104,13 +156,16 @@ export function KChart(props: KChartProps) {
 
   const drawings = useDrawings((s) => s.drawings)
   const selectedDrawing = useDrawings((s) => s.drawings.find((d) => d.id === s.selectedId))
-  const showFibToolbar =
-    !!selectedDrawing && selectedDrawing.chartId === chartId && FIB_OVERLAYS.has(selectedDrawing.overlay)
+  const showToolbar = !!selectedDrawing && selectedDrawing.chartId === chartId
   const hidden = useDrawings((s) => s.hidden)
   const activeTool = useDrawings((s) => s.activeTool)
   const fibLevels = useFibSettings((s) => s.levels)
   const fibExtendRight = useFibSettings((s) => s.extendRight)
   const pricePick = useTradingUi((s) => s.pricePick)
+  const magnet = useDrawingPrefs((s) => s.magnet)
+  const lockAll = useDrawingPrefs((s) => s.lockAll)
+  /** Bumped after each drawing when the tool stays armed, to arm it again. */
+  const [armCount, setArmCount] = useState(0)
 
   // The data loader reads the latest request target from a ref so one loader serves all changes.
   // Declared before the effects that trigger loads, so it is up to date when they run.
@@ -276,23 +331,31 @@ export function KChart(props: KChartProps) {
     const store = useDrawings.getState()
     const mine = drawings.filter((d) => d.chartId === chartId && d.symbol === instrument.symbol)
     const fib: FibStyle = { levels: fibLevels, extendRight: fibExtendRight }
+    const accent = palette().accent
+    const mode = overlayMode(magnet)
     const existing = new Set(chart.getOverlays({ groupId: DRAWINGS_GROUP }).map((o) => o.id))
     for (const drawing of mine) {
       if (existing.has(drawing.id)) {
         chart.overrideOverlay({
           id: drawing.id,
-          points: drawing.points,
+          points: chartPoints(drawing.points),
           visible: !hidden,
-          extendData: drawingExtendData(drawing.overlay, fib),
+          lock: lockAll || drawing.locked === true,
+          mode,
+          extendData: drawingExtendData(drawing, fib),
+          styles: overlayStyles(drawing.overlay, drawing.style, accent),
         })
       } else {
         chart.createOverlay({
           name: drawing.overlay,
           id: drawing.id,
           groupId: DRAWINGS_GROUP,
-          points: drawing.points,
+          points: chartPoints(drawing.points),
           visible: !hidden,
-          extendData: drawingExtendData(drawing.overlay, fib),
+          lock: lockAll || drawing.locked === true,
+          mode,
+          extendData: drawingExtendData(drawing, fib),
+          styles: overlayStyles(drawing.overlay, drawing.style, accent),
           ...CLEAN_AXES,
           ...drawingHandlers(),
         })
@@ -310,7 +373,7 @@ export function KChart(props: KChartProps) {
           if (points) store.updatePoints(event.overlay.id, points)
         },
         onSelected: (event: OverlayEvent<unknown>) => store.select(event.overlay.id),
-        onDoubleClick: openFibSettings,
+        onDoubleClick: openDrawingSettings,
         onDeselected: (event: OverlayEvent<unknown>) => {
           if (useDrawings.getState().selectedId === event.overlay.id) store.select(null)
         },
@@ -318,7 +381,7 @@ export function KChart(props: KChartProps) {
         onRightClick: (event: OverlayEvent<unknown>) => event.preventDefault?.(),
       }
     }
-  }, [drawings, hidden, chartId, instrument.symbol, dataVersion, fibLevels, fibExtendRight])
+  }, [drawings, hidden, chartId, instrument.symbol, dataVersion, fibLevels, fibExtendRight, magnet, lockAll, theme])
 
   // The account's levels and fills. Rebuilt from the given layer; the user cannot move them.
   useEffect(() => {
@@ -417,35 +480,54 @@ export function KChart(props: KChartProps) {
     const id = crypto.randomUUID()
     const overlay = TOOL_OVERLAY[activeTool]
     const store = useDrawings.getState()
+    const prefs = useDrawingPrefs.getState()
+    const style = prefs.lastStyle[overlay]
     pendingRef.current = id
     chart.createOverlay({
       name: overlay,
       id,
       groupId: DRAWINGS_GROUP,
+      mode: overlayMode(prefs.magnet),
+      styles: overlayStyles(overlay, style, palette().accent),
+      extendData: overlay === OVERLAY.text ? drawingExtendData({ overlay, style }, useFibSettings.getState()) : undefined,
       ...CLEAN_AXES,
       onDrawEnd: (event) => {
-        const points = overlayPoints(event)
+        let points = overlayPoints(event)
         pendingRef.current = null
-        if (points) store.add({ id, symbol: instrument.symbol, chartId, overlay, points })
-        else chart.removeOverlay({ id })
-        store.setTool('cursor')
+        const side = POSITION_SIDE[overlay]
+        if (points && side) points = positionPoints(chart, side, points[POSITION_ENTRY])
+        if (points) {
+          store.add({ id, symbol: instrument.symbol, chartId, overlay, points, ...(style ? { style } : {}) })
+        } else chart.removeOverlay({ id })
+        if (overlay === OVERLAY.text && points) {
+          // A new text asks for its words at once; the tool does not stay armed behind the dialog.
+          store.setTool('cursor')
+          useTextEditor.getState().open(id)
+        } else if (useDrawingPrefs.getState().stayInDrawMode) setArmCount((n) => n + 1)
+        else store.setTool('cursor')
       },
       onPressedMoveEnd: (event) => {
         const points = overlayPoints(event)
         if (points) store.updatePoints(id, points)
       },
       onSelected: () => store.select(id),
-      onDoubleClick: openFibSettings,
+      onDoubleClick: openDrawingSettings,
       onDeselected: () => {
         if (useDrawings.getState().selectedId === id) store.select(null)
       },
       onRightClick: (event) => event.preventDefault?.(),
     })
-  }, [activeTool, chartId, instrument.symbol])
+  }, [activeTool, chartId, instrument.symbol, armCount])
+
+  // The magnet applies to a tool already armed, too.
+  useEffect(() => {
+    const id = pendingRef.current
+    if (id) chartRef.current?.overrideOverlay({ id, mode: overlayMode(magnet) })
+  }, [magnet])
 
   return (
     <div className="relative size-full min-h-0">
-      {showFibToolbar && selectedDrawing ? <FibToolbar drawingId={selectedDrawing.id} /> : null}
+      {showToolbar && selectedDrawing ? <DrawingToolbar drawing={selectedDrawing} /> : null}
       <div
         ref={containerRef}
         className={pricePick ? 'size-full cursor-crosshair' : 'size-full'}

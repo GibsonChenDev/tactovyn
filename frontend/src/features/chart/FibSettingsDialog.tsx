@@ -1,8 +1,5 @@
 import * as Dialog from '@radix-ui/react-dialog'
-import { Settings2, Trash2 } from 'lucide-react'
 import { Button } from '@/shared/ui/Button'
-import { IconButton } from '@/shared/ui/IconButton'
-import { useDrawings } from './drawings'
 import { ToggleChip } from '@/shared/ui/ToggleChip'
 import { FIB_RETRACEMENT_CHOICES } from './drawingMath'
 import { DEFAULT_FIB_STYLE, useFibSettings } from './fibSettings'
@@ -45,36 +42,6 @@ export function FibSettingsForm() {
           恢復預設
         </Button>
       </div>
-    </div>
-  )
-}
-
-/** Floats over the chart while a Fibonacci drawing is selected, as on TradingView. */
-export function FibToolbar({ drawingId }: { drawingId: string }) {
-  return (
-    <div
-      role="toolbar"
-      aria-label="Fibonacci 工具列"
-      data-testid="fib-toolbar"
-      className="absolute top-2 left-1/2 z-10 flex -translate-x-1/2 items-center gap-0.5 rounded-md border border-border-strong bg-surface p-0.5 shadow-pop"
-    >
-      <IconButton
-        label="Fibonacci 設定"
-        tooltipSide="bottom"
-        onClick={() => useFibSettings.getState().setDialogOpen(true)}
-        data-testid="fib-open-settings"
-      >
-        <Settings2 size={16} />
-      </IconButton>
-      <IconButton
-        label="刪除"
-        shortcut="Del"
-        tooltipSide="bottom"
-        onClick={() => useDrawings.getState().remove(drawingId)}
-        data-testid="fib-delete"
-      >
-        <Trash2 size={16} />
-      </IconButton>
     </div>
   )
 }

@@ -99,3 +99,74 @@ export function formatSigned(value: number, digits: number): string {
   if (Number(text) === 0) return text
   return `${value > 0 ? '+' : '−'}${text}`
 }
+
+export type PositionSide = 'long' | 'short'
+
+/**
+ * A Long/Short Position drawing keeps four points: entry, stop and target on the left edge, and
+ * the right edge on the entry line. Dragging one handle must keep that shape.
+ */
+export const POSITION_ENTRY = 0
+export const POSITION_STOP = 1
+export const POSITION_TARGET = 2
+export const POSITION_END = 3
+
+interface MovablePoint {
+  timestamp?: number
+  dataIndex?: number
+  value?: number
+}
+
+/** After handle `index` moved: the left-edge handles share a time, the right edge sits on the entry. */
+export function constrainPositionPoints(points: MovablePoint[], index: number): void {
+  const entry = points[POSITION_ENTRY]
+  const end = points[POSITION_END]
+  if (!entry || !end) return
+  // Stop and target move only up and down; moving the entry carries them to its time.
+  const sideways = index === POSITION_STOP || index === POSITION_TARGET ? [index] : [POSITION_STOP, POSITION_TARGET]
+  for (const i of sideways) {
+    const p = points[i]
+    if (p) {
+      p.timestamp = entry.timestamp
+      p.dataIndex = entry.dataIndex
+    }
+  }
+  // The right edge moves only sideways and stays on the entry line.
+  end.value = entry.value
+}
+
+/** The default stop and target for a new position: a risk, and twice that as reward. */
+export function defaultPosition(
+  side: PositionSide,
+  entry: number,
+  risk: number,
+): { stop: number; target: number } {
+  const sign = side === 'long' ? 1 : -1
+  return { stop: entry - sign * risk, target: entry + sign * risk * 2 }
+}
+
+export interface PositionStats {
+  /** Distance to the stop and to the target, as positive prices. */
+  risk: number
+  reward: number
+  riskPips: number
+  rewardPips: number
+  riskPercent: number
+  rewardPercent: number
+  /** Reward over risk; null when the stop sits on the entry. */
+  ratio: number | null
+}
+
+export function positionStats(entry: number, stop: number, target: number, pipSize: number): PositionStats {
+  const risk = Math.abs(entry - stop)
+  const reward = Math.abs(target - entry)
+  return {
+    risk,
+    reward,
+    riskPips: risk / pipSize,
+    rewardPips: reward / pipSize,
+    riskPercent: entry ? (risk / entry) * 100 : 0,
+    rewardPercent: entry ? (reward / entry) * 100 : 0,
+    ratio: risk > 0 ? reward / risk : null,
+  }
+}

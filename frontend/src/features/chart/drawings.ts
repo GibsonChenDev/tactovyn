@@ -15,6 +15,10 @@ export type ToolId =
   | 'fibRetracement'
   | 'fibExtension'
   | 'measure'
+  | 'arrow'
+  | 'text'
+  | 'longPosition'
+  | 'shortPosition'
 
 /** Chart overlay drawn by each tool. */
 export const TOOL_OVERLAY: Record<Exclude<ToolId, 'cursor'>, string> = {
@@ -28,6 +32,21 @@ export const TOOL_OVERLAY: Record<Exclude<ToolId, 'cursor'>, string> = {
   fibRetracement: OVERLAY.fibRetracement,
   fibExtension: OVERLAY.fibExtension,
   measure: OVERLAY.measure,
+  arrow: OVERLAY.arrow,
+  text: OVERLAY.text,
+  longPosition: OVERLAY.longPosition,
+  shortPosition: OVERLAY.shortPosition,
+}
+
+export type LineDash = 'solid' | 'dashed' | 'dotted'
+
+/** A drawing's own look. Anything left out uses the theme's drawing colour and a thin solid line. */
+export interface DrawingStyle {
+  color?: string
+  width?: number
+  dash?: LineDash
+  /** Text drawings only, in pixels. */
+  fontSize?: number
 }
 
 export interface DrawingPoint {
@@ -42,7 +61,15 @@ export interface Drawing {
   chartId: ChartId
   overlay: string
   points: DrawingPoint[]
+  style?: DrawingStyle
+  /** What a text drawing says. */
+  text?: string
+  /** A locked drawing can still be selected, but not dragged. */
+  locked?: boolean
 }
+
+/** The parts of a drawing that the toolbar over a selected drawing can change. */
+export type DrawingPatch = Partial<Pick<Drawing, 'style' | 'text' | 'locked'>>
 
 const HISTORY_LIMIT = 100
 
@@ -59,6 +86,8 @@ interface DrawingState {
   select: (id: string | null) => void
   add: (drawing: Drawing) => void
   updatePoints: (id: string, points: DrawingPoint[]) => void
+  /** Change a drawing's style, text or lock; one undo step. */
+  update: (id: string, patch: DrawingPatch) => void
   remove: (id: string) => void
   clear: () => void
   undo: () => void
@@ -87,6 +116,14 @@ export const useDrawings = create<DrawingState>((set, get) => {
       const current = get().drawings.find((d) => d.id === id)
       if (!current || JSON.stringify(current.points) === JSON.stringify(points)) return
       commit(get().drawings.map((d) => (d.id === id ? { ...d, points } : d)))
+    },
+    update: (id, patch) => {
+      const current = get().drawings.find((d) => d.id === id)
+      if (!current) return
+      const next: Drawing = { ...current, ...patch }
+      if (patch.style) next.style = { ...current.style, ...patch.style }
+      if (JSON.stringify(next) === JSON.stringify(current)) return
+      commit(get().drawings.map((d) => (d.id === id ? next : d)))
     },
     remove: (id) => {
       if (!get().drawings.some((d) => d.id === id)) return

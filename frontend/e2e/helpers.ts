@@ -43,6 +43,28 @@ export async function openWorkspace(page: Page, overrides: Record<string, unknow
   return session
 }
 
+/**
+ * Arms a drawing tool from the rail. Tools that share a rail button are picked from its list
+ * unless that button already shows them.
+ */
+export async function pickTool(page: Page, id: string) {
+  const shown = page.getByTestId(`tool-${id}`)
+  if (await shown.isVisible()) {
+    await shown.click()
+  } else {
+    for (const more of await page.locator('[data-testid^="tool-more-"]').all()) {
+      await more.click()
+      const item = page.getByTestId(`tool-pick-${id}`)
+      if (await item.isVisible()) {
+        await item.click()
+        break
+      }
+      await page.keyboard.press('Escape')
+    }
+  }
+  await expect(page.getByTestId(`tool-${id}`)).toHaveAttribute('aria-pressed', 'true')
+}
+
 /** Click at a fractional position inside a chart. */
 export async function clickAt(page: Page, chart: Locator, fx: number, fy: number) {
   const box = (await chart.boundingBox())!

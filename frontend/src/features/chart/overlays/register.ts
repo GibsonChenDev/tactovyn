@@ -13,7 +13,15 @@ import {
   formatDuration,
   formatSigned,
   measure,
+  constrainPositionPoints,
+  positionStats,
+  POSITION_END,
+  POSITION_ENTRY,
+  POSITION_STOP,
+  POSITION_TARGET,
+  type PositionSide,
 } from '../drawingMath'
+import { DEFAULT_TEXT_SIZE } from '../drawingStyle'
 import { useFibSettings, type FibStyle } from '../fibSettings'
 import { FONT_FAMILY, palette } from '../palette'
 import { barPosition, SESSIONS, sessionWindows, type SessionId } from '../sessions'
@@ -125,6 +133,21 @@ function fibLabel(level: number, price: number, precision: number): string {
   return `${level} (${price.toFixed(precision)})`
 }
 
+export interface TextExtendData {
+  text: string
+  color?: string
+  fontSize?: number
+}
+
+/** The colour a drawing was given, or the theme's drawing colour. */
+function lineColorOf(styles: unknown): string {
+  const color = (styles as { line?: { color?: unknown } } | null)?.line?.color
+  return typeof color === 'string' ? color : palette().accent
+}
+
+/** Placeholder shown in a text drawing that has no words yet. */
+export const TEXT_PLACEHOLDER = '文字'
+
 export interface SwingExtendData {
   kind: 'HIGH' | 'LOW'
 }
@@ -221,7 +244,7 @@ export function registerOverlays(): void {
             align: 'right',
             baseline: 'bottom',
           },
-          styles: labelStyle(palette().accent),
+          styles: labelStyle(lineColorOf(overlay.styles)),
           ignoreEvent: true,
         },
       ]
@@ -242,6 +265,75 @@ export function registerOverlays(): void {
       })
     },
   })
+
+  // An arrow: a line with a filled head at its second point.
+  registerOverlay({
+    name: OVERLAY.arrow,
+    totalStep: 3,
+    needDefaultPointFigure: true,
+    needDefaultXAxisFigure: false,
+    needDefaultYAxisFigure: false,
+    createPointFigures: ({ coordinates, overlay }) => {
+      const [a, b] = coordinates
+      if (!a || !b) return []
+      const angle = Math.atan2(b.y - a.y, b.x - a.x)
+      const size = (overlay.styles as { line?: { size?: number } } | null)?.line?.size ?? 1.5
+      const length = 8 + size * 3
+      const spread = Math.PI / 7
+      const head = [
+        b,
+        { x: b.x - length * Math.cos(angle - spread), y: b.y - length * Math.sin(angle - spread) },
+        { x: b.x - length * Math.cos(angle + spread), y: b.y - length * Math.sin(angle + spread) },
+      ]
+      // The shaft stops inside the head so a thick line does not poke through its tip.
+      const shaftEnd = { x: b.x - (length * 0.6) * Math.cos(angle), y: b.y - (length * 0.6) * Math.sin(angle) }
+      const color = lineColorOf(overlay.styles)
+      return [
+        { type: 'line', attrs: { coordinates: [a, shaftEnd] } },
+        { type: 'polygon', attrs: { coordinates: head }, styles: { style: 'fill', color } },
+      ]
+    },
+  })
+
+  // Text placed at one point. The words come from the drawing; empty shows a placeholder.
+  registerOverlay<TextExtendData>({
+    name: OVERLAY.text,
+    totalStep: 2,
+    needDefaultPointFigure: false,
+    needDefaultXAxisFigure: false,
+    needDefaultYAxisFigure: false,
+    createPointFigures: ({ coordinates, overlay }) => {
+      const point = coordinates[0]
+      if (!point) return []
+      const data = overlay.extendData ?? { text: '' }
+      const size = data.fontSize || DEFAULT_TEXT_SIZE
+      const empty = !data.text?.trim()
+      const color = empty ? withAlpha(palette().muted, 0.9) : (data.color || palette().text)
+      const lines = empty ? [TEXT_PLACEHOLDER] : data.text.split('\n')
+      const lineHeight = Math.round(size * 1.3)
+      return lines.map(
+        (text, i): OverlayFigure => ({
+          type: 'text',
+          attrs: { x: point.x, y: point.y + i * lineHeight, text: text || ' ', align: 'left', baseline: 'top' },
+          styles: {
+            color,
+            size,
+            family: FONT_FAMILY,
+            weight: 500,
+            backgroundColor: 'transparent',
+            borderColor: 'transparent',
+            paddingLeft: 2,
+            paddingRight: 2,
+            paddingTop: 1,
+            paddingBottom: 1,
+          },
+        }),
+      )
+    },
+  })
+
+  registerPosition(OVERLAY.longPosition, 'long')
+  registerPosition(OVERLAY.shortPosition, 'short')
 
   registerOverlay({
     name: OVERLAY.fibRetracement,
@@ -784,6 +876,89 @@ export function registerOverlays(): void {
           type: 'text',
           attrs: { x: point.x, y: base + direction * 3, text: overlay.extendData.text, align: 'center', baseline: long ? 'top' : 'bottom' },
           styles: { ...labelStyle(p.accent), size: 10, weight: 600 },
+          ignoreEvent: true,
+        },
+      ]
+    },
+  })
+}
+
+/**
+ * Long/Short Position, as on TradingView: entry, stop and target on the left edge and the right
+ * edge on the entry line. One click places it; the stop and target are set by the caller.
+ */
+function registerPosition(name: string, side: PositionSide): void {
+  registerOverlay({
+    name,
+    totalStep: 2,
+    needDefaultPointFigure: true,
+    needDefaultXAxisFigure: false,
+    needDefaultYAxisFigure: false,
+    performEventPressedMove: ({ points, performPointIndex }) => constrainPositionPoints(points, performPointIndex),
+    createPointFigures: ({ chart, coordinates, overlay, bounding }) => {
+      const ce = coordinates[POSITION_ENTRY]
+      const cs = coordinates[POSITION_STOP]
+      const ct = coordinates[POSITION_TARGET]
+      const cend = coordinates[POSITION_END]
+      const entry = overlay.points[POSITION_ENTRY]?.value
+      const stop = overlay.points[POSITION_STOP]?.value
+      const target = overlay.points[POSITION_TARGET]?.value
+      if (!ce || !cs || !ct || !cend || entry === undefined || stop === undefined || target === undefined) return []
+      const p = palette()
+      const precision = precisionOf(chart)
+      const stats = positionStats(entry, stop, target, pipSizeOf(chart))
+      const left = Math.min(ce.x, cend.x)
+      const width = Math.max(Math.abs(cend.x - ce.x), 1)
+      const box = (y1: number, y2: number, color: string) =>
+        boxFigures(left, Math.min(y1, y2), width, Math.abs(y2 - y1), {
+          style: 'stroke_fill',
+          color: withAlpha(color, 0.18),
+          borderColor: withAlpha(color, 0.5),
+          borderSize: 1,
+        })
+      // Labels stay inside the chart when the box runs off its right edge (text width estimated).
+      const centerOf = (text: string) => {
+        const half = text.length * 3.6 + 6
+        return Math.max(half, Math.min(bounding.width - half, left + width / 2))
+      }
+      const label = (y: number, above: boolean, text: string, color: string): OverlayFigure => ({
+        type: 'text',
+        attrs: { x: centerOf(text), y: y + (above ? -4 : 4), text, align: 'center', baseline: above ? 'bottom' : 'top' },
+        styles: { ...pillStyle('#ffffff'), backgroundColor: color },
+        ignoreEvent: true,
+      })
+      const targetAbove = ct.y <= cs.y
+      const pct = (v: number) => v.toFixed(2)
+      const pips = (v: number) => v.toFixed(1)
+      const ratio = stats.ratio === null ? '—' : stats.ratio.toFixed(2)
+      const sideText = side === 'long' ? '多' : '空'
+      const entryText = `${sideText} ${entry.toFixed(precision)}  風報比 ${ratio}`
+      return [
+        ...box(ce.y, ct.y, p.profit),
+        ...box(ce.y, cs.y, p.loss),
+        {
+          type: 'line',
+          attrs: { coordinates: [{ x: left, y: ce.y }, { x: left + width, y: ce.y }] },
+          styles: { color: withAlpha(p.text, 0.7), size: 1 },
+          ignoreEvent: true,
+        },
+        hitBand(left, ce.y, left + width, ce.y),
+        label(
+          ct.y,
+          targetAbove,
+          `目標 ${target.toFixed(precision)}  ${pct(stats.rewardPercent)}%  ${pips(stats.rewardPips)} pips`,
+          withAlpha(p.profit, 0.9),
+        ),
+        label(
+          cs.y,
+          !targetAbove,
+          `停損 ${stop.toFixed(precision)}  ${pct(stats.riskPercent)}%  ${pips(stats.riskPips)} pips`,
+          withAlpha(p.loss, 0.9),
+        ),
+        {
+          type: 'text',
+          attrs: { x: centerOf(entryText), y: ce.y, text: entryText, align: 'center', baseline: 'middle' },
+          styles: { ...pillStyle(p.text), backgroundColor: withAlpha(p.elevated, 0.92) },
           ignoreEvent: true,
         },
       ]

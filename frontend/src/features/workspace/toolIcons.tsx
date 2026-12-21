@@ -46,3 +46,23 @@ export function ChannelIcon({ size }: IconProps) {
     </Svg>
   )
 }
+
+export function LongPositionIcon({ size }: IconProps) {
+  return (
+    <Svg size={size}>
+      <rect x="4" y="4" width="16" height="9" rx="1" />
+      <path d="M4 17h16M4 20h16" strokeOpacity={0.5} />
+      <path d="m9 10 3-3 3 3" />
+    </Svg>
+  )
+}
+
+export function ShortPositionIcon({ size }: IconProps) {
+  return (
+    <Svg size={size}>
+      <path d="M4 4h16M4 7h16" strokeOpacity={0.5} />
+      <rect x="4" y="11" width="16" height="9" rx="1" />
+      <path d="m9 14 3 3 3-3" />
+    </Svg>
+  )
+}

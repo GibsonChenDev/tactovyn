@@ -188,6 +188,17 @@ class DrawingPoint(BaseModel):
     value: float
 
 
+class DrawingStyle(BaseModel):
+    """A drawing's own look; anything left out uses the theme's default."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    color: str | None = Field(default=None, pattern=r"^#[0-9A-Fa-f]{6}$")
+    width: float | None = Field(default=None, ge=0.5, le=8)
+    dash: Literal["solid", "dashed", "dotted"] | None = None
+    fontSize: int | None = Field(default=None, ge=8, le=64)
+
+
 class Drawing(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -196,6 +207,9 @@ class Drawing(BaseModel):
     chartId: Literal["anchor", "confirm"]
     overlay: str = Field(min_length=1, max_length=40, pattern=r"^[A-Za-z]+$")
     points: list[DrawingPoint] = Field(min_length=1, max_length=8)
+    style: DrawingStyle | None = None
+    text: str | None = Field(default=None, max_length=500)
+    locked: bool | None = None
 
 
 class DrawingsBody(BaseModel):
@@ -204,14 +218,14 @@ class DrawingsBody(BaseModel):
     drawings: list[Drawing]
 
 
-@router.get("/{session_id}/drawings")
+@router.get("/{session_id}/drawings", response_model_exclude_none=True)
 def get_drawings(session_id: str, db: DbDep, user: UserDep) -> DrawingsBody:
     session = use_cases.get_session(db, user, session_id)
     return DrawingsBody.model_validate({"drawings": use_cases.get_drawings(db, session)})
 
 
-@router.put("/{session_id}/drawings")
+@router.put("/{session_id}/drawings", response_model_exclude_none=True)
 def put_drawings(session_id: str, body: DrawingsBody, db: DbDep, user: UserDep) -> DrawingsBody:
     session = use_cases.get_session(db, user, session_id)
-    use_cases.put_drawings(db, session, [d.model_dump() for d in body.drawings])
+    use_cases.put_drawings(db, session, [d.model_dump(exclude_none=True) for d in body.drawings])
     return body

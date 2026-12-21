@@ -9,6 +9,9 @@ import {
   formatDuration,
   formatSigned,
   measure,
+  constrainPositionPoints,
+  defaultPosition,
+  positionStats,
 } from './drawingMath'
 
 const prices = (levels: { price: number }[]) => levels.map((l) => Number(l.price.toFixed(5)))
@@ -96,5 +99,43 @@ describe('fibSpan', () => {
   })
   it('keeps a minimum width for a near-vertical swing', () => {
     expect(fibSpan(200, 203, 1000, false, 24)).toEqual({ from: 200, to: 224 })
+  })
+})
+
+describe('position tool', () => {
+  it('puts the stop one risk away and the target two, on the right sides', () => {
+    expect(defaultPosition('long', 100, 2)).toEqual({ stop: 98, target: 104 })
+    expect(defaultPosition('short', 100, 2)).toEqual({ stop: 102, target: 96 })
+  })
+
+  it('reports risk, reward, pips, percent and reward-to-risk', () => {
+    const stats = positionStats(1.1, 1.098, 1.104, 0.0001)
+    expect(stats.riskPips).toBeCloseTo(20)
+    expect(stats.rewardPips).toBeCloseTo(40)
+    expect(stats.ratio).toBeCloseTo(2)
+    expect(stats.rewardPercent).toBeCloseTo(0.3636, 3)
+    expect(positionStats(1.1, 1.1, 1.2, 0.0001).ratio).toBeNull()
+  })
+
+  it('keeps stop and target on the entry time and the right edge on the entry price', () => {
+    const points = [
+      { timestamp: 10, dataIndex: 1, value: 100 },
+      { timestamp: 10, dataIndex: 1, value: 98 },
+      { timestamp: 10, dataIndex: 1, value: 104 },
+      { timestamp: 50, dataIndex: 5, value: 100 },
+    ]
+    // Stop dragged sideways and down: only its price changes.
+    points[1] = { timestamp: 30, dataIndex: 3, value: 97 }
+    constrainPositionPoints(points, 1)
+    expect(points[1]).toEqual({ timestamp: 10, dataIndex: 1, value: 97 })
+    // Entry moved: stop and target follow its time, the right edge its price.
+    points[0] = { timestamp: 20, dataIndex: 2, value: 101 }
+    constrainPositionPoints(points, 0)
+    expect(points.map((p) => p.timestamp)).toEqual([20, 20, 20, 50])
+    expect(points[3]?.value).toBe(101)
+    // Right edge dragged up: it stays on the entry line.
+    points[3] = { timestamp: 60, dataIndex: 6, value: 120 }
+    constrainPositionPoints(points, 3)
+    expect(points[3]).toEqual({ timestamp: 60, dataIndex: 6, value: 101 })
   })
 })

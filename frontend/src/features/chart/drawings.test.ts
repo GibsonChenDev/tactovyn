@@ -65,3 +65,27 @@ describe('drawing history', () => {
     expect(ids()).toEqual(['a'])
   })
 })
+
+describe('drawing style, text and lock', () => {
+  it('changes a drawing in one undo step and merges style changes', () => {
+    const store = useDrawings.getState()
+    store.add(drawing('a'))
+    store.update('a', { style: { color: '#F23645' } })
+    store.update('a', { style: { width: 3 } })
+    store.update('a', { locked: true })
+    expect(useDrawings.getState().drawings[0]).toMatchObject({ style: { color: '#F23645', width: 3 }, locked: true })
+    store.undo()
+    expect(useDrawings.getState().drawings[0]?.locked).toBeUndefined()
+    store.undo()
+    expect(useDrawings.getState().drawings[0]?.style).toEqual({ color: '#F23645' })
+  })
+
+  it('does not record a change that changed nothing', () => {
+    const store = useDrawings.getState()
+    store.add({ ...drawing('a'), text: 'BOS' })
+    const before = useDrawings.getState().past.length
+    store.update('a', { text: 'BOS' })
+    store.update('missing', { text: 'x' })
+    expect(useDrawings.getState().past.length).toBe(before)
+  })
+})

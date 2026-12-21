@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { createSession, openWorkspace, SHOTS, type CreatedSession } from './helpers'
+import { createSession, openWorkspace, pickTool, SHOTS, type CreatedSession } from './helpers'
 
 test.use({ viewport: { width: 1440, height: 900 } })
 
@@ -224,7 +224,7 @@ test('space and arrow keys are left alone in form controls and dialogs', async (
   await page.getByTestId('replay-unit').focus()
   await page.keyboard.press('ArrowRight') // changes the select, not the clock
   // With a dialog open the keys belong to the dialog.
-  await page.getByTestId('tool-hline').click()
+  await pickTool(page, 'hline')
   const box = (await page.getByTestId('chart-anchor').boundingBox())!
   await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.5)
   await page.getByTestId('clear-drawings').click()

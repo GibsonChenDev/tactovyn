@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { clickAt, createSession, expectNoPageOverflow, openWorkspace, PAGE_DATA, SHOTS, VIEWPORTS } from './helpers'
+import { clickAt, createSession, pickTool, expectNoPageOverflow, openWorkspace, PAGE_DATA, SHOTS, VIEWPORTS } from './helpers'
 
 const rail = (page: Page) => page.getByRole('navigation', { name: '繪圖工具' })
 const saved = (page: Page) => expect(page.getByTestId('drawing-save')).toHaveAttribute('data-state', 'saved')
@@ -86,7 +86,7 @@ test.describe('workspace', () => {
     await page.keyboard.press('r')
     await clickAt(page, confirm, 0.62, 0.45)
     await clickAt(page, confirm, 0.78, 0.7)
-    await page.getByTestId('tool-fibExtension').click()
+    await pickTool(page, 'fibExtension')
     await clickAt(page, confirm, 0.14, 0.9)
     await clickAt(page, confirm, 0.3, 0.5)
     await clickAt(page, confirm, 0.36, 0.62)
@@ -148,10 +148,10 @@ test.describe('workspace', () => {
     // Selecting the drawing shows its toolbar; its gear opens the settings.
     const box = (await anchor.boundingBox())!
     await page.mouse.click(box.x + box.width * 0.9, box.y + box.height * 0.95)
-    await expect(page.getByTestId('fib-toolbar')).toBeHidden()
+    await expect(page.getByTestId('drawing-toolbar')).toBeHidden()
     // The 0.5 level runs between the two clicks, halfway up.
     await page.mouse.click(box.x + box.width * 0.47, box.y + box.height * 0.51)
-    await expect(page.getByTestId('fib-toolbar')).toBeVisible()
+    await expect(page.getByTestId('drawing-toolbar')).toHaveAttribute('data-overlay', 'tvFibRetracement')
     await page.screenshot({ path: `${SHOTS}/fib-toolbar-1440x900-dark.png` })
     await page.getByTestId('fib-open-settings').click()
     const dialog = page.getByTestId('fib-settings-dialog')
@@ -189,9 +189,9 @@ test.describe('workspace', () => {
 
     // The toolbar's delete removes the drawing.
     await page.mouse.click(box.x + box.width * 0.47, box.y + box.height * 0.51)
-    await page.getByTestId('fib-delete').click()
+    await page.getByTestId('drawing-delete').click()
     await expect(rail(page)).toHaveAttribute('data-drawing-count', '0')
-    await expect(page.getByTestId('fib-toolbar')).toBeHidden()
+    await expect(page.getByTestId('drawing-toolbar')).toBeHidden()
   })
 
   test('overlapping drawings: a box drawn over others never hides them; only its edges select it', async ({ page }) => {
@@ -219,7 +219,7 @@ test.describe('workspace', () => {
     const mid = at(0.47, 0.51)
     await page.mouse.move(mid.x, mid.y + 3, { steps: 4 })
     await page.mouse.click(mid.x, mid.y + 3)
-    await expect(page.getByTestId('fib-toolbar')).toBeVisible()
+    await expect(page.getByTestId('drawing-toolbar')).toHaveAttribute('data-overlay', 'tvFibRetracement')
     await page.screenshot({ path: `${SHOTS}/overlap-select-1440x900-dark.png` })
 
     // Empty space inside the boxes selects nothing.
@@ -230,7 +230,7 @@ test.describe('workspace', () => {
     // The rectangle is picked by its edge and can be deleted; the others stay.
     await clickAt(page, anchor, 0.3, 0.6)
     await expect(page.getByTestId('delete-selected')).toBeEnabled()
-    await expect(page.getByTestId('fib-toolbar')).toBeHidden()
+    await expect(page.getByTestId('drawing-toolbar')).toHaveAttribute('data-overlay', 'tvRect')
     await page.keyboard.press('Delete')
     await expect(rail(page)).toHaveAttribute('data-drawing-count', '2')
   })

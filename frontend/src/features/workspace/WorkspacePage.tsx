@@ -8,6 +8,7 @@ import { useAutoJob } from '@/features/auto/useAutoJob'
 import { locateOnCharts, scrollChartsTo } from '@/features/chart/chartRegistry'
 import { useDrawings, type ChartId } from '@/features/chart/drawings'
 import { FibSettingsDialog } from '@/features/chart/FibSettingsDialog'
+import { TextEditorDialog } from '@/features/chart/TextEditor'
 import type { Timeframe } from '@/features/chart/timeframes'
 import { ReplayControls } from '@/features/replay/ReplayControls'
 import { useReplay, type Replay } from '@/features/replay/useReplay'
@@ -397,6 +398,7 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
           <div className="flex min-h-0 flex-1">
             <ToolRail />
             <FibSettingsDialog />
+            <TextEditorDialog />
             <main className="flex min-w-0 flex-1">
               {datasetMissing ? (
                 <PageState

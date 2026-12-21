@@ -215,6 +215,21 @@ def test_drawings_round_trip_and_validation(api: TestClient) -> None:
     assert api.put(url, json={"drawings": [{**drawing, "overlay": "<script>"}]}).status_code == 422
     assert api.put(url, json={"drawings": [{**drawing, "chartId": "third"}]}).status_code == 422
     assert api.put(url, json={"drawings": [{**drawing, "points": []}]}).status_code == 422
+    styled = {
+        **drawing,
+        "id": "d2",
+        "overlay": "tvText",
+        "points": [{"timestamp": START_MS, "value": 1.09}],
+        "style": {"color": "#F23645", "fontSize": 16},
+        "text": "BOS\n流動性",
+        "locked": True,
+    }
+    assert api.put(url, json={"drawings": [styled]}).status_code == 200
+    assert api.get(url).json() == {"drawings": [styled]}
+    for bad in ({"color": "red"}, {"dash": "wavy"}, {"width": 20}, {"glow": True}):
+        assert api.put(url, json={"drawings": [{**styled, "style": bad}]}).status_code == 422
+    assert api.put(url, json={"drawings": [{**styled, "text": "x" * 501}]}).status_code == 422
+
     too_many = [{**drawing, "id": f"d{i}"} for i in range(501)]
     response = api.put(url, json={"drawings": too_many})
     assert response.status_code == 422 and response.json()["code"] == "TOO_MANY_DRAWINGS"
