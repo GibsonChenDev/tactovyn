@@ -73,6 +73,8 @@ class StrategyOut(BaseModel):
     pending_swings: list[PendingSwingOut] = []
     #: False when this version only marks structure and never gives a signal.
     gives_signals: bool = True
+    #: The timeframes the strategy worked on in this session. Empty in older reports.
+    timeframes: list[str] = []
     events: list[StrategyEventOut]
 
 
@@ -115,6 +117,7 @@ def strategy_out(view: strategy.StrategyView) -> StrategyOut:
         cursor_utc_ms=view.session.cursor_utc_ms,
         warming_up=view.warming_up,
         gives_signals=view.gives_signals,
+        timeframes=list(view.timeframes),
         waiting_setups=[
             WaitingSetupOut(**{**setup, "level": str(spec.points_to_price(setup["level"]))})
             for setup in view.waiting_setups

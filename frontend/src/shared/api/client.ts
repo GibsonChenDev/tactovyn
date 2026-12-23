@@ -245,6 +245,8 @@ export interface StrategyState {
   pending_swings?: PendingSwing[]
   /** False when this strategy version only marks structure. Absent in older uploaded reports, where every strategy gave signals. */
   gives_signals?: boolean
+  /** The timeframes the strategy worked on in this session. Absent or empty in older uploaded reports. */
+  timeframes?: string[]
   events: StrategyEvent[]
 }
 
@@ -348,6 +350,8 @@ export interface Strategy {
   options: StrategyOption[]
   /** Closed bars of each timeframe read before the start date. */
   warmup_bars: number
+  /** Trading hours of history read before the start at least, whatever the timeframe. Absent in older uploaded reports. */
+  warmup_hours_at_least?: number
   /** False when this version only marks structure and never trades. */
   gives_signals: boolean
 }

@@ -49,6 +49,8 @@ class StrategyView:
     events: list[StrategyEventRow]
     #: False when the strategy only marks structure and never gives a signal.
     gives_signals: bool = True
+    #: The timeframes the strategy worked on in this session.
+    timeframes: tuple[str, ...] = ()
 
 
 def build(config: SessionConfig, state: dict[str, Any] | None) -> StrategyRunner:
@@ -225,6 +227,7 @@ def view_of(
         strategy.pending_swings(),
         events,
         gives_signals(config),
+        strategy.feeds,
     )
 
 

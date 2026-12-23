@@ -386,6 +386,10 @@ describe('a strategy on one timeframe', () => {
     // 100 one-hour bars fit in the start month; 500 reach back into the month before.
     expect(planMonths(later, spans)).toEqual(['2026-11'])
     expect(planMonths(later, spans, single.warmup_bars)).toEqual(['2026-10', '2026-11'])
+    // A small timeframe still reads the least history the strategy asks for.
+    const small = { ...later, anchor: '5m' as const }
+    expect(planMonths(small, spans, 500)).toEqual(['2026-11'])
+    expect(planMonths(small, spans, 500, 400)).toEqual(['2026-10', '2026-11'])
     expect(rangeWarnings(form, eur, 100)).toEqual([])
     expect(rangeWarnings(form, eur, 100_000).map((w) => w.message)[0]).toContain('100000 根')
   })

@@ -74,6 +74,9 @@ class StrategyDescriptor:
     options: tuple[StrategyOption, ...] = ()
     #: Closed bars of each timeframe the strategy reads before the start date.
     warmup_bars: int = DEFAULT_WARMUP_BARS
+    #: Trading hours of history read before the start at least, however small the
+    #: session's timeframe: for a strategy that also reads larger timeframes than it.
+    warmup_hours_at_least: int = 0
     #: False for a version that only describes structure: an automatic backtest of it
     #: places no order.
     gives_signals: bool = True
@@ -170,12 +173,13 @@ _STRATEGIES: tuple[StrategyDescriptor, ...] = (
         display_name="SMC_v1",
         status="PROVISIONAL",
         summary=(
-            "在單一時間框架上用 ZigZag 找出波段高點與波段低點，標出 HH、HL、LH、LL 並用線連起來，"
+            "在每個時間框架上各自用 ZigZag 找出波段高點與波段低點，"
+            "標出 HH、HL、LH、LL 並用線連起來，"
             "再標出 CHoCH（逆著趨勢的突破）與 BOS（順著趨勢的突破），影線穿過就算。"
             "找點與突破的規則都改寫自開源程式，適用期貨、虛擬貨幣、貴金屬與外匯。"
             "這一版只描述結構，不產生訊號，也不會下單。"
         ),
-        rules_ref="docs/DECISIONS.md X131–X136 (v0.1.0)",
+        rules_ref="docs/DECISIONS.md X131–X139 (v0.1.0)",
         original_text=(
             "請先參考不同的開源程式碼，不要從頭到尾自己實作。",
             "在不同的框架可以標示 HH 以及 HL 以及 LH 和 LL，且用線連起來。",
@@ -228,8 +232,17 @@ _STRATEGIES: tuple[StrategyDescriptor, ...] = (
                     "每個波段點記錄兩個時間：高低點出現的那根 K 線，"
                     "以及它定案的那根 K 線收線的時間。定案之前策略不使用它。",
                     "行情急轉時，價格可能在波段點定案之前就已經穿過它；"
-                    "這時突破會記在定案之後第一根仍然穿過它的 K 線上。",
+                    "這時突破會記在定案的那一根 K 線上。",
                     "只使用已經收線的 K 線。",
+                ),
+            ),
+            RuleSection(
+                "多個時間框架",
+                (
+                    f"{'、'.join(smc_v1_v0_1_0.ALSO_SHOWN)} 和建立回測時選的時間框架，"
+                    "各自用同一套規則獨立計算，互不影響。",
+                    "圖表切到哪個時間框架，就顯示那個時間框架自己的結構。",
+                    "每個時間框架只在自己的 K 線收線時更新，還在形成中的 K 線不使用。",
                 ),
             ),
         ),
@@ -251,6 +264,7 @@ _STRATEGIES: tuple[StrategyDescriptor, ...] = (
         engine_ready=True,
         timeframe_count=1,
         warmup_bars=smc_v1_v0_1_0.WARMUP_BARS,
+        warmup_hours_at_least=smc_v1_v0_1_0.WARMUP_HOURS_AT_LEAST,
         gives_signals=False,
     ),
 )

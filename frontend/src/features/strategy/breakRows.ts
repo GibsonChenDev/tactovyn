@@ -1,4 +1,4 @@
-/** One row per structure level the strategy saw broken, newest last. */
+/** One row per structure level the strategy saw broken on one timeframe, newest last. */
 import type { StrategyEvent, StrategyState } from '@/shared/api/client'
 import { breakLabel } from './structureLayer'
 
@@ -17,10 +17,11 @@ export interface BreakRow {
   close: string
 }
 
-export function buildBreakRows(state: StrategyState | undefined): BreakRow[] {
+export function buildBreakRows(state: StrategyState | undefined, timeframe: string | undefined = state?.anchor_timeframe): BreakRow[] {
   if (!state) return []
   const rows: BreakRow[] = []
   for (const event of state.events) {
+    if (event.timeframe !== timeframe) continue
     const row = breakRow(event)
     if (row) rows.push(row)
   }

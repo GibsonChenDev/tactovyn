@@ -125,6 +125,7 @@ test('the cloud shows the uploaded report with the same numbers, read only', asy
   const expected = await kpis(desktop)
   expect(expected[5]).not.toContain('已完成交易 0') // not a comparison of two empty reports
   await desktop.getByTestId('report-tab-rr').click()
+  await expect(desktop.getByTestId('rr-target-row').first()).toBeVisible()
   const expectedTargets = await desktop.getByTestId('rr-target-row').allInnerTexts()
   await desktop.getByTestId('report-tab-trades').click()
   const expectedTrades = await desktop.getByTestId('report-trade-row').count()

@@ -73,7 +73,7 @@ export function NewBacktestDialog({ onClose, datasets, strategies, instruments, 
   const errors = validate(form, dataset, spans, strategy)
   const valid = Object.keys(errors).length === 0
   const warnings = dataset && valid ? rangeWarnings(form, dataset, strategy?.warmup_bars) : []
-  const months = monthly && valid ? planMonths(form, spans, strategy?.warmup_bars) : []
+  const months = monthly && valid ? planMonths(form, spans, strategy?.warmup_bars, strategy?.warmup_hours_at_least) : []
   const ranges = monthlyRanges(spans)
   const holes = holesOf(spans)
   const present = monthsPresent(months, datasets, form.symbol)
@@ -295,7 +295,7 @@ export function NewBacktestDialog({ onClose, datasets, strategies, instruments, 
               </div>
 
               <div className="grid grid-cols-2 gap-3">
-                <Field label={oneTimeframe ? '時間框架' : '主週期'} hint={oneTimeframe ? '策略只看這一個週期的 K 線。' : '策略判斷市場結構用的週期。'}>
+                <Field label={oneTimeframe ? '時間框架' : '主週期'} hint={oneTimeframe ? '回測的主要週期，開啟圖表時先顯示它。' : '策略判斷市場結構用的週期。'}>
                   {(control) => (
                     <select
                       {...control}

@@ -105,7 +105,7 @@ def build(db: Session, store: MarketDataStore, user: User, session_id: str) -> P
             SIGNALS=report_routes.get_rr(session_id, db, store, user, cohort="SIGNALS"),
             TRADES=report_routes.get_rr(session_id, db, store, user, cohort="TRADES"),
         ),
-        strategy=strategy_routes.get_strategy(session_id, db, store, user),
+        strategy=_session_timeframes(strategy_routes.get_strategy(session_id, db, store, user)),
         intents=auto_routes.get_intents(session_id, db, user),
         trading=trading_routes.get_trading(session_id, db, store, user),
         strategies=market_routes.strategies(),
@@ -120,6 +120,20 @@ def build(db: Session, store: MarketDataStore, user: User, session_id: str) -> P
     )
     package.check()
     return package
+
+
+def _session_timeframes(strategy: strategy_routes.StrategyOut) -> strategy_routes.StrategyOut:
+    """Only what the strategy found on the timeframes the session was created with. A
+    strategy may also work out others for the charts; the report pages have no chart, and
+    a year of 5m structure alone is over the size the cloud accepts."""
+    own = {strategy.anchor_timeframe, strategy.confirm_timeframe}
+    return strategy.model_copy(
+        update={
+            "timeframes": [name for name in strategy.timeframes if name in own],
+            "events": [event for event in strategy.events if event.timeframe in own],
+            "pending_swings": [p for p in strategy.pending_swings if p.timeframe in own],
+        }
+    )
 
 
 def _text(response: Any) -> str:

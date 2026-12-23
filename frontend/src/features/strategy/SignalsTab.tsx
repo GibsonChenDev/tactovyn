@@ -49,8 +49,23 @@ function AutoOrder({ intent, order }: { intent: SignalIntent | undefined; order:
   )
 }
 
+interface StructureBreaksProps {
+  rows: BreakRow[]
+  timeframe: string
+  /** The timeframes this backtest worked out. */
+  known: string[]
+  onLocate?: (utcMs: number) => void
+}
+
 /** For a strategy that describes structure only: the levels it saw broken, newest first. */
-function StructureBreaks({ rows, onLocate }: { rows: BreakRow[]; onLocate?: (utcMs: number) => void }) {
+function StructureBreaks({ rows, timeframe, known, onLocate }: StructureBreaksProps) {
+  if (!known.includes(timeframe)) {
+    return (
+      <p className="px-3 py-6 text-center text-xs text-faint" data-testid="signals-not-worked-out">
+        這個回測沒有計算 {timeframe} 的結構，有計算的時間框架是 {known.join('、')}。
+      </p>
+    )
+  }
   if (rows.length === 0) {
     return (
       <p className="px-3 py-6 text-center text-xs text-faint" data-testid="signals-empty">
@@ -104,29 +119,39 @@ interface SignalsTabProps {
   orders?: Order[]
   /** The backtest has reached its end date. */
   completed: boolean
+  /** The timeframe on the chart being looked at: structure is listed for it alone. The strategy's own by default. */
+  viewing?: string
   /** Scroll the charts to a moment. */
   /** Absent where there is no chart to show the signal on. */
   onLocate?: (utcMs: number) => void
 }
 
 /** Every setup the strategy has started up to the replay clock, and what became of it. */
-export function SignalsTab({ state, error, intents, orders, completed, onLocate }: SignalsTabProps) {
+export function SignalsTab({ state, error, intents, orders, completed, viewing, onLocate }: SignalsTabProps) {
   const rows = useMemo(() => buildSetupRows(state), [state])
-  const breaks = useMemo(() => buildBreakRows(state), [state])
+  const timeframe = viewing ?? state?.anchor_timeframe
+  const breaks = useMemo(() => buildBreakRows(state, timeframe), [state, timeframe])
   const intentBySignal = useMemo(() => new Map((intents ?? []).map((intent) => [intent.signal_id, intent])), [intents])
   const orderById = useMemo(() => new Map((orders ?? []).map((order) => [order.id, order])), [orders])
   const automatic = intents !== undefined
-  const swingCount = useMemo(() => (state ? state.events.filter((event) => event.type === 'SWING_CONFIRMED').length : 0), [state])
+  const swingCount = useMemo(
+    () => (state ? state.events.filter((event) => event.type === 'SWING_CONFIRMED' && event.timeframe === timeframe).length : 0),
+    [state, timeframe],
+  )
   const givesSignals = state?.gives_signals ?? true
   if (!state) {
     return <p className="px-3 py-6 text-center text-xs text-faint">{error ? `無法載入策略狀態：${error.message}` : '載入策略狀態中…'}</p>
   }
+  const shown = timeframe ?? state.anchor_timeframe
+  const known = state.timeframes?.length ? state.timeframes : [state.anchor_timeframe]
+  // Each timeframe of a one-timeframe strategy starts by itself: when its first swing is final.
+  const warmingUp = isSingleTimeframe(state) ? known.includes(shown) && swingCount === 0 : state.warming_up
   return (
     <>
       <p className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-3 py-1.5 text-[11px] text-muted" data-testid="strategy-status">
         {isSingleTimeframe(state) ? (
           <span data-testid="strategy-swing-count">
-            時間框架 {state.anchor_timeframe} · 已定案 {swingCount} 個波段高低點 · CHoCH {breaks.filter((row) => row.kind === 'CHoCH').length} 次 · BOS{' '}
+            時間框架 {shown} · 已定案 {swingCount} 個波段高低點 · CHoCH {breaks.filter((row) => row.kind === 'CHoCH').length} 次 · BOS{' '}
             {breaks.filter((row) => row.kind === 'BOS').length} 次
           </span>
         ) : (
@@ -134,7 +159,7 @@ export function SignalsTab({ state, error, intents, orders, completed, onLocate 
             主週期 {state.anchor_timeframe} · 次週期 {state.confirm_timeframe}
           </span>
         )}
-        {state.warming_up ? (
+        {warmingUp ? (
           <span className="text-warning" data-testid="strategy-warming-up">
             {isSingleTimeframe(state) ? '暖機中：還沒有任何已定案的波段高低點' : '暖機中：已確認的高低點還不足兩組，暫時不會出現候選'}
           </span>
@@ -147,7 +172,7 @@ export function SignalsTab({ state, error, intents, orders, completed, onLocate 
         ) : null}
       </p>
       {!givesSignals ? (
-        <StructureBreaks rows={breaks} onLocate={onLocate} />
+        <StructureBreaks rows={breaks} timeframe={shown} known={known} onLocate={onLocate} />
       ) : rows.length === 0 ? (
         <p className="px-3 py-6 text-center text-xs text-faint" data-testid="signals-empty">
           到目前的回放位置為止，策略還沒有建立任何候選。

@@ -56,6 +56,8 @@ class StrategyOut(BaseModel):
     options: list[StrategyOptionOut] = []
     #: Closed bars of each timeframe read before the start date.
     warmup_bars: int = DEFAULT_WARMUP_BARS
+    #: Trading hours of history read before the start at least, whatever the timeframe.
+    warmup_hours_at_least: int = 0
     #: False when this version only marks structure and never gives a signal.
     gives_signals: bool = True
     #: True when its signals carry their own stop and target.
@@ -103,6 +105,7 @@ def strategies() -> list[StrategyOut]:
                 for o in s.options
             ],
             warmup_bars=s.warmup_bars,
+            warmup_hours_at_least=s.warmup_hours_at_least,
             gives_signals=s.gives_signals,
             own_levels=s.own_levels,
         )

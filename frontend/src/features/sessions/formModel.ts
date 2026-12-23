@@ -396,13 +396,15 @@ const utcMonth = (utcMs: number): string => new Date(utcMs).toISOString().slice(
 /**
  * The UTC months a backtest on Exness months reads: its warm-up, then its period. The same rule
  * as the server's `plan_months`; the server's answer is the one that counts. `spans` are the
- * months Exness has for the symbol; `warmupBars` is what the chosen strategy reads before the start.
+ * months Exness has for the symbol; `warmupBars` is what the chosen strategy reads before the start,
+ * and `hoursAtLeast` the least history it asks for on any timeframe.
  */
-export function planMonths(form: FormState, spans: MonthSpan[], warmupBars = WARMUP_TARGET_BARS): string[] {
+export function planMonths(form: FormState, spans: MonthSpan[], warmupBars = WARMUP_TARGET_BARS, hoursAtLeast = 0): string[] {
   if (!form.startDate || !form.endDate || form.endDate < form.startDate) return []
   const { start, endExclusive } = rangeUtcMs(form.startDate, form.endDate)
   const anchor = TIMEFRAME_MS[form.anchor]
-  const span = (form.anchor === '1W' ? warmupBars * anchor : (warmupBars * anchor * 7) / 5) + 4 * 86_400_000
+  const own = form.anchor === '1W' ? warmupBars * anchor : (warmupBars * anchor * 7) / 5
+  const span = Math.max(own, (hoursAtLeast * 3_600_000 * 7) / 5) + 4 * 86_400_000
   const startMonth = utcMonth(start)
   // The warm-up stops where the span that holds the start begins: nothing lies before it.
   const firstAvailable = spans.find((s) => s.first <= startMonth && startMonth <= s.last)?.first

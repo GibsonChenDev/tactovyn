@@ -225,6 +225,8 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
   }
   // What each chart shows. Starts at the strategy's timeframes; changing it is view-only.
   const [viewing, setViewing] = useState(strategyTimeframes)
+  // The chart last touched: the list under the charts follows its timeframe.
+  const [lookedAt, setLookedAt] = useState<ChartId>('anchor')
   const replay = useReplay(session, [viewing.anchor, viewing.confirm])
   useWorkspaceShortcuts(replay)
   const manual = session.mode === 'MANUAL'
@@ -416,6 +418,7 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
                         instrument={instrument}
                         timeframe={viewing[chartId]}
                         onTimeframeChange={(timeframe) => setViewing((v) => ({ ...v, [chartId]: timeframe }))}
+                        onLook={() => setLookedAt(chartId)}
                         strategyTimeframe={strategyTimeframes[chartId]}
                         singleTimeframe={isSingleTimeframe(config)}
                         hidden={visible !== null && visible !== chartId}
@@ -436,6 +439,7 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
               trading={trading}
               strategy={strategyState.data}
               strategyError={strategyState.error}
+              viewing={viewing[visible ?? lookedAt]}
               intents={session.mode === 'AUTO' ? intents.data : undefined}
               open={panelOpen}
               onOpenChange={setPanelOpen}

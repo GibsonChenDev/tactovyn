@@ -21,6 +21,8 @@ interface ChartPaneProps {
   /** Timeframe on screen. Changing it never changes the strategy's timeframe. */
   timeframe: Timeframe
   onTimeframeChange: (timeframe: Timeframe) => void
+  /** The user clicked or focused something in this pane. */
+  onLook: () => void
   /** Timeframe the strategy uses for this role, fixed when the session was created. */
   strategyTimeframe: Timeframe
   /** The strategy reads one timeframe only, so both charts start on it and neither is "secondary". */
@@ -33,7 +35,7 @@ interface ChartPaneProps {
 }
 
 export function ChartPane(props: ChartPaneProps) {
-  const { chartId, sessionId, cursorUtcMs, instrument, timeframe, onTimeframeChange, strategyTimeframe, singleTimeframe, hidden, canMaximize, tradeLayer, structureLayer } = props
+  const { chartId, sessionId, cursorUtcMs, instrument, timeframe, onTimeframeChange, onLook, strategyTimeframe, singleTimeframe, hidden, canMaximize, tradeLayer, structureLayer } = props
   const role = singleTimeframe ? '週期' : ROLE[chartId]
   const london = useWorkspace((s) => s.london)
   const newyork = useWorkspace((s) => s.newyork)
@@ -48,6 +50,8 @@ export function ChartPane(props: ChartPaneProps) {
       aria-label={`${ROLE[chartId]}圖表`}
       className={cn('@container flex min-w-0 flex-1 flex-col bg-bg', hidden && 'hidden')}
       data-testid={`pane-${chartId}`}
+      onPointerDownCapture={onLook}
+      onFocusCapture={onLook}
     >
       <header className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-2">
         <span className="text-[13px] font-semibold text-text">{instrument.symbol}</span>

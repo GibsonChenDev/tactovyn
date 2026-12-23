@@ -26,6 +26,7 @@ interface ServerStrategy {
   warming_up: boolean
   gives_signals: boolean
   pending_swings: { timeframe: string; kind: 'HIGH' | 'LOW'; time_utc_ms: number }[]
+  timeframes: string[]
   events: ServerEvent[]
 }
 
@@ -56,19 +57,21 @@ async function drawn(page: Page, chartId: 'anchor' | 'confirm'): Promise<Record<
   }, chartId)
 }
 
-const swingsOf = (served: ServerStrategy) => served.events.filter((event) => event.type === 'SWING_CONFIRMED')
-const breaksOf = (served: ServerStrategy) => served.events.filter((event) => event.type === 'STRUCTURE_BREAK')
+const of = (served: ServerStrategy, type: string, timeframe: string) =>
+  served.events.filter((event) => event.type === type && event.timeframe === timeframe)
+const swingsOf = (served: ServerStrategy, timeframe = '15m') => of(served, 'SWING_CONFIRMED', timeframe)
+const breaksOf = (served: ServerStrategy, timeframe = '15m') => of(served, 'STRUCTURE_BREAK', timeframe)
 
 /** What the chart should draw: a ring per final swing, a line per pair of neighbours, one
  * dashed line to the point that can still move, and a level line per break. */
 function expectedIds(served: ServerStrategy, timeframe: string): string[] {
-  const swings = swingsOf(served)
+  const swings = swingsOf(served, timeframe)
   const ids = swings.map((event) => `swing-${event.id}`)
   for (const event of swings) if (event.swings.previous) ids.push(`leg-${event.id}`)
   const last = swings.at(-1)
   const pending = served.pending_swings.find((swing) => swing.timeframe === timeframe)
   if (last && pending && pending.kind !== last.swings.swing!.kind) ids.push(`leg-pending-${timeframe}`)
-  for (const event of breaksOf(served)) ids.push(`level-${event.id}`)
+  for (const event of breaksOf(served, timeframe)) ids.push(`level-${event.id}`)
   return ids.sort()
 }
 
@@ -102,7 +105,8 @@ test('the chart draws final swings, their labels, CHoCH and BOS exactly as far a
   let served = await strategy(page, session)
   expect(served.gives_signals).toBe(false)
   expect(served.warming_up).toBe(false)
-  expect(served.events.every((event) => ['SWING_CONFIRMED', 'STRUCTURE_BREAK'].includes(event.type) && event.timeframe === '15m')).toBe(true)
+  expect(served.events.every((event) => ['SWING_CONFIRMED', 'STRUCTURE_BREAK'].includes(event.type))).toBe(true)
+  expect(served.timeframes).toEqual(['15m', '5m', '1H', '4H'])
   const swings = swingsOf(served)
   expect(swings.length).toBeGreaterThan(10)
   for (const [index, event] of swings.entries()) {
@@ -159,6 +163,35 @@ test('the chart draws final swings, their labels, CHoCH and BOS exactly as far a
   expect(served.events.slice(0, before.events.length)).toEqual(before.events)
   expect(served.events.length).toBeGreaterThan(before.events.length)
   await expect.poll(async () => Object.keys(await drawn(page, 'anchor')).sort()).toEqual(expectedIds(served, '15m'))
+})
+
+test('each timeframe shows its own structure, and the list follows the chart being looked at', async ({ page }) => {
+  const session = await createSession(page, { ...ZIGZAG, anchor_timeframe: '15m' })
+  await advance(page, session, '1D', 4)
+  await page.goto(`/sessions/${session.id}`)
+  await chartsReady(page)
+  await page.getByTestId('tab-signals').click()
+  const served = await strategy(page, session)
+  const status = page.getByTestId('strategy-swing-count')
+  for (const timeframe of ['5m', '1H', '4H', '15m']) {
+    await page.getByTestId(`tf-anchor-${timeframe}`).click()
+    await expect.poll(async () => Object.keys(await drawn(page, 'anchor')).sort()).toEqual(expectedIds(served, timeframe))
+    expect(swingsOf(served, timeframe).length).toBeGreaterThan(0)
+    await expect(status).toContainText(`時間框架 ${timeframe} · 已定案 ${swingsOf(served, timeframe).length} 個`)
+    await expect(page.getByTestId('break-row')).toHaveCount(breaksOf(served, timeframe).length)
+    // No bar of a timeframe is used before it closed.
+    for (const event of served.events) expect(event.detected_at_utc_ms).toBeLessThanOrEqual(served.cursor_utc_ms)
+    if (timeframe === '1H') await page.screenshot({ path: `${ZIGZAG_SHOTS}/workspace-other-timeframe-1440x900-dark.png` })
+  }
+  // The other chart keeps its own timeframe; touching a chart makes the list follow it.
+  await page.getByTestId('tf-confirm-1H').click()
+  await expect(status).toContainText('時間框架 1H')
+  await page.getByTestId('tf-anchor-15m').click()
+  await expect(status).toContainText('時間框架 15m')
+  // A timeframe that is not worked out says so instead of looking empty.
+  await page.getByTestId('tf-anchor-1D').click()
+  await expect(page.getByTestId('signals-not-worked-out')).toContainText('1D')
+  expect(await drawn(page, 'anchor')).toEqual({})
 })
 
 test('an automatic run of it finishes without placing any order', async ({ page }) => {

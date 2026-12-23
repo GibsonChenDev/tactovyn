@@ -25,7 +25,7 @@ from app.domain.backtesting.config import (
 )
 from app.domain.backtesting.policy import PolicyRejected, check_policy
 from app.domain.market.instrument import SUPPORTED_SYMBOLS, get_instrument
-from app.domain.market.timeframe import BAR_CALENDAR_ID, MS_DAY, Timeframe
+from app.domain.market.timeframe import BAR_CALENDAR_ID, MS_DAY, MS_HOUR, Timeframe
 from app.domain.strategy.registry import (
     DEFAULT_WARMUP_BARS,
     InvalidStrategyParams,
@@ -113,12 +113,15 @@ def strategy_timeframes(config: SessionConfig) -> list[tuple[str, Timeframe]]:
     return [("anchor", config.anchor_timeframe), ("confirm", config.confirm_timeframe)]
 
 
-def warmup_span_ms(anchor: Timeframe, bars: int = DEFAULT_WARMUP_BARS) -> int:
+def warmup_span_ms(
+    anchor: Timeframe, bars: int = DEFAULT_WARMUP_BARS, hours_at_least: int = 0
+) -> int:
     """Calendar time that holds about ``bars`` closed anchor bars, with a few days to
     spare for holidays. Markets trade five days in seven; weekly bars do not care."""
     span = bars * anchor.duration_ms
     if anchor is not Timeframe.W1:
         span = span * 7 // 5
+    span = max(span, hours_at_least * MS_HOUR * 7 // 5)
     return span + 4 * MS_DAY
 
 
@@ -128,11 +131,12 @@ def plan_months(
     anchor: Timeframe,
     first_available: Month,
     warmup: int = DEFAULT_WARMUP_BARS,
+    warmup_hours_at_least: int = 0,
 ) -> list[Month]:
     """Every UTC month a backtest reads: its warm-up, then its period."""
     start_month = month_of_utc_ms(start_utc_ms)
     first = max(
-        month_of_utc_ms(start_utc_ms - warmup_span_ms(anchor, warmup)),
+        month_of_utc_ms(start_utc_ms - warmup_span_ms(anchor, warmup, warmup_hours_at_least)),
         add_months(start_month, -MAX_WARMUP_MONTHS),
         first_available,
     )
@@ -203,7 +207,12 @@ def build_config(
             )
         # The warm-up stops at the start of the span: there is nothing before it to read.
         months = plan_months(
-            start_ms, end_exclusive_ms, request.anchor_timeframe, span[0], strategy.warmup_bars
+            start_ms,
+            end_exclusive_ms,
+            request.anchor_timeframe,
+            span[0],
+            strategy.warmup_bars,
+            strategy.warmup_hours_at_least,
         )
         dataset_id = series_id(exness_prefix(request.symbol), months[0], months[-1])
         manifest = store.get_dataset(dataset_id)

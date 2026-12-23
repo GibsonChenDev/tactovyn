@@ -21,6 +21,8 @@ interface TradingPanelProps {
   /** What the strategy has reported up to the replay clock. */
   strategy: StrategyState | undefined
   strategyError: Error | null
+  /** The timeframe on the chart being looked at. */
+  viewing: string
   /** Automatic backtests: what the execution policy did with each signal. */
   intents?: SignalIntent[]
   open: boolean
@@ -111,7 +113,7 @@ function ResizeHandle({ sectionRef }: { sectionRef: React.RefObject<HTMLElement 
 type Confirm = { kind: 'close'; trade: Trade } | { kind: 'cancel'; order: Order }
 
 /** Positions, orders, finished trades and strategy signals of the session, under the charts. */
-export function TradingPanel({ trading, strategy, strategyError, intents, open, onOpenChange, onLocate, completed }: TradingPanelProps) {
+export function TradingPanel({ trading, strategy, strategyError, viewing, intents, open, onOpenChange, onLocate, completed }: TradingPanelProps) {
   const [tab, setTab] = useState<Tab>('positions')
   const [confirm, setConfirm] = useState<Confirm | null>(null)
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null)
@@ -202,7 +204,7 @@ export function TradingPanel({ trading, strategy, strategyError, intents, open, 
           data-testid="panel-body"
         >
           {tab === 'signals' ? (
-            <SignalsTab state={strategy} error={strategyError} intents={intents} orders={data?.orders} completed={completed} onLocate={onLocate} />
+            <SignalsTab state={strategy} error={strategyError} viewing={viewing} intents={intents} orders={data?.orders} completed={completed} onLocate={onLocate} />
           ) : trading.error && !data ? (
             <Empty>無法載入帳戶：{trading.error.message}</Empty>
           ) : tab === 'positions' ? (

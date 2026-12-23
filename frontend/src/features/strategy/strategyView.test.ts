@@ -252,6 +252,12 @@ describe('swing labels and broken structure levels', () => {
     expect(buildBreakRows(state(STRUCTURE, single))).toEqual([
       { id: 'CH-1H-L-9', kind: 'CHoCH', atUtcMs: 20 * H, direction: 'SHORT', levelLabel: 'HL', level: '1.08400', levelAtUtcMs: 9 * H, close: '1.08310' },
     ])
+    // Only those of the timeframe asked for.
+    const larger = { ...STRUCTURE[3]!, id: 'CH-4H-L-9', timeframe: '4H' }
+    const both = state([...STRUCTURE, larger], single)
+    expect(buildBreakRows(both).map((row) => row.id)).toEqual(['CH-1H-L-9'])
+    expect(buildBreakRows(both, '4H').map((row) => row.id)).toEqual(['CH-4H-L-9'])
+    expect(buildBreakRows(both, '30m')).toEqual([])
     expect(buildSetupRows(state(STRUCTURE, single))).toEqual([])
     expect(countSignals(state(STRUCTURE, single))).toBe(0)
     expect(buildBreakRows(state(EVENTS))).toEqual([])
