@@ -250,6 +250,7 @@ _SAME_CONDITIONS = (
     "strategy_version",
     "anchor_timeframe",
     "confirm_timeframe",
+    "strategy_params",
     "account",
 )
 

@@ -3,7 +3,7 @@ import { ChartNoAxesCombined, Search, SearchX, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useAppInfo } from '@/app/appInfo'
-import { MODE_LABEL } from '@/features/sessions/labels'
+import { MODE_LABEL, timeframesLabel } from '@/features/sessions/labels'
 import { formatSigned, pnlClass } from '@/features/trading/format'
 import { api, type CloudReport } from '@/shared/api/client'
 import { cn } from '@/shared/lib/cn'
@@ -121,7 +121,7 @@ export function CloudReportsPage() {
                           </Link>
                           <div className="mt-0.5 flex items-center gap-1.5 text-xs text-faint">
                             <span className="truncate">
-                              v{s.strategy_version} · {s.anchor_timeframe}／{s.confirm_timeframe} · 上傳於 {formatDateTime(report.uploaded_at_utc_ms)}
+                              v{s.strategy_version} · {timeframesLabel(s)} · 上傳於 {formatDateTime(report.uploaded_at_utc_ms)}
                               {s.synthetic ? ' · 合成資料' : ''}
                             </span>
                             {s.strategy_status === 'PROVISIONAL' ? <ProvisionalBadge className="h-[18px] border-0 bg-transparent px-0" /> : null}

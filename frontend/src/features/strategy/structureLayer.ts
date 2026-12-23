@@ -1,4 +1,4 @@
-/** What the charts draw for the strategy: confirmed swings, broken levels and signals. */
+/** What the charts draw for the strategy: confirmed swings, the legs between them, broken levels and signals. */
 import type { StrategyEvent, StrategyState } from '@/shared/api/client'
 import type { Timeframe } from '@/features/chart/timeframes'
 
@@ -7,6 +7,22 @@ export interface SwingMark {
   kind: 'HIGH' | 'LOW'
   timestamp: number
   price: number
+  /** How the swing stands against the one before it (HH, LH, HL, LL), when the strategy says. */
+  label?: string
+}
+
+/** The move from one swing to the next one of the other kind. */
+export interface SwingLeg {
+  id: string
+  fromTimestamp: number
+  fromPrice: number
+  toTimestamp: number
+  toPrice: number
+  /**
+   * True for the leg in progress: it ends at the extreme the strategy is following, which can
+   * still move and may never be confirmed. Shown for orientation only.
+   */
+  pending: boolean
 }
 
 export interface LevelLine {
@@ -34,11 +50,12 @@ export interface SignalMark {
 
 export interface StructureLayer {
   swings: SwingMark[]
+  legs: SwingLeg[]
   levels: LevelLine[]
   signals: SignalMark[]
 }
 
-export const EMPTY_STRUCTURE: StructureLayer = { swings: [], levels: [], signals: [] }
+export const EMPTY_STRUCTURE: StructureLayer = { swings: [], legs: [], levels: [], signals: [] }
 
 /** Only the most recent structure is drawn; the Signals table lists everything. */
 const MAX_SWINGS = 600
@@ -48,6 +65,15 @@ export const DIRECTION_LABEL = { LONG: '多', SHORT: '空' } as const
 
 const SETUP_LABEL = { LONG: '跌破前低 · 多方候選', SHORT: '突破前高 · 空方候選' } as const
 
+/** Text on the line of a broken structure level, by the kind of break the strategy reports. */
+export const BREAK_LABEL: Record<string, string> = { CHOCH: 'CHoCH', BOS: 'BOS' }
+
+/** The kind of a STRUCTURE_BREAK event as shown to the user. */
+export function breakLabel(event: StrategyEvent): string {
+  const kind = event.details.kind
+  return (typeof kind === 'string' && BREAK_LABEL[kind]) || '突破'
+}
+
 /**
  * Structure belongs to the timeframe it was found on, so swings and levels are drawn only
  * on a chart showing that timeframe. Signals are moments and are drawn on every timeframe.
@@ -55,6 +81,7 @@ const SETUP_LABEL = { LONG: '跌破前低 · 多方候選', SHORT: '突破前高
 export function buildStructureLayer(state: StrategyState | undefined, viewing: Timeframe): StructureLayer {
   if (!state) return EMPTY_STRUCTURE
   const swings: SwingMark[] = []
+  const legs: SwingLeg[] = []
   const levels: LevelLine[] = []
   const signals: SignalMark[] = []
   const signalled = new Set<string>()
@@ -94,14 +121,69 @@ export function buildStructureLayer(state: StrategyState | undefined, viewing: T
     if (event.timeframe !== viewing) continue
     if (event.type === 'SWING_CONFIRMED') {
       const swing = event.swings.swing
-      if (swing) swings.push({ id: `swing-${event.id}`, kind: swing.kind, timestamp: swing.time_utc_ms, price: Number(swing.price) })
+      const label = event.details.label
+      if (swing) {
+        swings.push({
+          id: `swing-${event.id}`,
+          kind: swing.kind,
+          timestamp: swing.time_utc_ms,
+          price: Number(swing.price),
+          ...(typeof label === 'string' ? { label } : {}),
+        })
+      }
+      // A strategy whose swings alternate names the swing each one follows: together a leg.
+      const previous = event.swings.previous
+      if (swing && previous) {
+        legs.push({
+          id: `leg-${event.id}`,
+          fromTimestamp: previous.time_utc_ms,
+          fromPrice: Number(previous.price),
+          toTimestamp: swing.time_utc_ms,
+          toPrice: Number(swing.price),
+          pending: false,
+        })
+      }
     } else if (event.type === 'ANCHOR_SETUP' && event.direction) {
       const line = level(event, event.direction === 'LONG' ? 'L2' : 'H2', SETUP_LABEL[event.direction])
       if (line) levels.push(line)
     } else if (event.type === 'CHOCH_CONFIRMED') {
       const line = level(event, 'choch_level', 'CHoCH')
       if (line) levels.push(line)
+    } else if (event.type === 'STRUCTURE_BREAK') {
+      // A level of the structure itself: from the swing that made it to the bar that closed through it.
+      const broken = event.swings.level
+      if (broken && event.direction) {
+        levels.push({
+          id: `level-${event.id}`,
+          fromTimestamp: broken.time_utc_ms,
+          toTimestamp: event.detected_at_utc_ms,
+          price: Number(broken.price),
+          label: breakLabel(event),
+          labelSide: broken.kind === 'LOW' ? 'below' : 'above',
+          direction: event.direction,
+          // A break with the trend is context; the change of character is what stands out.
+          faded: event.details.kind === 'BOS',
+        })
+      }
     }
   }
-  return { swings: swings.slice(-MAX_SWINGS), levels: levels.slice(-MAX_SETUPS), signals: signals.slice(-MAX_SETUPS) }
+  // The leg in progress: from the last confirmed swing to the extreme being followed now.
+  const last = swings.at(-1)
+  for (const pending of state.pending_swings ?? []) {
+    if (pending.timeframe !== viewing || !last || last.kind === pending.kind) continue
+    legs.push({
+      id: `leg-pending-${viewing}`,
+      fromTimestamp: last.timestamp,
+      fromPrice: last.price,
+      toTimestamp: pending.time_utc_ms,
+      toPrice: Number(pending.price),
+      pending: true,
+    })
+  }
+  return {
+    swings: swings.slice(-MAX_SWINGS),
+    legs: legs.slice(-MAX_SWINGS),
+    levels: levels.slice(-MAX_SETUPS),
+    signals: signals.slice(-MAX_SETUPS),
+  }
 }

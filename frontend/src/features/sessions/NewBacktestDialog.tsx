@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { ChevronRight, Hand, Info, TriangleAlert, Workflow, X } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { TIMEFRAMES, type Timeframe } from '@/features/chart/timeframes'
+import type { Timeframe } from '@/features/chart/timeframes'
 import { api, type Dataset, type Instrument, type SessionMode, type Strategy } from '@/shared/api/client'
 import { cn } from '@/shared/lib/cn'
 import { holesOf } from '@/shared/lib/instruments'
@@ -14,6 +14,7 @@ import { Field } from '@/shared/ui/Field'
 import { IconButton } from '@/shared/ui/IconButton'
 import {
   MONTHLY,
+  anchorOptions,
   confirmOptions,
   coverageOf,
   datasetsFor,
@@ -22,11 +23,14 @@ import {
   monthsPresent,
   planMonths,
   rangeWarnings,
+  singleTimeframe,
   strategyKey,
+  strategyOf,
   toRequest,
   validate,
   withAnchor,
   withSource,
+  withStrategy,
   withSymbol,
   type FormState,
 } from './formModel'
@@ -64,15 +68,17 @@ export function NewBacktestDialog({ onClose, datasets, strategies, instruments, 
   const monthly = form.datasetId === MONTHLY
   const dataset = monthly ? undefined : symbolDatasets.find((d) => d.id === form.datasetId)
   const coverage = dataset ? coverageOf(dataset) : monthly ? monthlyCoverage(spans) : null
-  const errors = validate(form, dataset, spans)
+  const strategy = strategyOf(strategies, form.strategyKey)
+  const oneTimeframe = singleTimeframe(strategy)
+  const errors = validate(form, dataset, spans, strategy)
   const valid = Object.keys(errors).length === 0
-  const warnings = dataset && valid ? rangeWarnings(form, dataset) : []
-  const months = monthly && valid ? planMonths(form, spans) : []
+  const warnings = dataset && valid ? rangeWarnings(form, dataset, strategy?.warmup_bars) : []
+  const months = monthly && valid ? planMonths(form, spans, strategy?.warmup_bars) : []
   const ranges = monthlyRanges(spans)
   const holes = holesOf(spans)
   const present = monthsPresent(months, datasets, form.symbol)
   const toFetch = months.length - present.length
-  const request = toRequest(form)
+  const request = toRequest(form, strategy)
   const requestKey = JSON.stringify(request)
   // One command id per distinct request: resending the same form after a network error
   // cannot create a second session, while an edited form is a new command.
@@ -185,7 +191,16 @@ export function NewBacktestDialog({ onClose, datasets, strategies, instruments, 
                 </Field>
                 <Field label="策略" error={errors.strategyKey}>
                   {(control) => (
-                    <select {...control} className={controlClass} value={form.strategyKey} onChange={(e) => set('strategyKey', e.target.value)}>
+                    <select
+                      {...control}
+                      className={controlClass}
+                      value={form.strategyKey}
+                      onChange={(e) => {
+                        const chosen = strategyOf(strategies, e.target.value)
+                        if (chosen) setForm((f) => withStrategy(f, chosen))
+                      }}
+                      data-testid="form-strategy"
+                    >
                       {strategies.map((s) => (
                         <option key={strategyKey(s)} value={strategyKey(s)}>
                           {s.display_name} v{s.version}
@@ -280,7 +295,7 @@ export function NewBacktestDialog({ onClose, datasets, strategies, instruments, 
               </div>
 
               <div className="grid grid-cols-2 gap-3">
-                <Field label="主週期" hint="策略判斷市場結構用的週期。">
+                <Field label={oneTimeframe ? '時間框架' : '主週期'} hint={oneTimeframe ? '策略只看這一個週期的 K 線。' : '策略判斷市場結構用的週期。'}>
                   {(control) => (
                     <select
                       {...control}
@@ -289,27 +304,48 @@ export function NewBacktestDialog({ onClose, datasets, strategies, instruments, 
                       onChange={(e) => setForm((f) => withAnchor(f, e.target.value as Timeframe))}
                       data-testid="form-anchor"
                     >
-                      {TIMEFRAMES.slice(1).map((tf) => (
+                      {anchorOptions(strategy).map((tf) => (
                         <option key={tf}>{tf}</option>
                       ))}
                     </select>
                   )}
                 </Field>
-                <Field label="次週期" hint="確認 CHoCH 用，必須小於主週期。" error={errors.confirm}>
-                  {(control) => (
-                    <select
-                      {...control}
-                      className={cn(controlClass, 'tabular')}
-                      value={form.confirm}
-                      onChange={(e) => set('confirm', e.target.value as Timeframe)}
-                      data-testid="form-confirm"
-                    >
-                      {confirmOptions(form.anchor).map((tf) => (
-                        <option key={tf}>{tf}</option>
-                      ))}
-                    </select>
-                  )}
-                </Field>
+                {oneTimeframe ? null : (
+                  <Field label="次週期" hint="確認 CHoCH 用，必須小於主週期。" error={errors.confirm}>
+                    {(control) => (
+                      <select
+                        {...control}
+                        className={cn(controlClass, 'tabular')}
+                        value={form.confirm}
+                        onChange={(e) => set('confirm', e.target.value as Timeframe)}
+                        data-testid="form-confirm"
+                      >
+                        {confirmOptions(form.anchor).map((tf) => (
+                          <option key={tf}>{tf}</option>
+                        ))}
+                      </select>
+                    )}
+                  </Field>
+                )}
+                {(strategy?.options ?? []).map((option) => (
+                  <Field key={option.name} label={option.label} hint={option.note}>
+                    {(control) => (
+                      <select
+                        {...control}
+                        className={controlClass}
+                        value={form.strategyParams[option.name] ?? option.default}
+                        onChange={(e) => set('strategyParams', { ...form.strategyParams, [option.name]: e.target.value })}
+                        data-testid={`form-option-${option.name}`}
+                      >
+                        {option.choices.map((choice) => (
+                          <option key={choice.value} value={choice.value}>
+                            {choice.label}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </Field>
+                ))}
               </div>
 
               {form.mode === 'AUTO' ? (
@@ -378,10 +414,14 @@ export function NewBacktestDialog({ onClose, datasets, strategies, instruments, 
               ))}
               <Note tone="info">
                 這是歷史行情模擬，不會送出任何真實交易。
-                {strategies.find((s) => strategyKey(s) === form.strategyKey)?.status === 'PROVISIONAL'
-                  ? '所選策略為未校準的暫定版本，結果只供研究。'
-                  : ''}
+                {strategy?.status === 'PROVISIONAL' ? '所選策略為未校準的暫定版本，結果只供研究。' : ''}
               </Note>
+              {strategy && !strategy.gives_signals ? (
+                <Note tone="info" testId="form-no-signals">
+                  {strategy.display_name} v{strategy.version} 只在圖上標出結構，不產生訊號。
+                  {form.mode === 'AUTO' ? '自動回測會跑完整段期間並標出結果，但不會有任何交易。' : ''}
+                </Note>
+              ) : null}
               {create.isError ? (
                 <Note tone="error" testId="form-submit-error">
                   建立失敗：{create.error.message}　你的設定都還在，可以直接再試一次。

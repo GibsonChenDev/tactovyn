@@ -16,7 +16,7 @@ import { DISPLAY_TIME_ZONE } from '@/shared/lib/time'
 
 /** Taipei has no daylight saving, so local midnight is a fixed offset from UTC. */
 const DISPLAY_UTC_OFFSET_MS = 8 * 3_600_000
-/** Closed bars the strategy wants before the start date (spec 03 §3.1). */
+/** Closed bars a strategy wants before the start date unless it says otherwise (spec 03 §3.1). */
 export const WARMUP_TARGET_BARS = 100
 /** Used only when the instrument list has no entry for a symbol. */
 const FALLBACK_SL_PIPS = '30'
@@ -34,7 +34,11 @@ export interface FormState {
   startDate: string
   endDate: string
   strategyKey: string // `${id}@${version}`
+  /** The chosen strategy's own options, by name. */
+  strategyParams: Record<string, string>
+  /** The strategy's timeframe; the only one for a one-timeframe strategy. */
   anchor: Timeframe
+  /** Used by two-timeframe strategies only. */
   confirm: Timeframe
   name: string
   initialBalance: string
@@ -85,6 +89,31 @@ export function datasetsFor(datasets: Dataset[], symbol: string): Dataset[] {
 
 export function strategyKey(strategy: Pick<Strategy, 'id' | 'version'>): string {
   return `${strategy.id}@${strategy.version}`
+}
+
+export function strategyOf(strategies: Strategy[], key: string): Strategy | undefined {
+  return strategies.find((strategy) => strategyKey(strategy) === key)
+}
+
+/** Whether the strategy reads one timeframe only (no confirmation timeframe to choose). */
+export function singleTimeframe(strategy: Pick<Strategy, 'timeframe_count'> | undefined): boolean {
+  return strategy?.timeframe_count === 1
+}
+
+/** Timeframes a strategy can run on. With a confirmation timeframe the smallest is left for it. */
+export function anchorOptions(strategy: Pick<Strategy, 'timeframe_count'> | undefined): Timeframe[] {
+  return singleTimeframe(strategy) ? [...TIMEFRAMES] : TIMEFRAMES.slice(1)
+}
+
+function defaultParams(strategy: Pick<Strategy, 'options'> | undefined): Record<string, string> {
+  return Object.fromEntries((strategy?.options ?? []).map((option) => [option.name, option.default]))
+}
+
+/** Choosing a strategy: its options start at their defaults and the timeframes fit it. */
+export function withStrategy(form: FormState, strategy: Strategy): FormState {
+  const next = { ...form, strategyKey: strategyKey(strategy), strategyParams: defaultParams(strategy) }
+  if (singleTimeframe(strategy)) return next
+  return withAnchor(next, anchorOptions(strategy).includes(form.anchor) ? form.anchor : '1H')
 }
 
 /** Timeframes that may confirm `anchor`: strictly smaller ones. */
@@ -156,6 +185,7 @@ export function initialForm(
     symbol: instrument.symbol,
     ...sourceFor(datasets, instrument, monthly),
     strategyKey: strategy ? strategyKey(strategy) : '',
+    strategyParams: defaultParams(strategy),
     anchor: '1H',
     confirm: '30m',
     name: '',
@@ -180,6 +210,7 @@ export function formFromSession(session: BacktestSession, instruments: Instrumen
     startDate: config.start_date,
     endDate: config.end_date,
     strategyKey: `${config.strategy_id}@${config.strategy_version}`,
+    strategyParams: { ...(config.strategy_params ?? {}) },
     anchor: config.anchor_timeframe as Timeframe,
     confirm: config.confirm_timeframe as Timeframe,
     name: '',
@@ -244,7 +275,12 @@ function monthlyDateError(label: string, date: string, symbol: string, ranges: C
   return `${symbol} 在 ${addDays(before.last, 1)} 至 ${addDays(ranges[after]!.first, -1)} 沒有資料，${label}請選在這段期間以外。`
 }
 
-export function validate(form: FormState, dataset: Dataset | undefined, spans: MonthSpan[] = []): FormErrors {
+export function validate(
+  form: FormState,
+  dataset: Dataset | undefined,
+  spans: MonthSpan[] = [],
+  strategy?: Strategy,
+): FormErrors {
   const errors: FormErrors = {}
   if (!dataset && form.datasetId !== MONTHLY) {
     errors.datasetId = '找不到這份行情資料。'
@@ -271,7 +307,8 @@ export function validate(form: FormState, dataset: Dataset | undefined, spans: M
     else if (form.startDate && form.endDate < form.startDate) errors.endDate = '迄日不能早於起日。'
   }
   if (!form.strategyKey) errors.strategyKey = '請選擇策略。'
-  if (!confirmOptions(form.anchor).includes(form.confirm)) errors.confirm = '次週期必須小於主週期。'
+  if (!singleTimeframe(strategy) && !confirmOptions(form.anchor).includes(form.confirm))
+    errors.confirm = '次週期必須小於主週期。'
   if (!positive(form.initialBalance)) errors.initialBalance = '請輸入大於 0 的金額。'
   if (!positive(form.riskPct) || Number(form.riskPct) > 100) errors.riskPct = '請輸入 0 到 100 之間的百分比。'
   if (!/^\d+$/.test(form.leverage.trim()) || Number(form.leverage) < 1 || Number(form.leverage) > 2000)
@@ -284,7 +321,7 @@ export function validate(form: FormState, dataset: Dataset | undefined, spans: M
   return errors
 }
 
-export function toRequest(form: FormState): SessionRequest {
+export function toRequest(form: FormState, strategy?: Strategy): SessionRequest {
   const [strategyId = '', strategyVersion = ''] = form.strategyKey.split('@')
   const name = form.name.trim()
   return {
@@ -296,7 +333,8 @@ export function toRequest(form: FormState): SessionRequest {
     strategy_id: strategyId,
     strategy_version: strategyVersion,
     anchor_timeframe: form.anchor,
-    confirm_timeframe: form.confirm,
+    confirm_timeframe: singleTimeframe(strategy) ? form.anchor : form.confirm,
+    ...(Object.keys(form.strategyParams).length ? { strategy_params: form.strategyParams } : {}),
     account: {
       initial_balance: form.initialBalance.trim(),
       risk_pct: form.riskPct.trim(),
@@ -329,16 +367,16 @@ export interface RangeWarning {
  * Things worth knowing before creating the session. They never block it. The warm-up check is
  * an estimate (markets are closed on weekends); the server reports the exact count afterwards.
  */
-export function rangeWarnings(form: FormState, dataset: Dataset): RangeWarning[] {
+export function rangeWarnings(form: FormState, dataset: Dataset, warmupBars = WARMUP_TARGET_BARS): RangeWarning[] {
   if (!form.startDate || !form.endDate || form.endDate < form.startDate) return []
   const warnings: RangeWarning[] = []
   const { start, endExclusive } = rangeUtcMs(form.startDate, form.endDate)
   const tradingShare = 5 / 7
   const historyMs = (start - dataset.first_tick_utc_ms) * tradingShare
-  if (historyMs / TIMEFRAME_MS[form.anchor] < WARMUP_TARGET_BARS) {
+  if (historyMs / TIMEFRAME_MS[form.anchor] < warmupBars) {
     warnings.push({
       code: 'WARMUP_MAY_BE_SHORT',
-      message: `起日之前的歷史可能不足 ${WARMUP_TARGET_BARS} 根 ${form.anchor} K 線，策略會較晚才開始判斷。把起日往後移可以避免。`,
+      message: `起日之前的歷史可能不足 ${warmupBars} 根 ${form.anchor} K 線，策略會較晚才開始判斷。把起日往後移可以避免。`,
     })
   }
   const gaps = dataset.gaps.filter(
@@ -358,13 +396,13 @@ const utcMonth = (utcMs: number): string => new Date(utcMs).toISOString().slice(
 /**
  * The UTC months a backtest on Exness months reads: its warm-up, then its period. The same rule
  * as the server's `plan_months`; the server's answer is the one that counts. `spans` are the
- * months Exness has for the symbol.
+ * months Exness has for the symbol; `warmupBars` is what the chosen strategy reads before the start.
  */
-export function planMonths(form: FormState, spans: MonthSpan[]): string[] {
+export function planMonths(form: FormState, spans: MonthSpan[], warmupBars = WARMUP_TARGET_BARS): string[] {
   if (!form.startDate || !form.endDate || form.endDate < form.startDate) return []
   const { start, endExclusive } = rangeUtcMs(form.startDate, form.endDate)
   const anchor = TIMEFRAME_MS[form.anchor]
-  const span = (form.anchor === '1W' ? WARMUP_TARGET_BARS * anchor : (WARMUP_TARGET_BARS * anchor * 7) / 5) + 4 * 86_400_000
+  const span = (form.anchor === '1W' ? warmupBars * anchor : (warmupBars * anchor * 7) / 5) + 4 * 86_400_000
   const startMonth = utcMonth(start)
   // The warm-up stops where the span that holds the start begins: nothing lies before it.
   const firstAvailable = spans.find((s) => s.first <= startMonth && startMonth <= s.last)?.first

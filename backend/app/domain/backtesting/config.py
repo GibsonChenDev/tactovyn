@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, model_validator
 
 from app.domain.market.timeframe import Timeframe
+from app.domain.strategy.registry import get_strategy
 
 DecimalStr = Annotated[Decimal, PlainSerializer(lambda v: format(v, "f"), return_type=str)]
 
@@ -69,8 +70,13 @@ class SessionRequest(_Frozen):
     display_time_zone: str = "Asia/Taipei"
     strategy_id: str
     strategy_version: str
+    #: The strategy's timeframe. A one-timeframe strategy uses only this one.
     anchor_timeframe: Timeframe = Timeframe.H1
+    #: Read by two-timeframe strategies only; ignored for the others.
     confirm_timeframe: Timeframe = Timeframe.M30
+    #: Choices for the strategy's own options (``StrategyDescriptor.options``). Left-out
+    #: options take their defaults.
+    strategy_params: dict[str, str] | None = None
     account: AccountConfig = AccountConfig()
     execution: ExecutionPolicy | None = None
     name: str | None = Field(default=None, max_length=80)
@@ -79,7 +85,9 @@ class SessionRequest(_Frozen):
     def _check(self) -> SessionRequest:
         if self.end_date < self.start_date:
             raise ValueError("end_date must not be before start_date")
-        if self.confirm_timeframe.rank >= self.anchor_timeframe.rank:
+        strategy = get_strategy(self.strategy_id, self.strategy_version)
+        one_timeframe = strategy is not None and strategy.timeframe_count == 1
+        if not one_timeframe and self.confirm_timeframe.rank >= self.anchor_timeframe.rank:
             raise ValueError("confirm_timeframe must be smaller than anchor_timeframe")
         try:
             ZoneInfo(self.display_time_zone)
@@ -97,7 +105,7 @@ class DatasetPart(_Frozen):
 
 #: Fields added after sessions were first stored. Left out of the hash while unset, so the
 #: hash of an older session's configuration does not change.
-_LATER_FIELDS = ("dataset_parts",)
+_LATER_FIELDS = ("dataset_parts", "strategy_params")
 
 
 class SessionConfig(_Frozen):
@@ -122,12 +130,15 @@ class SessionConfig(_Frozen):
     strategy_id: str
     strategy_version: str
     strategy_status: str
+    #: The strategy's timeframe; for a one-timeframe strategy both are the same.
     anchor_timeframe: Timeframe
     confirm_timeframe: Timeframe
     account: AccountConfig
     execution: ExecutionPolicy
     #: For a session on monthly datasets: each month and its fingerprint, oldest first.
     dataset_parts: list[DatasetPart] | None = None
+    #: The strategy's options as chosen, defaults filled in. None when it has none.
+    strategy_params: dict[str, str] | None = None
 
     @property
     def data_ready(self) -> bool:

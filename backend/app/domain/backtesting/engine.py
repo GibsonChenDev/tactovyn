@@ -429,6 +429,7 @@ class Engine:
         sl_points: int | None,
         rr: Fraction,
         signal_id: str,
+        tp_points: int | None = None,
     ) -> Order:
         """Accept a market order placed by an execution policy for a strategy signal.
 
@@ -439,6 +440,20 @@ class Engine:
         """
         if (stop_distance_points is None) == (sl_points is None):
             raise ValueError("give either a stop distance or an absolute stop")
+        if tp_points is not None:
+            # The strategy named both prices: they are absolute and do not follow the fill.
+            if sl_points is None:
+                raise ValueError("an absolute target needs an absolute stop")
+            return self.submit_order(
+                at_ms=at_ms,
+                side=side,
+                type="MARKET",
+                limit_points=None,
+                sl_points=sl_points,
+                tp_points=tp_points,
+                source="AUTO",
+                signal_id=signal_id,
+            )
         quote = self.account.last_quote
         if quote is None:
             raise OrderRejected("NO_QUOTE", "還沒有任何報價，請先讓回放前進。")

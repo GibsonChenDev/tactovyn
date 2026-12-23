@@ -39,6 +39,8 @@ class Intent:
     #: Structure stop: this absolute price.
     sl_points: int | None
     rr: Fraction
+    #: Set when the strategy names its own target: this absolute price, and ``rr`` is unused.
+    tp_points: int | None = None
 
 
 def pips_to_points(pips: Decimal, spec: InstrumentSpec) -> Fraction:
@@ -62,6 +64,16 @@ def intent_for(signal: StrategyEvent, policy: ExecutionPolicy, spec: InstrumentS
         raise ValueError("only SIGNAL_READY events become orders")
     side: Side = "BUY" if signal.direction == "LONG" else "SELL"
     rr = Fraction(policy.tp_rr)
+    if signal.details.get("levels") == "OWN":
+        # The strategy's rules fix the stop and the target; the session policy has no say.
+        return Intent(
+            signal.event_id,
+            side,
+            None,
+            signal.price_levels["sl"],
+            rr,
+            signal.price_levels["tp"],
+        )
     if policy.sl_mode == "FIXED_PIPS":
         check_policy(policy, spec)
         assert policy.sl_pips is not None

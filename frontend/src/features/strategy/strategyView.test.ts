@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { StrategyEvent, StrategyState } from '@/shared/api/client'
+import { buildBreakRows } from './breakRows'
 import { buildSetupRows, countSignals } from './setupRows'
 import { buildStructureLayer } from './structureLayer'
 import { mergeStep } from './useStrategyState'
@@ -113,7 +114,61 @@ describe('structure layer', () => {
   })
 
   it('is empty before the strategy state has loaded', () => {
-    expect(buildStructureLayer(undefined, '1H')).toEqual({ swings: [], levels: [], signals: [] })
+    expect(buildStructureLayer(undefined, '1H')).toEqual({ swings: [], legs: [], levels: [], signals: [] })
+  })
+
+  it('draws no legs between swings that do not name the swing before them', () => {
+    expect(buildStructureLayer(state(EVENTS), '1H').legs).toEqual([])
+  })
+})
+
+describe('swing legs', () => {
+  // Alternating swings, each naming the one it follows.
+  const low = swing('LOW', 2 * H, '1.08000')
+  const high = swing('HIGH', 6 * H, '1.09000')
+  const lower = swing('LOW', 9 * H, '1.08400')
+  const LEGS: StrategyEvent[] = [
+    event({ id: 'SW-1H-L-2', type: 'SWING_CONFIRMED', detected_at_utc_ms: 4 * H, swings: { swing: low } }),
+    event({ id: 'SW-1H-H-6', type: 'SWING_CONFIRMED', detected_at_utc_ms: 8 * H, swings: { swing: high, previous: low } }),
+    event({ id: 'SW-1H-L-9', type: 'SWING_CONFIRMED', detected_at_utc_ms: 12 * H, swings: { swing: lower, previous: high } }),
+  ]
+  const pending = { timeframe: '1H', kind: 'HIGH' as const, time_utc_ms: 14 * H, price: '1.08900' }
+  const single = { anchor_timeframe: '1H', confirm_timeframe: '1H' }
+
+  it('joins each swing to the one before it', () => {
+    const layer = buildStructureLayer(state(LEGS, single), '1H')
+    expect(layer.swings.map((s) => s.kind)).toEqual(['LOW', 'HIGH', 'LOW'])
+    expect(layer.legs).toEqual([
+      { id: 'leg-SW-1H-H-6', fromTimestamp: 2 * H, fromPrice: 1.08, toTimestamp: 6 * H, toPrice: 1.09, pending: false },
+      { id: 'leg-SW-1H-L-9', fromTimestamp: 6 * H, fromPrice: 1.09, toTimestamp: 9 * H, toPrice: 1.084, pending: false },
+    ])
+  })
+
+  it('adds the leg in progress, marked as not confirmed', () => {
+    const layer = buildStructureLayer(state(LEGS, { ...single, pending_swings: [pending] }), '1H')
+    expect(layer.legs.at(-1)).toEqual({
+      id: 'leg-pending-1H',
+      fromTimestamp: 9 * H,
+      fromPrice: 1.084,
+      toTimestamp: 14 * H,
+      toPrice: 1.089,
+      pending: true,
+    })
+    // The extreme being followed is not a swing: it gets no mark of its own.
+    expect(layer.swings).toHaveLength(3)
+  })
+
+  it('draws nothing of it on another timeframe or before any swing is confirmed', () => {
+    expect(buildStructureLayer(state(LEGS, { ...single, pending_swings: [pending] }), '15m').legs).toEqual([])
+    expect(buildStructureLayer(state([], { ...single, pending_swings: [pending] }), '1H').legs).toEqual([])
+  })
+
+  it('a replay step replaces the leg in progress with the one known at the new position', () => {
+    const known = state(LEGS.slice(0, 2), { ...single, cursor_utc_ms: 8 * H, pending_swings: [{ ...pending, kind: 'LOW', time_utc_ms: 7 * H }] })
+    const step = state(LEGS.slice(2), { ...single, cursor_utc_ms: 15 * H, pending_swings: [pending] })
+    const merged = mergeStep(known, step)
+    expect(merged?.pending_swings).toEqual([pending])
+    expect(buildStructureLayer(merged, '1H').legs.map((leg) => leg.id)).toEqual(['leg-SW-1H-H-6', 'leg-SW-1H-L-9', 'leg-pending-1H'])
   })
 })
 
@@ -146,5 +201,60 @@ describe('merging a replay step', () => {
     const known = state(EVENTS, { cursor_utc_ms: 50 * H })
     expect(mergeStep(known, state([], { cursor_utc_ms: 20 * H }))).toBe(known)
     expect(mergeStep(undefined, state(EVENTS))).toBeUndefined()
+  })
+})
+
+describe('swing labels and broken structure levels', () => {
+  // A label on each compared swing, and a break that names its level.
+  const firstLow = swing('LOW', 2 * H, '1.08000')
+  const firstHigh = swing('HIGH', 6 * H, '1.09000')
+  const higherLow = swing('LOW', 9 * H, '1.08400')
+  const STRUCTURE: StrategyEvent[] = [
+    event({ id: 'SW-1H-L-2', type: 'SWING_CONFIRMED', detected_at_utc_ms: 4 * H, swings: { swing: firstLow }, details: { label: null } }),
+    event({ id: 'SW-1H-H-6', type: 'SWING_CONFIRMED', detected_at_utc_ms: 8 * H, swings: { swing: firstHigh, previous: firstLow }, details: { label: null } }),
+    event({
+      id: 'SW-1H-L-9',
+      type: 'SWING_CONFIRMED',
+      detected_at_utc_ms: 12 * H,
+      swings: { swing: higherLow, previous: firstHigh, compared_to: firstLow },
+      details: { label: 'HL' },
+    }),
+    event({
+      id: 'CH-1H-L-9',
+      type: 'STRUCTURE_BREAK',
+      event_time_utc_ms: 19 * H,
+      detected_at_utc_ms: 20 * H,
+      direction: 'SHORT',
+      swings: { level: higherLow },
+      levels: { level: '1.08400', close: '1.08310' },
+      details: { kind: 'CHOCH', label: 'HL' },
+    }),
+  ]
+  const single = { anchor_timeframe: '1H', confirm_timeframe: '1H', gives_signals: false }
+
+  it('writes the label on the swings that have one', () => {
+    const layer = buildStructureLayer(state(STRUCTURE, single), '1H')
+    expect(layer.swings.map((s) => s.label)).toEqual([undefined, undefined, 'HL'])
+    // A strategy that does not label its swings draws them as before.
+    expect(buildStructureLayer(state(EVENTS), '1H').swings.every((s) => s.label === undefined)).toBe(true)
+  })
+
+  it('draws a broken level from its swing to the bar that closed through it', () => {
+    const layer = buildStructureLayer(state(STRUCTURE, single), '1H')
+    expect(layer.levels).toEqual([
+      { id: 'level-CH-1H-L-9', fromTimestamp: 9 * H, toTimestamp: 20 * H, price: 1.084, label: 'CHoCH', labelSide: 'below', direction: 'SHORT', faded: false },
+    ])
+    // Like swings, it belongs to its timeframe.
+    expect(buildStructureLayer(state(STRUCTURE, single), '15m').levels).toEqual([])
+  })
+
+  it('lists the breaks, and they are not setups or signals', () => {
+    expect(buildBreakRows(state(STRUCTURE, single))).toEqual([
+      { id: 'CH-1H-L-9', kind: 'CHoCH', atUtcMs: 20 * H, direction: 'SHORT', levelLabel: 'HL', level: '1.08400', levelAtUtcMs: 9 * H, close: '1.08310' },
+    ])
+    expect(buildSetupRows(state(STRUCTURE, single))).toEqual([])
+    expect(countSignals(state(STRUCTURE, single))).toBe(0)
+    expect(buildBreakRows(state(EVENTS))).toEqual([])
+    expect(buildBreakRows(undefined)).toEqual([])
   })
 })

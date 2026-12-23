@@ -30,6 +30,18 @@ export function strategyLabel(
   return `${known?.display_name ?? config.strategy_id} v${config.strategy_version}`
 }
 
+type Timeframes = { anchor_timeframe: string; confirm_timeframe: string }
+
+/** A one-timeframe strategy stores the same timeframe twice (a second one must be smaller). */
+export function isSingleTimeframe(config: Timeframes): boolean {
+  return config.anchor_timeframe === config.confirm_timeframe
+}
+
+/** "1H／30m", or just "1H" for a one-timeframe strategy. */
+export function timeframesLabel(config: Timeframes): string {
+  return isSingleTimeframe(config) ? config.anchor_timeframe : `${config.anchor_timeframe}／${config.confirm_timeframe}`
+}
+
 const ROLE_LABEL: Record<string, string> = { anchor: '主週期', confirm: '次週期' }
 
 /** Plain-language text for a data notice attached to a session. */

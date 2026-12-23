@@ -16,6 +16,9 @@ EventType = Literal[
     "SIGNAL_READY",
     "SETUP_EXPIRED",
     "SETUP_SUPERSEDED",
+    # A close through a level of the structure itself, outside any setup. What kind of
+    # break it is (e.g. a change of character) is in ``details["kind"]``.
+    "STRUCTURE_BREAK",
 ]
 
 

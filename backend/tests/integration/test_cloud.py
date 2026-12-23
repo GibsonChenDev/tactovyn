@@ -530,6 +530,35 @@ def test_a_malformed_or_inconsistent_package_is_refused(
     )  # the same upload from another site's page
 
 
+def test_a_package_from_an_older_desktop_program_is_still_accepted(
+    desktop: TestClient, cloud: TestClient, uploaded: tuple[dict[str, Any], str]
+) -> None:
+    """Fields added to the package later have defaults that describe the older programs."""
+    session, report_id = uploaded
+    with desktop.app.state.session_factory() as db:  # type: ignore[attr-defined]
+        from app.api import cloud_package
+        from app.api.deps import ensure_local_user
+
+        store = desktop.app.state.market_store  # type: ignore[attr-defined]
+        older = cloud_package.build(db, store, ensure_local_user(db), session["id"]).model_dump(
+            mode="json"
+        )
+    for name in ("pending_swings", "gives_signals"):
+        del older["strategy"][name]
+    for described in older["strategies"]:
+        for name in ("timeframe_count", "options", "warmup_bars", "gives_signals"):
+            del described[name]
+    del older["report"]["session"]["config"]["strategy_params"]
+
+    visitor = browser(cloud, INVESTOR)
+    assert visitor.post("/api/v1/cloud/reports", json=older, headers=HEADERS).status_code == 200
+    state = visitor.get(f"/api/v1/sessions/{report_id}/strategy").json()
+    assert (state["pending_swings"], state["gives_signals"]) == ([], True)
+    context = visitor.get(f"/api/v1/cloud/reports/{report_id}/context").json()
+    mtf = next(s for s in context["strategies"] if s["id"] == "mtf_structure_choch")
+    assert (mtf["timeframe_count"], mtf["options"], mtf["warmup_bars"]) == (2, [], 100)
+
+
 # ---------------------------------------------------------------- command line
 
 

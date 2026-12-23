@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from app.api.deps import FetcherDep, StoreDep
 from app.api.schemas import DatasetOut, InstrumentOut
 from app.domain.market.instrument import SUPPORTED_SYMBOLS, list_instruments
-from app.domain.strategy.registry import list_strategies
+from app.domain.strategy.registry import DEFAULT_WARMUP_BARS, list_strategies
 
 router = APIRouter(prefix="/api/v1")
 
@@ -24,6 +24,19 @@ class StrategyParameterOut(BaseModel):
     note: str
 
 
+class OptionChoiceOut(BaseModel):
+    value: str
+    label: str
+
+
+class StrategyOptionOut(BaseModel):
+    name: str
+    label: str
+    choices: list[OptionChoiceOut]
+    default: str
+    note: str
+
+
 class StrategyOut(BaseModel):
     id: str
     version: str
@@ -35,6 +48,18 @@ class StrategyOut(BaseModel):
     rules: list[RuleSectionOut]
     parameters: list[StrategyParameterOut]
     engine_ready: bool
+    # The defaults below describe every strategy released before these fields existed, so a
+    # report uploaded by an older desktop program still reads.
+    #: 2: an anchor and a smaller confirmation timeframe. 1: one timeframe only.
+    timeframe_count: int = 2
+    #: What the user chooses for this strategy when creating a backtest.
+    options: list[StrategyOptionOut] = []
+    #: Closed bars of each timeframe read before the start date.
+    warmup_bars: int = DEFAULT_WARMUP_BARS
+    #: False when this version only marks structure and never gives a signal.
+    gives_signals: bool = True
+    #: True when its signals carry their own stop and target.
+    own_levels: bool = False
 
 
 @router.get("/instruments")
@@ -66,6 +91,20 @@ def strategies() -> list[StrategyOut]:
                 StrategyParameterOut(name=p.name, value=p.value, note=p.note) for p in s.parameters
             ],
             engine_ready=s.engine_ready,
+            timeframe_count=s.timeframe_count,
+            options=[
+                StrategyOptionOut(
+                    name=o.name,
+                    label=o.label,
+                    choices=[OptionChoiceOut(value=c.value, label=c.label) for c in o.choices],
+                    default=o.default,
+                    note=o.note,
+                )
+                for o in s.options
+            ],
+            warmup_bars=s.warmup_bars,
+            gives_signals=s.gives_signals,
+            own_levels=s.own_levels,
         )
         for s in list_strategies()
     ]

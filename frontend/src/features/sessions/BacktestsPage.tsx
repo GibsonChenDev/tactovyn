@@ -13,7 +13,7 @@ import { controlClass } from '@/shared/ui/controlClass'
 import { IconButton } from '@/shared/ui/IconButton'
 import { PageState } from '@/shared/ui/PageState'
 import { formFromSession, initialForm, type FormState } from './formModel'
-import { MODE_LABEL, stateLabel, strategyLabel } from './labels'
+import { MODE_LABEL, stateLabel, strategyLabel, timeframesLabel } from './labels'
 import { NewBacktestDialog } from './NewBacktestDialog'
 import { anyPending, dataBadge, dataProgress } from './dataView'
 import { DATA_DOWNLOAD_KEY } from '@/features/settings/downloadView'
@@ -229,8 +229,8 @@ export function BacktestsPage() {
                         </Link>
                         <div className="mt-0.5 flex items-center gap-1.5 text-xs text-faint">
                           <span className="truncate">
-                            {strategyLabel(session.config, strategies.data)} · {session.config.anchor_timeframe}／
-                            {session.config.confirm_timeframe} · 建立於 {formatDateTime(session.created_at)}
+                            {strategyLabel(session.config, strategies.data)} · {timeframesLabel(session.config)} · 建立於{' '}
+                            {formatDateTime(session.created_at)}
                           </span>
                           {session.config.strategy_status === 'PROVISIONAL' ? (
                             <ProvisionalBadge className="h-[18px] border-0 bg-transparent px-0" />

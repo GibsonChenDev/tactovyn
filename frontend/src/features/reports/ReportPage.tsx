@@ -5,7 +5,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useIsCloud } from '@/app/appInfo'
 import { policyText } from '@/features/auto/policyText'
 import { uploadStatusText } from '@/features/cloud/cloudView'
-import { MODE_LABEL, strategyLabel } from '@/features/sessions/labels'
+import { MODE_LABEL, strategyLabel, timeframesLabel } from '@/features/sessions/labels'
 import { SignalsTab } from '@/features/strategy/SignalsTab'
 import { useStrategyState } from '@/features/strategy/useStrategyState'
 import { formatSigned, formatSignedMoney, pnlClass } from '@/features/trading/format'
@@ -98,7 +98,7 @@ function ReportView({ report, cloud }: { report: Report; cloud: boolean }) {
                 {config.start_date} – {config.end_date}
               </span>
               <span className="tabular text-muted">
-                {strategyLabel(config, strategies)} · {config.anchor_timeframe}／{config.confirm_timeframe}
+                {strategyLabel(config, strategies)} · {timeframesLabel(config)}
               </span>
               {config.strategy_status === 'PROVISIONAL' ? <ProvisionalBadge /> : null}
               {dataset ? <DataBadge dataset={dataset} /> : null}

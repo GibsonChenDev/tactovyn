@@ -23,6 +23,8 @@ interface ChartPaneProps {
   onTimeframeChange: (timeframe: Timeframe) => void
   /** Timeframe the strategy uses for this role, fixed when the session was created. */
   strategyTimeframe: Timeframe
+  /** The strategy reads one timeframe only, so both charts start on it and neither is "secondary". */
+  singleTimeframe: boolean
   hidden: boolean
   /** In narrow layouts only one chart fits; maximise is then implied and not offered. */
   canMaximize: boolean
@@ -31,7 +33,8 @@ interface ChartPaneProps {
 }
 
 export function ChartPane(props: ChartPaneProps) {
-  const { chartId, sessionId, cursorUtcMs, instrument, timeframe, onTimeframeChange, strategyTimeframe, hidden, canMaximize, tradeLayer, structureLayer } = props
+  const { chartId, sessionId, cursorUtcMs, instrument, timeframe, onTimeframeChange, strategyTimeframe, singleTimeframe, hidden, canMaximize, tradeLayer, structureLayer } = props
+  const role = singleTimeframe ? '週期' : ROLE[chartId]
   const london = useWorkspace((s) => s.london)
   const newyork = useWorkspace((s) => s.newyork)
   const syncCrosshair = useWorkspace((s) => s.syncCrosshair)
@@ -48,13 +51,13 @@ export function ChartPane(props: ChartPaneProps) {
     >
       <header className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-2">
         <span className="text-[13px] font-semibold text-text">{instrument.symbol}</span>
-        <Tooltip label={`策略的${ROLE[chartId]}固定為 ${strategyTimeframe}，建立回測時決定。切換下方週期只改變查看的圖表。`}>
+        <Tooltip label={`策略的${role}固定為 ${strategyTimeframe}，建立回測時決定。切換下方週期只改變查看的圖表。`}>
           <span
             tabIndex={0}
             data-testid={`strategy-tf-${chartId}`}
             className="tabular hidden shrink-0 rounded-sm bg-elevated px-1.5 py-px text-[11px] whitespace-nowrap text-muted @[520px]:inline"
           >
-            策略{ROLE[chartId]} {strategyTimeframe}
+            策略{role} {strategyTimeframe}
           </span>
         </Tooltip>
         <div role="radiogroup" aria-label="查看的 K 線週期" className="ml-1 flex items-center">
@@ -64,7 +67,7 @@ export function ChartPane(props: ChartPaneProps) {
               type="button"
               role="radio"
               aria-checked={tf === timeframe}
-              aria-label={tf === strategyTimeframe ? `${tf}（策略${ROLE[chartId]}）` : tf}
+              aria-label={tf === strategyTimeframe ? `${tf}（策略${role}）` : tf}
               onClick={() => onTimeframeChange(tf)}
               data-testid={`tf-${chartId}-${tf}`}
               className={cn(

@@ -42,6 +42,7 @@ def place(e, intent):  # type: ignore[no-untyped-def]
         sl_points=intent.sl_points,
         rr=intent.rr,
         signal_id=intent.signal_id,
+        tp_points=intent.tp_points,
     )
 
 
@@ -187,3 +188,62 @@ def test_exactly_one_of_the_two_stops_must_be_given() -> None:
                 rr=Fraction(2),
                 signal_id="x",
             )
+
+
+def own_levels(direction: str, sl: int, tp: int) -> StrategyEvent:
+    event = signal(direction)
+    return StrategyEvent(
+        event_id=event.event_id,
+        type="SIGNAL_READY",
+        timeframe="15m",
+        event_time_utc_ms=0,
+        detected_at_utc_ms=0,
+        direction=event.direction,
+        price_levels={"level": 110_000, "close": 110_010, "sl_reference": sl, "sl": sl, "tp": tp},
+        details={"levels": "OWN"},
+    )
+
+
+def test_a_strategy_that_names_its_own_levels_gets_exactly_those() -> None:
+    e = engine()
+    quote(e, 109_990, 110_000)
+    # The session policy says 30 pips and 2R; the signal's own prices win.
+    intent = intent_for(own_levels("LONG", 109_800, 110_450), FIXED_30, EUR)
+    assert (intent.side, intent.stop_distance_points) == ("BUY", None)
+    assert (intent.sl_points, intent.tp_points) == (109_800, 110_450)
+    order = place(e, intent)
+    assert order.bracket is None and order.source == "AUTO"
+    assert order.lot_steps == 150  # 300 USD over the 200 points known at submission
+    feed(e, [(110_020, 110_033)])
+    (trade,) = e.open_trades()
+    # Neither price follows the fill.
+    assert (trade.entry_points, trade.sl_points, trade.tp_points) == (110_033, 109_800, 110_450)
+
+
+def test_own_levels_short_and_levels_the_quote_has_passed_are_refused() -> None:
+    e = engine()
+    quote(e, 109_990, 110_000)
+    short = intent_for(own_levels("SHORT", 110_200, 109_500), FIXED_30, EUR)
+    assert (short.side, short.sl_points, short.tp_points) == ("SELL", 110_200, 109_500)
+    place(e, short)
+    feed(e, [(109_980, 109_990)])
+    (trade,) = e.open_trades()
+    assert (trade.sl_points, trade.tp_points) == (110_200, 109_500)
+    # The quote is already at the target: no order.
+    with pytest.raises(OrderRejected):
+        place(e, intent_for(own_levels("LONG", 109_800, 109_985), FIXED_30, EUR))
+
+
+def test_an_absolute_target_needs_an_absolute_stop() -> None:
+    e = engine()
+    quote(e, 109_990, 110_000)
+    with pytest.raises(ValueError):
+        e.submit_signal_order(
+            at_ms=0,
+            side="BUY",
+            stop_distance_points=300,
+            sl_points=None,
+            rr=Fraction(2),
+            signal_id="x",
+            tp_points=110_500,
+        )

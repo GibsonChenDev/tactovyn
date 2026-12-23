@@ -26,6 +26,15 @@ class SwingOut(BaseModel):
     confirmed_at_utc_ms: int
 
 
+class PendingSwingOut(BaseModel):
+    """An extreme the strategy is following that is not a swing yet: it can still move."""
+
+    timeframe: str
+    kind: str
+    time_utc_ms: int
+    price: str
+
+
 class StrategyEventOut(BaseModel):
     id: str
     type: str
@@ -59,6 +68,11 @@ class StrategyOut(BaseModel):
     #: True until both timeframes have the two highs and two lows the rules compare.
     warming_up: bool
     waiting_setups: list[WaitingSetupOut]
+    #: As of ``cursor_utc_ms``. Shown as provisional; never part of ``events``.
+    #: Empty in reports uploaded before strategies reported it.
+    pending_swings: list[PendingSwingOut] = []
+    #: False when this version only marks structure and never gives a signal.
+    gives_signals: bool = True
     events: list[StrategyEventOut]
 
 
@@ -100,9 +114,19 @@ def strategy_out(view: strategy.StrategyView) -> StrategyOut:
         confirm_timeframe=config.confirm_timeframe.value,
         cursor_utc_ms=view.session.cursor_utc_ms,
         warming_up=view.warming_up,
+        gives_signals=view.gives_signals,
         waiting_setups=[
             WaitingSetupOut(**{**setup, "level": str(spec.points_to_price(setup["level"]))})
             for setup in view.waiting_setups
+        ],
+        pending_swings=[
+            PendingSwingOut(
+                timeframe=pending.timeframe,
+                kind=pending.kind,
+                time_utc_ms=pending.time_utc_ms,
+                price=str(spec.points_to_price(pending.price)),
+            )
+            for pending in view.pending_swings
         ],
         events=[event_out(row, spec) for row in view.events],
     )

@@ -234,13 +234,18 @@ test('an unknown or foreign session id says so and offers the way back', async (
 
 test('strategy page states the provisional status, the original wording and the rules', async ({ page }) => {
   await page.goto('/strategy')
-  const card = page.getByTestId('strategy-card')
-  await expect(card.getByRole('heading', { name: 'MTF Structure CHoCH' })).toBeVisible()
+  await expect(page.getByTestId('strategy-card')).toHaveCount(2)
+  const card = page.getByTestId('strategy-card').filter({ has: page.getByRole('heading', { name: 'MTF Structure CHoCH' }) })
   await expect(card.getByTestId('provisional-badge')).toBeVisible()
   await expect(card).toContainText('底底高，突破前低，突破前高')
   await expect(card).toContainText('做多候選')
   await expect(card).toContainText('做空候選')
   await expect(card.getByTestId('strategy-not-ready')).toHaveCount(0) // the detection runs since M4
+  const smc = page.getByTestId('strategy-card').filter({ has: page.getByRole('heading', { name: 'SMC_v1', exact: true }) })
+  await expect(smc.getByTestId('provisional-badge')).toBeVisible()
+  await expect(smc).toContainText('高點與低點必須交替')
+  await expect(smc).toContainText('不預知未來')
+  await expect(smc.getByTestId('strategy-not-ready')).toHaveCount(0)
   await page.screenshot({ path: `${SHOTS}/strategy-1440x900-dark.png`, fullPage: true })
 })
 

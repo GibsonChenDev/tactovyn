@@ -26,7 +26,12 @@ from app.domain.backtesting.config import (
 from app.domain.backtesting.policy import PolicyRejected, check_policy
 from app.domain.market.instrument import SUPPORTED_SYMBOLS, get_instrument
 from app.domain.market.timeframe import BAR_CALENDAR_ID, MS_DAY, Timeframe
-from app.domain.strategy.registry import get_strategy
+from app.domain.strategy.registry import (
+    DEFAULT_WARMUP_BARS,
+    InvalidStrategyParams,
+    StrategyDescriptor,
+    get_strategy,
+)
 from app.infrastructure.db.models import AutoJob, BacktestSession, SessionDrawings, User
 from app.infrastructure.marketdata.exness import archive_spans, span_of
 from app.infrastructure.marketdata.manifest import DatasetManifest
@@ -49,10 +54,9 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-# Spec 03 §3.1: up to 100 closed bars of each timeframe are read before the start.
-WARMUP_TARGET_BARS = 100
 #: Months before the start month fetched for warm-up, at most. A 1D anchor needs about
-#: five; a 1W anchor would need two years and gets six months (the notice says so).
+#: five for 100 bars; a 1W anchor would need two years and gets six months (the notice
+#: says so).
 MAX_WARMUP_MONTHS = 6
 MAX_DRAWINGS = 500
 
@@ -85,22 +89,50 @@ def spans_text(symbol: str, today_month: Month) -> str:
     )
 
 
-def warmup_span_ms(anchor: Timeframe) -> int:
-    """Calendar time that holds about WARMUP_TARGET_BARS closed anchor bars, with a few
-    days to spare for holidays. Markets trade five days in seven; weekly bars do not care."""
-    span = WARMUP_TARGET_BARS * anchor.duration_ms
+def strategy_of(config: SessionConfig) -> StrategyDescriptor | None:
+    return get_strategy(config.strategy_id, config.strategy_version)
+
+
+def warmup_bars(config: SessionConfig) -> int:
+    """Closed bars of each timeframe the session's strategy reads before the start."""
+    strategy = strategy_of(config)
+    return strategy.warmup_bars if strategy else DEFAULT_WARMUP_BARS
+
+
+def gives_signals(config: SessionConfig) -> bool:
+    """False when the session's strategy only marks structure."""
+    strategy = strategy_of(config)
+    return strategy.gives_signals if strategy else True
+
+
+def strategy_timeframes(config: SessionConfig) -> list[tuple[str, Timeframe]]:
+    """The timeframes the session's strategy reads, with the role of each."""
+    strategy = strategy_of(config)
+    if strategy is not None and strategy.timeframe_count == 1:
+        return [("anchor", config.anchor_timeframe)]
+    return [("anchor", config.anchor_timeframe), ("confirm", config.confirm_timeframe)]
+
+
+def warmup_span_ms(anchor: Timeframe, bars: int = DEFAULT_WARMUP_BARS) -> int:
+    """Calendar time that holds about ``bars`` closed anchor bars, with a few days to
+    spare for holidays. Markets trade five days in seven; weekly bars do not care."""
+    span = bars * anchor.duration_ms
     if anchor is not Timeframe.W1:
         span = span * 7 // 5
     return span + 4 * MS_DAY
 
 
 def plan_months(
-    start_utc_ms: int, end_exclusive_utc_ms: int, anchor: Timeframe, first_available: Month
+    start_utc_ms: int,
+    end_exclusive_utc_ms: int,
+    anchor: Timeframe,
+    first_available: Month,
+    warmup: int = DEFAULT_WARMUP_BARS,
 ) -> list[Month]:
     """Every UTC month a backtest reads: its warm-up, then its period."""
     start_month = month_of_utc_ms(start_utc_ms)
     first = max(
-        month_of_utc_ms(start_utc_ms - warmup_span_ms(anchor)),
+        month_of_utc_ms(start_utc_ms - warmup_span_ms(anchor, warmup)),
         add_months(start_month, -MAX_WARMUP_MONTHS),
         first_available,
     )
@@ -125,6 +157,14 @@ def build_config(
     strategy = get_strategy(request.strategy_id, request.strategy_version)
     if strategy is None:
         raise Invalid("找不到這個策略版本。", code="STRATEGY_NOT_FOUND")
+    try:
+        strategy_params = strategy.resolve_params(request.strategy_params)
+    except InvalidStrategyParams as refused:
+        raise Invalid(f"策略設定不正確：{refused}。", code="STRATEGY_PARAMS_INVALID") from None
+    # A one-timeframe strategy has no second timeframe to choose; both are stored alike.
+    confirm_timeframe = (
+        request.anchor_timeframe if strategy.timeframe_count == 1 else request.confirm_timeframe
+    )
     zone = request.display_time_zone
     start_ms, end_exclusive_ms = date_range_utc_ms(request.start_date, request.end_date, zone)
 
@@ -162,7 +202,9 @@ def build_config(
                 code="DATE_OUTSIDE_ARCHIVE",
             )
         # The warm-up stops at the start of the span: there is nothing before it to read.
-        months = plan_months(start_ms, end_exclusive_ms, request.anchor_timeframe, span[0])
+        months = plan_months(
+            start_ms, end_exclusive_ms, request.anchor_timeframe, span[0], strategy.warmup_bars
+        )
         dataset_id = series_id(exness_prefix(request.symbol), months[0], months[-1])
         manifest = store.get_dataset(dataset_id)
         spec_version = get_instrument(request.symbol).version
@@ -191,9 +233,10 @@ def build_config(
         strategy_version=strategy.version,
         strategy_status=strategy.status,
         anchor_timeframe=request.anchor_timeframe,
-        confirm_timeframe=request.confirm_timeframe,
+        confirm_timeframe=confirm_timeframe,
         account=request.account,
         execution=execution,
+        strategy_params=strategy_params,
     )
     if manifest is not None:
         config = _with_data(config, store, manifest)
@@ -488,12 +531,10 @@ def session_notices(session: BacktestSession, store: MarketDataStore) -> list[Se
         return [SessionNotice("DATASET_MISSING", {"dataset_id": config.dataset_id})]
     if manifest.content_hash() != config.dataset_content_hash:
         notices.append(SessionNotice("DATASET_CHANGED", {"dataset_id": config.dataset_id}))
-    for role, timeframe in (
-        ("anchor", config.anchor_timeframe),
-        ("confirm", config.confirm_timeframe),
-    ):
+    target = warmup_bars(config)
+    for role, timeframe in strategy_timeframes(config):
         available = store.count_bars_closed_by(config.dataset_id, timeframe, config.start_utc_ms)
-        if available < WARMUP_TARGET_BARS:
+        if available < target:
             notices.append(
                 SessionNotice(
                     "WARMUP_SHORT",
@@ -501,7 +542,7 @@ def session_notices(session: BacktestSession, store: MarketDataStore) -> list[Se
                         "role": role,
                         "timeframe": timeframe.value,
                         "available": available,
-                        "target": WARMUP_TARGET_BARS,
+                        "target": target,
                     },
                 )
             )

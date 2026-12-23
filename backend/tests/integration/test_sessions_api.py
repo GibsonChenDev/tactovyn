@@ -259,7 +259,8 @@ def test_sessions_and_drawings_survive_a_restart(market_root: Path, tmp_path: Pa
 def test_strategies_are_listed_as_provisional(api: TestClient) -> None:
     strategies = api.get("/api/v1/strategies").json()
     assert [(s["id"], s["version"], s["status"]) for s in strategies] == [
-        ("mtf_structure_choch", "0.1.0", "PROVISIONAL")
+        ("mtf_structure_choch", "0.1.0", "PROVISIONAL"),
+        ("smc_v1", "0.1.0", "PROVISIONAL"),
     ]
     strategy = strategies[0]
     # The client's own wording and the provisional interpretation are both published.

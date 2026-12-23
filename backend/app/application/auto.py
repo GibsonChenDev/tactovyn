@@ -28,7 +28,6 @@ from app.application import strategy as strategy_app
 from app.application import trading
 from app.application.errors import Conflict
 from app.application.sessions import (
-    WARMUP_TARGET_BARS,
     complete_data,
     get_session,
     require_data,
@@ -86,18 +85,9 @@ def simulate(
 ) -> RunResult:
     """Run the whole period in memory. Touches no database."""
     start, end = config.start_utc_ms, config.end_exclusive_utc_ms
-    anchor_tf, confirm_tf = config.anchor_timeframe, config.confirm_timeframe
     strategy = strategy_app.build(config, None)
-
-    def history(timeframe: Timeframe) -> list[BarRow]:
-        return store.read_bars(
-            config.dataset_id,
-            timeframe,
-            closed_by_utc_ms=start,
-            limit=WARMUP_TARGET_BARS,
-        )
-
-    events = strategy_app.feed(strategy, history(anchor_tf), history(confirm_tf))
+    timeframes = strategy_app.feeds(strategy)
+    events = strategy_app.warm_up(store, config, strategy)
 
     def period(timeframe: Timeframe, after: int, until: int) -> dict[int, BarRow]:
         rows = store.read_bars_closed_between(
@@ -115,16 +105,16 @@ def simulate(
     # of them. The pieces only bound memory: every bar close is handled the same way.
     for piece_start in range(start, end, RUN_PIECE_MS):
         piece_end = min(piece_start + RUN_PIECE_MS, end)
-        anchor_bars = period(anchor_tf, piece_start, piece_end)
-        confirm_bars = period(confirm_tf, piece_start, piece_end)
-        for close in sorted(anchor_bars.keys() | confirm_bars.keys()):
+        bars = {timeframe: period(timeframe, piece_start, piece_end) for timeframe in timeframes}
+        for close in sorted({close for closes in bars.values() for close in closes}):
             # 1. Everything that happened before this bar close reaches the account.
             trading.feed_ticks(store, config, engine, clock, close)
             clock = close
-            # 2. The bars that closed now reach the strategy, the anchor bar first.
-            anchor = [anchor_bars[close]] if close in anchor_bars else []
-            confirm = [confirm_bars[close]] if close in confirm_bars else []
-            reported = strategy_app.feed(strategy, anchor, confirm)
+            # 2. The bars that closed now reach the strategy, in the order it reads them.
+            closed_now = {
+                timeframe: [closes[close]] for timeframe, closes in bars.items() if close in closes
+            }
+            reported = strategy_app.feed(strategy, closed_now)
             events += reported
             # 3. Each signal becomes at most one order, on the quote known at this moment.
             for event in reported:
@@ -138,7 +128,7 @@ def simulate(
     trading.feed_ticks(store, config, engine, clock, end)
     engine.finish(end)
     engine.account.last_quote = trading.quote_at(store, config, end)
-    result.strategy_state = strategy.state.to_json()
+    result.strategy_state = strategy.state_json()
     return result
 
 
@@ -155,6 +145,7 @@ def _place(
             sl_points=intent.sl_points,
             rr=intent.rr,
             signal_id=intent.signal_id,
+            tp_points=intent.tp_points,
         )
     except (PolicyRejected, OrderRejected) as refused:
         return SignalIntent(

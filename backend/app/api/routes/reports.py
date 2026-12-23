@@ -600,7 +600,18 @@ def _metadata(
         ],
         ["資料截至 UTC", _utc(as_of)],
         ["策略", f"{config.strategy_id} {config.strategy_version}（{config.strategy_status}）"],
-        ["時間級別", f"{config.anchor_timeframe.value} / {config.confirm_timeframe.value}"],
+        [
+            "時間級別",
+            # One entry for a one-timeframe strategy, whose two timeframes are the same.
+            " / ".join(
+                dict.fromkeys([config.anchor_timeframe.value, config.confirm_timeframe.value])
+            ),
+        ],
+        *(
+            [["策略設定", "；".join(f"{k}={v}" for k, v in sorted(config.strategy_params.items()))]]
+            if config.strategy_params
+            else []
+        ),
         ["初始資金", str(config.account.initial_balance)],
         ["每筆風險 %", str(config.account.risk_pct)],
         ["槓桿", str(config.account.leverage)],

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Dataset, Instrument, MonthSpan, Strategy } from '@/shared/api/client'
 import {
   addDays,
+  anchorOptions,
   confirmOptions,
   coverageOf,
   datasetsFor,
@@ -19,6 +20,7 @@ import {
   validate,
   withAnchor,
   withSource,
+  withStrategy,
   withSymbol,
 } from './formModel'
 
@@ -83,8 +85,33 @@ const strategies: Strategy[] = [
     rules: [],
     parameters: [],
     engine_ready: true,
+    timeframe_count: 2,
+    options: [],
+    warmup_bars: 100,
+    gives_signals: true,
   },
 ]
+/** A strategy on one timeframe with one option. */
+const single: Strategy = {
+  ...strategies[0]!,
+  id: 'one',
+  display_name: 'One',
+  timeframe_count: 1,
+  options: [
+    {
+      name: 'size',
+      label: '波段大小',
+      choices: [
+        { value: '1', label: '小' },
+        { value: '2', label: '中' },
+      ],
+      default: '2',
+      note: '',
+    },
+  ],
+  warmup_bars: 500,
+  gives_signals: false,
+}
 
 describe('dates', () => {
   it('converts instants to Taipei calendar dates', () => {
@@ -316,5 +343,50 @@ describe('a symbol whose data has a hole', () => {
     const inHole = { ...old, startDate: '2025-02-03', endDate: '2025-02-14' }
     expect(withSymbol(inHole, [], SOLUSD)).toMatchObject({ startDate: '2026-11-17', endDate: '2026-11-30' })
     expect(withSource({ ...inHole, symbol: 'SOLUSD', datasetId: 'x' }, [], MONTHLY, SOL_SPANS)).toMatchObject({ startDate: '2026-11-17' })
+  })
+})
+
+describe('a strategy on one timeframe', () => {
+  const base = initialForm([eur, gold], strategies, EURUSD)
+  const form = withStrategy(base, single)
+
+  it('starts its options at their defaults and offers every timeframe', () => {
+    expect(form.strategyKey).toBe('one@0.1.0')
+    expect(form.strategyParams).toEqual({ size: '2' })
+    expect(anchorOptions(single)).toContain('1m')
+    expect(anchorOptions(strategies[0])).not.toContain('1m')
+  })
+
+  it('needs no second timeframe and sends the one it has for both', () => {
+    const oneMinute = { ...form, anchor: '1m' as const }
+    expect(validate(oneMinute, eur, [], single)).toEqual({})
+    // The same form is refused for a strategy that confirms on a smaller timeframe.
+    expect(validate(oneMinute, eur, [], strategies[0]).confirm).toBeDefined()
+    expect(toRequest(oneMinute, single)).toMatchObject({
+      strategy_id: 'one',
+      anchor_timeframe: '1m',
+      confirm_timeframe: '1m',
+      strategy_params: { size: '2' },
+    })
+    expect(toRequest({ ...oneMinute, strategyParams: { size: '1' } }, single).strategy_params).toEqual({ size: '1' })
+  })
+
+  it('going back to a two-timeframe strategy drops the options and repairs the timeframes', () => {
+    const back = withStrategy({ ...form, anchor: '1m' }, strategies[0]!)
+    expect(back.strategyParams).toEqual({})
+    expect([back.anchor, back.confirm]).toEqual(['1H', '30m'])
+    expect(validate(back, eur, [], strategies[0])).toEqual({})
+    expect('strategy_params' in toRequest(back, strategies[0])).toBe(false)
+  })
+
+  it('plans the months and the warm-up warning with the strategy\'s own warm-up length', () => {
+    const monthly = withStrategy(initialForm([], strategies, EURUSD, true), single)
+    const spans: MonthSpan[] = [{ first: '2015-09', last: '2026-11' }]
+    const later = { ...monthly, startDate: '2026-11-20', endDate: '2026-11-30' }
+    // 100 one-hour bars fit in the start month; 500 reach back into the month before.
+    expect(planMonths(later, spans)).toEqual(['2026-11'])
+    expect(planMonths(later, spans, single.warmup_bars)).toEqual(['2026-10', '2026-11'])
+    expect(rangeWarnings(form, eur, 100)).toEqual([])
+    expect(rangeWarnings(form, eur, 100_000).map((w) => w.message)[0]).toContain('100000 根')
   })
 })

@@ -150,6 +150,13 @@ export const TEXT_PLACEHOLDER = '文字'
 
 export interface SwingExtendData {
   kind: 'HIGH' | 'LOW'
+  /** HH, LH, HL or LL, written beyond the ring. */
+  label?: string
+}
+
+export interface SwingLegExtendData {
+  /** The leg still runs to an extreme that is not confirmed. */
+  pending: boolean
 }
 
 export interface StructureLevelExtendData {
@@ -781,12 +788,52 @@ export function registerOverlays(): void {
       const point = coordinates[0]
       if (!point) return []
       const p = palette()
-      const y = point.y + (overlay.extendData.kind === 'HIGH' ? -7 : 7)
-      return [
+      const high = overlay.extendData.kind === 'HIGH'
+      const y = point.y + (high ? -7 : 7)
+      const figures: OverlayFigure[] = [
         {
           type: 'circle',
           attrs: { x: point.x, y, r: 2.5 },
           styles: { style: 'stroke', borderColor: withAlpha(p.text, 0.62), borderSize: 1.2, color: 'transparent' },
+          ignoreEvent: true,
+        },
+      ]
+      const label = overlay.extendData.label
+      if (label) {
+        figures.push({
+          type: 'text',
+          attrs: { x: point.x, y: y + (high ? -5 : 5), text: label, align: 'center', baseline: high ? 'bottom' : 'top' },
+          styles: { ...labelStyle(withAlpha(p.text, 0.86)), size: 10, weight: 600 },
+          ignoreEvent: true,
+        })
+      }
+      return figures
+    },
+  })
+
+  // The move between two swings of the strategy. Solid once both ends are confirmed; dashed
+  // while it still runs to an extreme that can move.
+  registerOverlay<SwingLegExtendData>({
+    name: OVERLAY.swingLeg,
+    totalStep: 3,
+    lock: true,
+    needDefaultPointFigure: false,
+    needDefaultXAxisFigure: false,
+    needDefaultYAxisFigure: false,
+    createPointFigures: ({ coordinates, overlay }) => {
+      const [from, to] = coordinates
+      if (!from || !to) return []
+      const pending = overlay.extendData.pending
+      return [
+        {
+          type: 'line',
+          attrs: { coordinates: [{ x: from.x, y: from.y }, { x: to.x, y: to.y }] },
+          styles: {
+            style: pending ? 'dashed' : 'solid',
+            dashedValue: [4, 4],
+            size: 1.25,
+            color: withAlpha(palette().text, pending ? 0.42 : 0.6),
+          },
           ignoreEvent: true,
         },
       ]

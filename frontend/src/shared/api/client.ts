@@ -188,6 +188,8 @@ export type StrategyEventType =
   | 'SIGNAL_READY'
   | 'SETUP_EXPIRED'
   | 'SETUP_SUPERSEDED'
+  /** A close through a level of the structure, outside any setup; `details.kind` says which kind (e.g. `CHOCH`). */
+  | 'STRUCTURE_BREAK'
 
 export interface StrategySwing {
   kind: 'HIGH' | 'LOW'
@@ -221,6 +223,15 @@ export interface WaitingSetup {
   anchor_bars_left: number
 }
 
+/** An extreme the strategy is following that is not a swing yet: it can still move. */
+export interface PendingSwing {
+  timeframe: string
+  kind: 'HIGH' | 'LOW'
+  /** Open time of the bar that made it. */
+  time_utc_ms: number
+  price: string
+}
+
 export interface StrategyState {
   strategy_id: string
   strategy_version: string
@@ -230,6 +241,10 @@ export interface StrategyState {
   cursor_utc_ms: number
   warming_up: boolean
   waiting_setups: WaitingSetup[]
+  /** As of `cursor_utc_ms`; provisional, never part of `events`. Absent in reports uploaded by older versions. */
+  pending_swings?: PendingSwing[]
+  /** False when this strategy version only marks structure. Absent in older uploaded reports, where every strategy gave signals. */
+  gives_signals?: boolean
   events: StrategyEvent[]
 }
 
@@ -327,6 +342,22 @@ export interface Strategy {
   parameters: { name: string; value: string; note: string }[]
   /** False until signal detection for this version is implemented. */
   engine_ready: boolean
+  /** 2: an anchor and a smaller confirmation timeframe. 1: one timeframe only. */
+  timeframe_count: 1 | 2
+  /** What the user chooses for this strategy when creating a backtest. */
+  options: StrategyOption[]
+  /** Closed bars of each timeframe read before the start date. */
+  warmup_bars: number
+  /** False when this version only marks structure and never trades. */
+  gives_signals: boolean
+}
+
+export interface StrategyOption {
+  name: string
+  label: string
+  choices: { value: string; label: string }[]
+  default: string
+  note: string
 }
 
 export type SessionMode = 'MANUAL' | 'AUTO'
@@ -354,8 +385,12 @@ export interface SessionRequest {
   end_date: string
   strategy_id: string
   strategy_version: string
+  /** The strategy's timeframe. A one-timeframe strategy uses only this one. */
   anchor_timeframe: string
+  /** For a one-timeframe strategy: the same as `anchor_timeframe`. */
   confirm_timeframe: string
+  /** Choices for the strategy's own options; left-out options take their defaults. */
+  strategy_params?: Record<string, string> | null
   account: AccountConfig
   execution: ExecutionPolicy
   name?: string

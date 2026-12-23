@@ -8,10 +8,16 @@ under ``app.domain.strategy``; this module only describes what exists.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
+from app.domain.strategy.smc_v1 import v0_1_0 as smc_v1_v0_1_0
+
 StrategyStatus = Literal["PROVISIONAL", "APPROVED"]
+#: Spec 03 §3.1: closed bars of each timeframe read before the start, unless a strategy
+#: says otherwise.
+DEFAULT_WARMUP_BARS = 100
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,6 +34,28 @@ class StrategyParameter:
 
 
 @dataclass(frozen=True, slots=True)
+class OptionChoice:
+    value: str
+    label: str
+
+
+@dataclass(frozen=True, slots=True)
+class StrategyOption:
+    """Something the user chooses for this strategy when creating a backtest. The choice
+    is frozen in the session's configuration as ``strategy_params[name]``."""
+
+    name: str
+    label: str
+    choices: tuple[OptionChoice, ...]
+    default: str
+    note: str = ""
+
+
+class InvalidStrategyParams(ValueError):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
 class StrategyDescriptor:
     id: str
     version: str
@@ -41,6 +69,33 @@ class StrategyDescriptor:
     parameters: tuple[StrategyParameter, ...] = ()
     #: False until the detection algorithm for this version is implemented and tested.
     engine_ready: bool = False
+    #: 2: an anchor timeframe and a smaller confirmation timeframe. 1: one timeframe only.
+    timeframe_count: Literal[1, 2] = 2
+    options: tuple[StrategyOption, ...] = ()
+    #: Closed bars of each timeframe the strategy reads before the start date.
+    warmup_bars: int = DEFAULT_WARMUP_BARS
+    #: False for a version that only describes structure: an automatic backtest of it
+    #: places no order.
+    gives_signals: bool = True
+    #: True when its signals name their own stop and target, so the session's execution
+    #: policy (stop mode, RR) does not apply to its orders.
+    own_levels: bool = False
+
+    def resolve_params(self, given: Mapping[str, str] | None) -> dict[str, str] | None:
+        """The session's options with defaults filled in; None for a strategy without
+        options. Raises InvalidStrategyParams for an unknown option or value."""
+        given = given or {}
+        known = {option.name for option in self.options}
+        unknown = sorted(set(given) - known)
+        if unknown:
+            raise InvalidStrategyParams(f"unknown option: {', '.join(unknown)}")
+        resolved: dict[str, str] = {}
+        for option in self.options:
+            value = given.get(option.name, option.default)
+            if value not in {choice.value for choice in option.choices}:
+                raise InvalidStrategyParams(f"{option.name} cannot be {value!r}")
+            resolved[option.name] = value
+        return resolved or None
 
 
 _STRATEGIES: tuple[StrategyDescriptor, ...] = (
@@ -108,6 +163,94 @@ _STRATEGIES: tuple[StrategyDescriptor, ...] = (
             ),
         ),
         engine_ready=True,
+    ),
+    StrategyDescriptor(
+        id=smc_v1_v0_1_0.STRATEGY_ID,
+        version=smc_v1_v0_1_0.VERSION,
+        display_name="SMC_v1",
+        status="PROVISIONAL",
+        summary=(
+            "在單一時間框架上用 ZigZag 找出波段高點與波段低點，標出 HH、HL、LH、LL 並用線連起來，"
+            "再標出 CHoCH（逆著趨勢的突破）與 BOS（順著趨勢的突破），影線穿過就算。"
+            "找點與突破的規則都改寫自開源程式，適用期貨、虛擬貨幣、貴金屬與外匯。"
+            "這一版只描述結構，不產生訊號，也不會下單。"
+        ),
+        rules_ref="docs/DECISIONS.md X131–X136 (v0.1.0)",
+        original_text=(
+            "請先參考不同的開源程式碼，不要從頭到尾自己實作。",
+            "在不同的框架可以標示 HH 以及 HL 以及 LH 和 LL，且用線連起來。",
+            "我的商品包括期貨、虛擬貨幣、貴金屬等等，所以不能侷限單一市場。",
+            "接下來有辦法標示 CHoCH 嗎？一樣先找網路上的資源，不用先想著自己實作。",
+        ),
+        rules=(
+            RuleSection(
+                "波段高低點（ZigZag）",
+                (
+                    "先找局部高點：一根 K 線的影線高點不低於它之前的 5 根，"
+                    "而且高於它之後的 5 根。所以要等之後第 5 根收線才知道。低點鏡像。",
+                    "高點與低點必須交替。同一側出現更極端的局部高（低）點時，"
+                    "最新的那個點會移過去，不會多一個點。",
+                    "新的點離前一個點至少 3 根 K 線，"
+                    "而且價格離前一個點至少 1.5 倍 ATR（用前一個點那根 K 線當時的 ATR）。",
+                    "最新的一個點還可能移動，圖上用虛線連到它，任何規則都不使用它。"
+                    "等下一個反向的點被接受，它才定案；定案之後不會再修改或消失。",
+                    "定案時，點會放在那一段真正的最高（最低）影線上。",
+                    "ATR 是同一個時間框架最近 14 根 K 線真實波幅的平均，"
+                    "所以同一組設定適用任何商品與時間框架。",
+                ),
+            ),
+            RuleSection(
+                "HH、HL、LH、LL",
+                (
+                    "每個波段高點和前一個波段高點比：比它高是 HH（頂頂高），否則是 LH（頂頂低）。",
+                    "每個波段低點和前一個波段低點比：比它低是 LL（底底低），否則是 HL（底底高）。",
+                    "價格相等時沒有超過前一個點，所以算 LH 或 HL。"
+                    "第一個高點與第一個低點沒有可以比較的對象，不標示。",
+                ),
+            ),
+            RuleSection(
+                "CHoCH 與 BOS",
+                (
+                    "只看最近一個已定案的波段高點和最近一個已定案的波段低點。",
+                    "K 線的最高價高於那個高點是向上突破，最低價低於那個低點是向下突破。"
+                    "影線穿過就算，不需要收盤在外面；剛好碰到不算。",
+                    "突破的方向和目前趨勢相反，是 CHoCH，趨勢跟著翻轉；"
+                    "方向和趨勢相同，或是第一次突破，是 BOS。",
+                    "每個價位只會被突破一次，同方向的下一次突破要等新的波段點。",
+                    "同一根 K 線同時穿過高點與低點時，收漲的 K 線先算向上，收跌的先算向下。",
+                    "圖上的水平線從被突破的波段點畫到突破它的那根 K 線。",
+                ),
+            ),
+            RuleSection(
+                "不預知未來",
+                (
+                    "每個波段點記錄兩個時間：高低點出現的那根 K 線，"
+                    "以及它定案的那根 K 線收線的時間。定案之前策略不使用它。",
+                    "行情急轉時，價格可能在波段點定案之前就已經穿過它；"
+                    "這時突破會記在定案之後第一根仍然穿過它的 K 線上。",
+                    "只使用已經收線的 K 線。",
+                ),
+            ),
+        ),
+        parameters=(
+            StrategyParameter("時間框架", "1H", "建立回測時可選，1m 到 1W 都可以。"),
+            StrategyParameter(
+                "局部高低點", f"左右各 {smc_v1_v0_1_0.DEPTH} 根 K 線", "此版本固定。"
+            ),
+            StrategyParameter("最小間距", f"{smc_v1_v0_1_0.BACKSTEP} 根 K 線", "此版本固定。"),
+            StrategyParameter("反轉幅度", "1.5 倍 ATR", "此版本固定。"),
+            StrategyParameter("ATR 長度", "14 根 K 線", "此版本固定，取真實波幅的簡單平均。"),
+            StrategyParameter("突破判定", "影線", "此版本固定，影線穿過就算，不必收盤突破。"),
+            StrategyParameter(
+                "暖機 K 線",
+                f"最多 {smc_v1_v0_1_0.WARMUP_BARS} 根",
+                "起日之前的歷史，只用來累積波段。",
+            ),
+        ),
+        engine_ready=True,
+        timeframe_count=1,
+        warmup_bars=smc_v1_v0_1_0.WARMUP_BARS,
+        gives_signals=False,
     ),
 )
 

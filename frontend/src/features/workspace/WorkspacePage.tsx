@@ -20,7 +20,7 @@ import { buildTradeLayer, EMPTY_LAYER } from '@/features/trading/tradeLayer'
 import { TradingPanel } from '@/features/trading/TradingPanel'
 import { useTradingUi } from '@/features/trading/tradingStore'
 import { useTrading } from '@/features/trading/useTrading'
-import { MODE_LABEL, noticeText, stateLabel, strategyLabel } from '@/features/sessions/labels'
+import { MODE_LABEL, isSingleTimeframe, noticeText, stateLabel, strategyLabel } from '@/features/sessions/labels'
 import { api, ApiError, type BacktestSession, type Dataset, type Instrument, type Strategy } from '@/shared/api/client'
 import { cn } from '@/shared/lib/cn'
 import { DISPLAY_TIME_ZONE_LABEL, formatDate, formatDateTime } from '@/shared/lib/time'
@@ -417,6 +417,7 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
                         timeframe={viewing[chartId]}
                         onTimeframeChange={(timeframe) => setViewing((v) => ({ ...v, [chartId]: timeframe }))}
                         strategyTimeframe={strategyTimeframes[chartId]}
+                        singleTimeframe={isSingleTimeframe(config)}
                         hidden={visible !== null && visible !== chartId}
                         canMaximize={dual}
                         tradeLayer={tradeLayer}

@@ -18,6 +18,7 @@ import {
   type SignalExtendData,
   type StructureLevelExtendData,
   type SwingExtendData,
+  type SwingLegExtendData,
   type TradeBoxExtendData,
   type TradeLineExtendData,
   type TradeMarkExtendData,
@@ -431,8 +432,15 @@ export function KChart(props: KChartProps) {
     }
     // Events carry the close time of the bar that revealed them; the chart places by open time.
     const barOf = (closeUtcMs: number) => bucketOpenMs(closeUtcMs - 1, timeframe)
+    for (const leg of structureLayer.legs) {
+      const points = [
+        { timestamp: leg.fromTimestamp, value: leg.fromPrice },
+        { timestamp: leg.toTimestamp, value: leg.toPrice },
+      ]
+      draw(leg.id, OVERLAY.swingLeg, points, { pending: leg.pending } satisfies SwingLegExtendData, 1)
+    }
     for (const swing of structureLayer.swings) {
-      draw(swing.id, OVERLAY.swing, [{ timestamp: swing.timestamp, value: swing.price }], { kind: swing.kind } satisfies SwingExtendData, 1)
+      draw(swing.id, OVERLAY.swing, [{ timestamp: swing.timestamp, value: swing.price }], { kind: swing.kind, label: swing.label } satisfies SwingExtendData, 1)
     }
     for (const level of structureLayer.levels) {
       const points = [
