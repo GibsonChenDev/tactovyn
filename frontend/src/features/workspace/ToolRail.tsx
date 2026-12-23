@@ -1,8 +1,9 @@
 import * as Popover from '@radix-ui/react-popover'
-import { Check, ChevronRight, Eye, EyeOff, Lock, LockOpen, Magnet, PenLine, Redo2, Trash2, Undo2, XCircle } from 'lucide-react'
+import { Check, ChevronRight, Eye, EyeOff, Lock, LockOpen, Magnet, Redo2, Trash2, Undo2, XCircle } from 'lucide-react'
 import { Fragment, useEffect, useState } from 'react'
 import { useDrawings, type ToolId } from '@/features/chart/drawings'
 import { useDrawingPrefs, type MagnetMode } from '@/features/chart/drawingPrefs'
+import { undoDrawing } from '@/features/chart/openPaths'
 import { cn } from '@/shared/lib/cn'
 import { ConfirmDialog } from '@/shared/ui/ConfirmDialog'
 import { IconButton } from '@/shared/ui/IconButton'
@@ -19,11 +20,10 @@ export function ToolRail() {
   const canUndo = useDrawings((s) => s.past.length > 0)
   const canRedo = useDrawings((s) => s.future.length > 0)
   const hidden = useDrawings((s) => s.hidden)
-  const { undo, redo, remove, clear, toggleHidden } = useDrawings.getState()
+  const { redo, remove, clear, toggleHidden } = useDrawings.getState()
   const [confirmClear, setConfirmClear] = useState(false)
-  const stayInDrawMode = useDrawingPrefs((s) => s.stayInDrawMode)
   const lockAll = useDrawingPrefs((s) => s.lockAll)
-  const { toggleStayInDrawMode, toggleLockAll } = useDrawingPrefs.getState()
+  const { toggleLockAll } = useDrawingPrefs.getState()
 
   // A tool picked by its shortcut becomes the one its group shows, as one picked from the list.
   useEffect(
@@ -40,28 +40,19 @@ export function ToolRail() {
     <nav
       aria-label="繪圖工具"
       data-drawing-count={count}
-      className="flex w-11 shrink-0 flex-col items-center gap-0.5 overflow-y-auto border-r border-border bg-surface py-1.5"
+      className="flex w-11 shrink-0 flex-col items-center gap-px overflow-y-auto border-r border-border bg-surface py-1.5"
     >
       {TOOL_SECTIONS.map((section, index) => (
         <Fragment key={section[0]?.key}>
-          {index > 0 ? <div className="my-1 h-px w-6 shrink-0 bg-border" /> : null}
+          {index > 0 ? <div className="my-0.5 h-px w-6 shrink-0 bg-border" /> : null}
           {section.map((group) => (
             <ToolGroupButton key={group.key} group={group} activeTool={activeTool} onPick={setTool} />
           ))}
         </Fragment>
       ))}
 
-      <div className="my-1 h-px w-6 shrink-0 bg-border" />
+      <div className="my-0.5 h-px w-6 shrink-0 bg-border" />
       <MagnetButton />
-      <IconButton
-        label={stayInDrawMode ? '連續畫線：開（畫完不回到游標）' : '連續畫線：關（畫完回到游標）'}
-        tooltipSide="right"
-        pressed={stayInDrawMode}
-        onClick={toggleStayInDrawMode}
-        data-testid="stay-in-draw-mode"
-      >
-        <PenLine size={18} />
-      </IconButton>
       <IconButton
         label={lockAll ? '解除鎖定全部畫線' : '鎖定全部畫線（不能拖動）'}
         tooltipSide="right"
@@ -72,8 +63,8 @@ export function ToolRail() {
         {lockAll ? <Lock size={18} /> : <LockOpen size={18} />}
       </IconButton>
 
-      <div className="my-1 h-px w-6 shrink-0 bg-border" />
-      <IconButton label="復原" shortcut={`${MOD}+Z`} tooltipSide="right" disabled={!canUndo} onClick={undo} data-testid="undo">
+      <div className="my-0.5 h-px w-6 shrink-0 bg-border" />
+      <IconButton label="復原" shortcut={`${MOD}+Z`} tooltipSide="right" disabled={!canUndo} onClick={undoDrawing} data-testid="undo">
         <Undo2 size={18} />
       </IconButton>
       <IconButton

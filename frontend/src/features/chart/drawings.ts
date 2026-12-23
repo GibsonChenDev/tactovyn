@@ -11,6 +11,8 @@ export type ToolId =
   | 'hline'
   | 'vline'
   | 'channel'
+  | 'path'
+  | 'brush'
   | 'rect'
   | 'fibRetracement'
   | 'fibExtension'
@@ -28,6 +30,8 @@ export const TOOL_OVERLAY: Record<Exclude<ToolId, 'cursor'>, string> = {
   hline: OVERLAY.horizontalLine,
   vline: 'verticalStraightLine',
   channel: 'parallelStraightLine',
+  path: OVERLAY.path,
+  brush: OVERLAY.brush,
   rect: OVERLAY.rect,
   fibRetracement: OVERLAY.fibRetracement,
   fibExtension: OVERLAY.fibExtension,
@@ -37,6 +41,12 @@ export const TOOL_OVERLAY: Record<Exclude<ToolId, 'cursor'>, string> = {
   longPosition: OVERLAY.longPosition,
   shortPosition: OVERLAY.shortPosition,
 }
+
+/** Tools that draw one after another until the user leaves them; the rest go back to the cursor. */
+export const REPEATING_TOOLS: ReadonlySet<ToolId> = new Set<ToolId>(['path', 'brush'])
+
+/** Most points one drawing may have; the server refuses more. */
+export const MAX_DRAWING_POINTS = 1000
 
 export type LineDash = 'solid' | 'dashed' | 'dotted'
 

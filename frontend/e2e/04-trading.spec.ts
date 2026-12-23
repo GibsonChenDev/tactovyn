@@ -225,7 +225,7 @@ test('an order whose answer is lost can be sent again without being placed twice
 test('a price can be taken from a click on the chart, and Esc backs out', async ({ page }) => {
   await openWorkspace(page)
   await page.getByTestId('sl-price-pick').click()
-  await expect(page.getByTestId('tool-hint')).toContainText('選擇停損價')
+  await expect(page.getByTestId('tool-hint')).toContainText('選停損價')
   await page.keyboard.press('Escape')
   await expect(page.getByTestId('tool-hint')).toHaveText('')
 
@@ -234,7 +234,7 @@ test('a price can be taken from a click on the chart, and Esc backs out', async 
   const box = (await chart.boundingBox())!
   await page.mouse.click(box.x + box.width * 0.4, box.y + box.height * 0.3)
   await expect(page.getByTestId('tp-price')).toHaveValue(/^\d\.\d{5}$/)
-  await expect(page.getByTestId('tool-hint')).toHaveText('') // one click, one price
+  await expect(page.getByTestId('tool-hint')).not.toContainText('點圖表') // one click, one price
   // It is a price from the chart's scale: between the lowest and highest price drawn.
   const picked = Number(await page.getByTestId('tp-price').inputValue())
   const range = await page.evaluate(() => {
@@ -246,6 +246,133 @@ test('a price can be taken from a click on the chart, and Esc backs out', async 
   expect(picked).toBeLessThan(range.high * 1.02)
   // Picking a price does not leave a drawing behind.
   await expect(page.getByLabel('繪圖工具')).toHaveAttribute('data-drawing-count', '0')
+})
+
+test('leaving a price pick: right-click, the button on the chart, Esc while typing; dragging the chart picks nothing', async ({ page }) => {
+  await openWorkspace(page)
+  const pick = page.getByTestId('sl-price-pick')
+  const picking = (on: boolean) => expect(pick).toHaveAttribute('aria-pressed', String(on))
+  const chart = page.getByTestId('chart-anchor')
+  const box = (await chart.boundingBox())!
+  const at = { x: box.x + box.width * 0.4, y: box.y + box.height * 0.6 }
+
+  await pick.click()
+  await picking(true)
+  await page.mouse.click(at.x, at.y, { button: 'right' })
+  await picking(false)
+
+  await pick.click()
+  await expect(page.getByTestId('pick-banner-anchor')).toContainText('點一下選擇停損價')
+  await page.getByTestId('pick-cancel-anchor').click()
+  await picking(false)
+  await expect(page.getByTestId('pick-banner-anchor')).toHaveCount(0)
+
+  await pick.click()
+  await page.getByTestId('lots').click()
+  await page.keyboard.press('Escape')
+  await picking(false)
+
+  // Moving the chart to find the price leaves the pick waiting; the click after it counts.
+  await pick.click()
+  await page.mouse.move(at.x, at.y)
+  await page.mouse.down()
+  await page.mouse.move(at.x + 90, at.y + 30, { steps: 6 })
+  await page.mouse.up()
+  await expect(page.getByTestId('sl-price')).toHaveValue('')
+  await picking(true)
+  await page.mouse.click(at.x, at.y)
+  await expect(page.getByTestId('sl-price')).toHaveValue(/^\d\.\d{5}$/)
+  await picking(false)
+
+  // A pick for the limit price does not outlive the limit price field.
+  await page.getByTestId('type-limit').click()
+  await page.getByTestId('limit-price-pick').click()
+  await page.getByTestId('type-market').click()
+  await expect(page.getByTestId('pick-banner-anchor')).toHaveCount(0)
+})
+
+/** Click along a price line's label until its × answers. */
+async function clickLineClose(page: Page, price: number, done: () => Promise<boolean>) {
+  const box = (await page.getByTestId('chart-anchor').boundingBox())!
+  const y = await page.evaluate((value) => {
+    const charts = (window as unknown as { __tactovynCharts: Map<string, { convertToPixel: (p: unknown, o: unknown) => { y: number } }> }).__tactovynCharts
+    return charts.get('anchor')!.convertToPixel({ value }, { paneId: 'candle_pane' }).y
+  }, price)
+  for (let x = 90; x < 260 && !(await done()); x += 14) {
+    await page.mouse.move(box.x + x, box.y + y - 10, { steps: 2 })
+    await page.mouse.click(box.x + x, box.y + y - 10)
+  }
+  expect(await done()).toBe(true)
+}
+
+test('a picked price can be taken back: Esc, the × on its line, the × in its field, clearing the ticket', async ({ page }) => {
+  await openWorkspace(page)
+  const box = (await page.getByTestId('chart-anchor').boundingBox())!
+  const sl = page.getByTestId('sl-price')
+  const pickAt = async (field: string, fy: number) => {
+    await page.getByTestId(`${field}-pick`).click()
+    await page.mouse.click(box.x + box.width * 0.4, box.y + box.height * fy)
+    await expect(page.getByTestId(field)).toHaveValue(/^\d\.\d{5}$/)
+    return page.getByTestId(field).inputValue()
+  }
+
+  // Esc goes back to what was there: another price, or nothing.
+  const first = await pickAt('sl-price', 0.7)
+  await expect(page.getByTestId('tool-hint')).toContainText('Esc 退回')
+  await pickAt('sl-price', 0.5)
+  await page.keyboard.press('Escape')
+  await expect(sl).toHaveValue(first)
+  await expect(page.getByTestId('tool-hint')).toHaveText('')
+  await page.keyboard.press('Escape') // once only: the earlier price is not this pick
+  await expect(sl).toHaveValue(first)
+
+  // Once the ticket was edited, Esc no longer touches the price.
+  const second = await pickAt('sl-price', 0.65)
+  await page.getByTestId('lots').fill('0.10')
+  await page.keyboard.press('Escape')
+  await expect(sl).toHaveValue(second)
+
+  await pickAt('tp-price', 0.25)
+  await page.mouse.move(box.x + box.width * 0.9, box.y + box.height * 0.9)
+  await page.screenshot({ path: `${M3}/draft-lines-cancel-1440x900-dark.png` })
+  await clickLineClose(page, Number(second), async () => (await sl.inputValue()) === '')
+  await expect(page.getByTestId('tp-price')).not.toHaveValue('')
+
+  await page.getByTestId('tp-price-clear').click()
+  await expect(page.getByTestId('tp-price')).toHaveValue('')
+  await expect(page.getByTestId('tp-price-clear')).toHaveCount(0)
+
+  await pickAt('sl-price', 0.7)
+  await page.getByTestId('clear-ticket').click()
+  await expect(sl).toHaveValue('')
+  await expect(page.getByTestId('lots')).toHaveValue('')
+  await expect(page.getByTestId('clear-ticket')).toBeDisabled()
+})
+
+test('a pending limit order can be cancelled from its line on the chart, after confirming', async ({ page }) => {
+  const session = await openWorkspace(page)
+  const { ask } = (await server(page, session)).trading.quote
+  const limit = shift(ask, -400)
+  await page.getByTestId('type-limit').click()
+  await page.getByTestId('limit-price').fill(limit)
+  await page.getByTestId('sl-price').fill(shift(ask, -700))
+  await page.getByTestId('tp-price').fill(shift(ask, 200))
+  await page.getByTestId('submit-order').click()
+  await expect(page.getByTestId('count-orders')).toHaveText('1')
+
+  const dialog = page.getByRole('dialog')
+  const asked = async () => dialog.isVisible()
+  await clickLineClose(page, Number(limit), asked)
+  await expect(dialog).toContainText('撤銷委託 #1？')
+  await dialog.getByRole('button', { name: '取消' }).click()
+  await expect(dialog).toHaveCount(0)
+  expect((await server(page, session)).trading.orders[0]!.state).toBe('PENDING')
+
+  await clickLineClose(page, Number(limit), asked)
+  await dialog.getByRole('button', { name: '確認撤單' }).click()
+  await expect(page.getByTestId('panel-notice')).toHaveText('委託 #1 已撤單。')
+  await expect(page.getByTestId('count-orders')).toHaveText('0')
+  expect((await server(page, session)).trading.orders[0]!.state).toBe('CANCELLED')
 })
 
 test('when the period ends the ticket closes and an open trade is shown as not closed', async ({ page }) => {

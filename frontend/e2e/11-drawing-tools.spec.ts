@@ -165,7 +165,166 @@ test.describe('drawing tools added after TradingView comparison', () => {
     await expect(page.getByTestId('drawing-width')).toBeVisible()
   })
 
-  test('magnet snaps to a bar price; stay-in-drawing keeps the tool armed; locks stop dragging', async ({ page }) => {
+  test('connected line: one segment per click, points taken back, ended four ways, ready for the next', async ({ page }) => {
+    const session = await openWorkspace(page)
+    const anchor = page.getByTestId('chart-anchor')
+    const armed = (tool: string) => expect(page.getByTestId(`tool-${tool}`)).toHaveAttribute('aria-pressed', 'true')
+    const box = (await anchor.boundingBox())!
+    const paths = async () => (await stored(page, session.id)).map((d) => [d.overlay, d.points.length])
+
+    await page.keyboard.press('p')
+    await armed('path')
+    for (const [x, y] of [[0.1, 0.8], [0.2, 0.3], [0.3, 0.7], [0.4, 0.2]] as const) await clickAt(page, anchor, x, y)
+    await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.6, { steps: 4 })
+    await page.screenshot({ path: `${SHOTS}/path-drawing-1440x900-dark.png` })
+    await page.keyboard.press('Control+z')
+    await page.keyboard.press('Backspace')
+    await clickAt(page, anchor, 0.35, 0.5)
+    // A double-click ends it on the point of its first click.
+    await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.3, { steps: 4 })
+    await page.mouse.dblclick(box.x + box.width * 0.5, box.y + box.height * 0.3)
+    await expect(rail(page)).toHaveAttribute('data-drawing-count', '1')
+    await armed('path')
+    expect(await paths()).toEqual([['tvPath', 4]])
+    const [first] = await stored(page, session.id)
+    expect(first!.points.map((p) => p.timestamp)).toEqual([...first!.points.map((p) => p.timestamp)].sort((a, b) => a - b))
+
+    // Right-click and Enter end a line too, without a point where the mouse happens to be.
+    await clickAt(page, anchor, 0.1, 0.9)
+    await clickAt(page, anchor, 0.3, 0.85)
+    await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.8, { steps: 4 })
+    await page.mouse.click(box.x + box.width * 0.6, box.y + box.height * 0.8, { button: 'right' })
+    await expect(rail(page)).toHaveAttribute('data-drawing-count', '2')
+    await armed('path')
+    for (const x of [0.4, 0.5, 0.6]) await clickAt(page, anchor, x, 0.9)
+    await page.keyboard.press('Enter')
+    await armed('path')
+    // One point is not a line.
+    await clickAt(page, anchor, 0.7, 0.9)
+    await page.keyboard.press('Enter')
+    expect(await paths()).toEqual([['tvPath', 4], ['tvPath', 2], ['tvPath', 3]])
+
+    // Esc keeps what was clicked and leaves the tool. So does right-clicking with nothing begun.
+    await clickAt(page, anchor, 0.6, 0.1)
+    await clickAt(page, anchor, 0.7, 0.15)
+    await page.keyboard.press('Escape')
+    await armed('cursor')
+    expect(await paths()).toHaveLength(4)
+    await page.keyboard.press('p')
+    await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.5, { button: 'right' })
+    await armed('cursor')
+
+    // Undo now takes back a whole line. A line is selected on any segment and takes styles.
+    await page.keyboard.press('Control+z')
+    expect(await paths()).toHaveLength(3)
+    await clickAt(page, anchor, 0.5, 0.9)
+    await expect(page.getByTestId('drawing-toolbar')).toHaveAttribute('data-overlay', 'tvPath')
+    await page.getByTestId('drawing-width').click()
+    await page.getByTestId('drawing-width-3').click()
+    expect((await stored(page, session.id))[2]!.style).toEqual({ width: 3 })
+    await page.keyboard.press('Delete')
+    expect(await paths()).toEqual([['tvPath', 4], ['tvPath', 2]])
+  })
+
+  test('a connected line runs on one chart, and picking a price or another tool ends it', async ({ page }) => {
+    const session = await openWorkspace(page)
+    const anchor = page.getByTestId('chart-anchor')
+    const confirm = page.getByTestId('chart-confirm')
+    await page.keyboard.press('p')
+    await clickAt(page, anchor, 0.1, 0.2)
+    await clickAt(page, anchor, 0.3, 0.3)
+    await clickAt(page, confirm, 0.2, 0.2) // ends the line on the other chart and starts one here
+    await clickAt(page, confirm, 0.4, 0.3)
+    await clickAt(page, confirm, 0.6, 0.2)
+    await page.getByTestId('sl-price-pick').click()
+    await expect(page.getByTestId('tool-cursor')).toHaveAttribute('aria-pressed', 'true')
+    const drawn = (await stored(page, session.id)) as (StoredDrawing & { chartId: string })[]
+    expect(drawn.map((d) => [d.chartId, d.points.length])).toEqual([['anchor', 2], ['confirm', 3]])
+
+    // Leaving the page halfway keeps the part already clicked.
+    await page.keyboard.press('p')
+    for (const x of [0.1, 0.3, 0.5]) await clickAt(page, anchor, x, 0.8)
+    await page.getByTestId('back-to-list').click()
+    await expect
+      .poll(async () => {
+        const response = await page.request.get(`/api/v1/sessions/${session.id}/drawings`)
+        return ((await response.json()) as { drawings: StoredDrawing[] }).drawings.map((d) => d.points.length)
+      })
+      .toEqual([2, 3, 3])
+  })
+
+  test('brush: drawn while pressed, follows the mouse, thinned out, kept after a reload, styled and moved', async ({ page }) => {
+    const session = await openWorkspace(page)
+    const anchor = page.getByTestId('chart-anchor')
+    const box = (await anchor.boundingBox())!
+    const centre = { x: box.x + box.width * 0.35, y: box.y + box.height * 0.5 }
+    const circle = Array.from({ length: 121 }, (_, i) => ({
+      x: centre.x + 60 * Math.cos((i / 60) * Math.PI),
+      y: centre.y + 45 * Math.sin((i / 60) * Math.PI),
+    }))
+    const stroke = async (points: { x: number; y: number }[]) => {
+      await page.mouse.move(points[0]!.x, points[0]!.y)
+      await page.mouse.down()
+      for (const p of points.slice(1)) await page.mouse.move(p.x, p.y)
+      await page.mouse.up()
+    }
+
+    // The magnet is for bar prices; it must not bend a stroke.
+    await page.getByTestId('magnet').click()
+    await page.getByTestId('magnet-strong').click()
+    await page.keyboard.press('b')
+    await stroke(circle)
+    await stroke([0, 1, 2, 3, 4, 5].map((i) => ({ x: box.x + box.width * 0.6 + i * 18, y: box.y + box.height * 0.8 + (i % 2) * 30 })))
+    await expect(rail(page)).toHaveAttribute('data-drawing-count', '2')
+    await expect(page.getByTestId('tool-brush')).toHaveAttribute('aria-pressed', 'true')
+    // A click or a double-click draws nothing.
+    await page.mouse.click(centre.x, centre.y)
+    await page.mouse.dblclick(centre.x + 30, centre.y)
+    await page.keyboard.press('Escape')
+    const [round, zigzag] = await stored(page, session.id)
+    expect(await stored(page, session.id)).toHaveLength(2)
+    expect(round!.overlay).toBe('tvBrush')
+    expect(round!.points.length).toBeGreaterThan(20)
+    expect(round!.points.length).toBeLessThan(80) // of 121
+    expect(zigzag!.points).toHaveLength(6) // every corner of a fast stroke is kept
+
+    // Its highest and lowest prices are the ones under the top and bottom of the circle.
+    const prices = await page.evaluate((ys) => {
+      const charts = (window as unknown as { __tactovynCharts: Map<string, { convertFromPixel: (p: unknown[], o: unknown) => { value: number }[] }> }).__tactovynCharts
+      return charts.get('anchor')!.convertFromPixel(ys.map((y) => ({ x: 0, y })), { paneId: 'candle_pane' }).map((p) => p.value)
+    }, [centre.y - 45 - box.y, centre.y + 45 - box.y, 0, 1])
+    const pixel = Math.abs(prices[2]! - prices[3]!)
+    const values = round!.points.map((p) => p.value)
+    expect(Math.abs(Math.max(...values) - prices[0]!)).toBeLessThan(1.5 * pixel)
+    expect(Math.abs(Math.min(...values) - prices[1]!)).toBeLessThan(1.5 * pixel)
+
+    // Clicking where the mouse drew selects it: the stroke lies under the mouse's own path.
+    await page.reload()
+    await expect(anchor).toHaveAttribute('data-status', 'ready')
+    await expect(rail(page)).toHaveAttribute('data-drawing-count', '2')
+    await page.mouse.move(centre.x - 60, centre.y, { steps: 3 })
+    await page.mouse.click(centre.x - 60, centre.y)
+    await expect(page.getByTestId('drawing-toolbar')).toHaveAttribute('data-overlay', 'tvBrush')
+    await page.getByTestId('drawing-color').click()
+    await page.getByTestId('drawing-color-2962FF').click()
+    await page.getByTestId('drawing-width').click()
+    await page.getByTestId('drawing-width-3').click()
+    await page.screenshot({ path: `${SHOTS}/brush-1440x900-dark.png` })
+    await drag(page, { x: centre.x - 60, y: centre.y }, { x: centre.x - 20, y: centre.y + 40 })
+    const moved = (await stored(page, session.id))[0]!
+    expect(moved.style).toEqual({ color: '#2962FF', width: 3 })
+    expect(moved.points).toHaveLength(round!.points.length)
+    expect(moved.points[0]!.timestamp).toBeGreaterThan(round!.points[0]!.timestamp)
+    expect(moved.points[0]!.value).toBeLessThan(round!.points[0]!.value)
+
+    // The next stroke starts with that style.
+    await page.keyboard.press('b')
+    await stroke([0, 1, 2, 3].map((i) => ({ x: box.x + 60 + i * 20, y: box.y + box.height * 0.85 + i * 5 })))
+    await page.keyboard.press('Escape')
+    expect((await stored(page, session.id))[2]!.style).toEqual({ color: '#2962FF', width: 3 })
+  })
+
+  test('magnet snaps to a bar price; locks stop dragging', async ({ page }) => {
     const session = await openWorkspace(page)
     const anchor = page.getByTestId('chart-anchor')
     const box = (await anchor.boundingBox())!
@@ -184,14 +343,11 @@ test.describe('drawing tools added after TradingView comparison', () => {
     await page.getByTestId('magnet').click()
     await page.getByTestId('magnet-off').click()
 
-    // Stay in drawing mode: three lines in a row, the tool still armed.
-    await page.getByTestId('stay-in-draw-mode').click()
-    await page.keyboard.press('h')
-    for (const y of [0.2, 0.3, 0.6]) await clickAt(page, anchor, 0.5, y)
+    for (const y of [0.2, 0.3, 0.6]) {
+      await page.keyboard.press('h')
+      await clickAt(page, anchor, 0.5, y)
+    }
     await expect(rail(page)).toHaveAttribute('data-drawing-count', '4')
-    await expect(page.getByTestId('tool-hline')).toHaveAttribute('aria-pressed', 'true')
-    await page.keyboard.press('Escape')
-    await page.getByTestId('stay-in-draw-mode').click()
 
     // A locked line can be selected but not dragged.
     const drawn = await stored(page, session.id)

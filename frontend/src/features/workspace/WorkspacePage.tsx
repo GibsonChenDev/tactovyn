@@ -6,9 +6,10 @@ import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { AutoRunBar } from '@/features/auto/AutoRunBar'
 import { useAutoJob } from '@/features/auto/useAutoJob'
 import { locateOnCharts, scrollChartsTo } from '@/features/chart/chartRegistry'
-import { useDrawings, type ChartId } from '@/features/chart/drawings'
+import { REPEATING_TOOLS, useDrawings, type ChartId } from '@/features/chart/drawings'
 import { ChartBackgroundButton } from '@/features/chart/ChartBackgroundDialog'
 import { FibSettingsDialog } from '@/features/chart/FibSettingsDialog'
+import { currentPath, undoDrawing } from '@/features/chart/openPaths'
 import { TextEditorDialog } from '@/features/chart/TextEditor'
 import type { Timeframe } from '@/features/chart/timeframes'
 import { ReplayControls } from '@/features/replay/ReplayControls'
@@ -65,15 +66,23 @@ function useWorkspaceShortcuts(replay: Replay) {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null
       const typing = target?.closest('input, textarea, select, [contenteditable="true"]')
-      const inDialog = document.querySelector('[role="dialog"]')
-      if (typing || inDialog) return
+      if (document.querySelector('[role="dialog"]')) return
       const store = useDrawings.getState()
+      if (event.key === 'Escape') {
+        // One thing at a time, the most recent first; also from inside the order ticket's fields.
+        const ui = useTradingUi.getState()
+        if (ui.pricePick) ui.cancelPricePick()
+        else if (store.activeTool !== 'cursor') store.setTool('cursor')
+        else ui.undoPick()
+        return
+      }
+      if (typing) return
       const mod = event.metaKey || event.ctrlKey
       const key = event.key.toLowerCase()
       if (mod && key === 'z') {
         event.preventDefault()
         if (event.shiftKey) store.redo()
-        else store.undo()
+        else undoDrawing()
       } else if (mod && key === 'y') {
         event.preventDefault()
         store.redo()
@@ -86,9 +95,12 @@ function useWorkspaceShortcuts(replay: Replay) {
       } else if (event.key === 'ArrowRight' && !mod && !event.altKey) {
         event.preventDefault()
         replayRef.current.step()
-      } else if (event.key === 'Escape') {
-        store.setTool('cursor')
-        useTradingUi.getState().cancelPricePick()
+      } else if (event.key === 'Enter' && currentPath()) {
+        event.preventDefault()
+        currentPath()?.finish()
+      } else if (event.key === 'Backspace' && currentPath()) {
+        event.preventDefault()
+        undoDrawing()
       } else if ((event.key === 'Delete' || event.key === 'Backspace') && store.selectedId) {
         event.preventDefault()
         store.remove(store.selectedId)
@@ -248,11 +260,16 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
   const ticketRoom = manual && ticketOpen && ticketDocked ? TICKET_WIDTH : 0
   const dual = width >= DUAL_CHART_MIN_WIDTH && width - ticketRoom >= DUAL_CHART_MIN_ROOM
   const pricePick = useTradingUi((s) => s.pricePick)
+  const picked = useTradingUi((s) => s.picked)
   const draftLines = useTradingUi((s) => s.draftLines)
   const selectedTradeId = useTradingUi((s) => s.selectedTradeId)
+  const canCancelOrders = manual && session.state !== 'COMPLETED'
   const tradeLayer = useMemo(
-    () => (showAccount ? buildTradeLayer(trading.data, draftLines, selectedTradeId) : EMPTY_LAYER),
-    [showAccount, trading.data, draftLines, selectedTradeId],
+    () =>
+      showAccount
+        ? buildTradeLayer(trading.data, draftLines, selectedTradeId, canCancelOrders ? useTradingUi.getState().askCancelOrder : undefined)
+        : EMPTY_LAYER,
+    [showAccount, trading.data, draftLines, selectedTradeId, canCancelOrders],
   )
   const strategyState = useStrategyState(session.id)
   const showStructure = useWorkspace((s) => s.structure)
@@ -270,7 +287,12 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
   useEffect(() => {
     if (activeTool !== 'cursor') useTradingUi.getState().cancelPricePick()
   }, [activeTool])
-  useEffect(() => () => useTradingUi.setState({ pricePick: null, draftLines: [], selectedTradeId: null }), [])
+  // Esc takes back a picked price only right after picking it, not once the user has moved on.
+  useEffect(() => useTradingUi.getState().forgetPick(), [activeTool, session.cursor_utc_ms])
+  useEffect(
+    () => () => useTradingUi.setState({ pricePick: null, picked: null, draftLines: [], cancelOrderId: null, selectedTradeId: null }),
+    [],
+  )
 
   const visible: ChartId | null = dual ? maximized : (maximized ?? 'anchor')
   const tool = TOOLS.find((t) => t.id === activeTool)
@@ -373,12 +395,14 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
           <CandleSchemeSwitch value={candleScheme} onChange={setCandleScheme} />
           <ChartBackgroundButton />
         </div>
-        <span aria-live="polite" className="ml-3 min-w-0 truncate text-xs text-accent" data-testid="tool-hint">
+        <span aria-live="polite" className="ml-3 min-w-0 flex-1 truncate text-xs text-accent" data-testid="tool-hint">
           {pricePick
-            ? `在任一張圖表上點一下，選擇${pricePick.label}　Esc 取消`
+            ? `點圖表選${pricePick.label}　Esc 取消`
             : tool && tool.id !== 'cursor'
-              ? `${tool.label}：${tool.hint ?? ''}　Esc 取消`
-              : ''}
+              ? `${tool.label}：${tool.hint ?? ''}　Esc ${REPEATING_TOOLS.has(tool.id) ? '離開' : '取消'}`
+              : picked
+                ? `${picked.label}已填入　Esc 退回`
+                : ''}
         </span>
         {manual && !datasetMissing ? (
           <Button

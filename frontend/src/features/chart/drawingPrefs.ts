@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { readPref, savePref } from '@/shared/lib/prefs'
 import type { DrawingStyle } from './drawings'
+import { OVERLAY } from './overlays/names'
 
 /** Off, snap only near a bar's open/high/low/close, or always snap to the nearest of them. */
 export type MagnetMode = 'off' | 'weak' | 'strong'
@@ -11,8 +12,6 @@ export type MagnetMode = 'off' | 'weak' | 'strong'
  */
 export interface DrawingPrefs {
   magnet: MagnetMode
-  /** Keep the tool armed after a drawing is finished, to draw several in a row. */
-  stayInDrawMode: boolean
   /** No drawing can be dragged while this is on; each can still be selected. */
   lockAll: boolean
   /** The style last chosen for each kind of drawing, given to the next one drawn. */
@@ -23,7 +22,6 @@ export interface DrawingPrefs {
 
 interface DrawingPrefsState extends DrawingPrefs {
   setMagnet: (magnet: MagnetMode) => void
-  toggleStayInDrawMode: () => void
   toggleLockAll: () => void
   rememberStyle: (overlay: string, style: DrawingStyle) => void
   setGroupTool: (group: string, tool: string) => void
@@ -31,7 +29,7 @@ interface DrawingPrefsState extends DrawingPrefs {
 
 const STORAGE_KEY = 'tactovyn.drawingPrefs'
 
-const DEFAULT_PREFS: DrawingPrefs = { magnet: 'off', stayInDrawMode: false, lockAll: false, lastStyle: {}, groupTool: {} }
+const DEFAULT_PREFS: DrawingPrefs = { magnet: 'off', lockAll: false, lastStyle: {}, groupTool: {} }
 
 const MAGNETS: readonly MagnetMode[] = ['off', 'weak', 'strong']
 
@@ -42,7 +40,6 @@ function loadPrefs(): DrawingPrefs {
     const parsed = JSON.parse(raw) as Partial<DrawingPrefs>
     return {
       magnet: MAGNETS.includes(parsed.magnet as MagnetMode) ? (parsed.magnet as MagnetMode) : 'off',
-      stayInDrawMode: parsed.stayInDrawMode === true,
       lockAll: parsed.lockAll === true,
       lastStyle: parsed.lastStyle && typeof parsed.lastStyle === 'object' ? parsed.lastStyle : {},
       groupTool: parsed.groupTool && typeof parsed.groupTool === 'object' ? parsed.groupTool : {},
@@ -54,15 +51,14 @@ function loadPrefs(): DrawingPrefs {
 
 export const useDrawingPrefs = create<DrawingPrefsState>((set, get) => {
   const apply = (patch: Partial<DrawingPrefs>) => {
-    const { magnet, stayInDrawMode, lockAll, lastStyle, groupTool } = get()
-    const next: DrawingPrefs = { magnet, stayInDrawMode, lockAll, lastStyle, groupTool, ...patch }
+    const { magnet, lockAll, lastStyle, groupTool } = get()
+    const next: DrawingPrefs = { magnet, lockAll, lastStyle, groupTool, ...patch }
     savePref(STORAGE_KEY, JSON.stringify(next))
     set(next)
   }
   return {
     ...loadPrefs(),
     setMagnet: (magnet) => apply({ magnet }),
-    toggleStayInDrawMode: () => apply({ stayInDrawMode: !get().stayInDrawMode }),
     toggleLockAll: () => apply({ lockAll: !get().lockAll }),
     rememberStyle: (overlay, style) =>
       apply({ lastStyle: { ...get().lastStyle, [overlay]: { ...get().lastStyle[overlay], ...style } } }),
@@ -72,7 +68,8 @@ export const useDrawingPrefs = create<DrawingPrefsState>((set, get) => {
   }
 })
 
-/** The chart library's name for a magnet mode. */
-export function overlayMode(magnet: MagnetMode): 'normal' | 'weak_magnet' | 'strong_magnet' {
+/** The chart library's name for a magnet mode. A brush stroke follows the hand, never the bars. */
+export function overlayMode(magnet: MagnetMode, overlay: string): 'normal' | 'weak_magnet' | 'strong_magnet' {
+  if (overlay === OVERLAY.brush) return 'normal'
   return magnet === 'weak' ? 'weak_magnet' : magnet === 'strong' ? 'strong_magnet' : 'normal'
 }

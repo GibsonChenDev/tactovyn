@@ -112,10 +112,14 @@ function ResizeHandle({ sectionRef }: { sectionRef: React.RefObject<HTMLElement 
 
 type Confirm = { kind: 'close'; trade: Trade } | { kind: 'cancel'; order: Order }
 
+/** Also asked for by the × on a pending order's line in the charts. */
+const askCancel = (order: Order | null) => useTradingUi.getState().askCancelOrder(order?.id ?? null)
+
 /** Positions, orders, finished trades and strategy signals of the session, under the charts. */
 export function TradingPanel({ trading, strategy, strategyError, viewing, intents, open, onOpenChange, onLocate, completed }: TradingPanelProps) {
   const [tab, setTab] = useState<Tab>('positions')
-  const [confirm, setConfirm] = useState<Confirm | null>(null)
+  const [closing, setClosing] = useState<Trade | null>(null)
+  const cancelOrderId = useTradingUi((s) => s.cancelOrderId)
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null)
   const selectedTradeId = useTradingUi((s) => s.selectedTradeId)
   const selectTrade = useTradingUi((s) => s.selectTrade)
@@ -128,6 +132,8 @@ export function TradingPanel({ trading, strategy, strategyError, viewing, intent
   // Filled orders live on as positions and trades; the rest stay here with their outcome.
   const orders = data?.orders.filter((o) => o.state !== 'FILLED') ?? []
   const pending = orders.filter((o) => o.state === 'PENDING')
+  const cancelling = pending.find((o) => o.id === cancelOrderId)
+  const confirm: Confirm | null = closing ? { kind: 'close', trade: closing } : cancelling ? { kind: 'cancel', order: cancelling } : null
 
   const tabs: { id: Tab; label: string; count: number }[] = [
     { id: 'positions', label: '持倉', count: positions.length },
@@ -261,7 +267,7 @@ export function TradingPanel({ trading, strategy, strategyError, viewing, intent
                             data-testid={`close-${trade.id}`}
                             onClick={(event) => {
                               event.stopPropagation()
-                              setConfirm({ kind: 'close', trade })
+                              setClosing(trade)
                             }}
                           >
                             平倉
@@ -313,7 +319,7 @@ export function TradingPanel({ trading, strategy, strategyError, viewing, intent
                       </td>
                       <td className={cn(td, num)}>
                         {order.state === 'PENDING' ? (
-                          <Button size="sm" className="h-6" disabled={trading.busy || completed} data-testid={`cancel-${order.id}`} onClick={() => setConfirm({ kind: 'cancel', order })}>
+                          <Button size="sm" className="h-6" disabled={trading.busy || completed} data-testid={`cancel-${order.id}`} onClick={() => askCancel(order)}>
                             撤單
                           </Button>
                         ) : null}
@@ -391,7 +397,11 @@ export function TradingPanel({ trading, strategy, strategyError, viewing, intent
 
       <ConfirmDialog
         open={confirm !== null}
-        onOpenChange={(next) => !next && setConfirm(null)}
+        onOpenChange={(next) => {
+          if (next) return
+          setClosing(null)
+          askCancel(null)
+        }}
         title={confirm?.kind === 'close' ? `平倉交易 #${confirm.trade.id}？` : `撤銷委託 #${confirm?.kind === 'cancel' ? confirm.order.id : ''}？`}
         description={
           confirm?.kind === 'close'

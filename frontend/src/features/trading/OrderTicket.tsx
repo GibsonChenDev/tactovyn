@@ -1,9 +1,10 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { Crosshair } from 'lucide-react'
-import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
+import { Crosshair, X } from 'lucide-react'
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api, type BacktestSession, type Instrument, type OrderDraft, type OrderType, type Side } from '@/shared/api/client'
 import { cn } from '@/shared/lib/cn'
 import { formatDateTime } from '@/shared/lib/time'
+import { Button } from '@/shared/ui/Button'
 import { controlClass } from '@/shared/ui/controlClass'
 import { IconButton } from '@/shared/ui/IconButton'
 import { Segmented } from '@/shared/ui/Segmented'
@@ -43,6 +44,30 @@ function PriceField({ label, value, onChange, digits, note, testId, disabled }: 
   const id = useId()
   const picking = useTradingUi((s) => s.pricePick?.label === label)
   const invalid = value.trim() !== '' && !isPrice(value, digits)
+  // The price may be typed over while a pick is waiting; undoing it goes back to what was there last.
+  const valueRef = useRef(value)
+  useEffect(() => {
+    valueRef.current = value
+  })
+  // A pick must not outlive its field, as when the order type changes away from a limit order.
+  useEffect(
+    () => () => {
+      const ui = useTradingUi.getState()
+      if (ui.pricePick?.label === label) ui.cancelPricePick()
+    },
+    [label],
+  )
+  const startPick = () => {
+    let before = ''
+    useTradingUi.getState().startPricePick({
+      label,
+      onPick: (price) => {
+        before = valueRef.current
+        onChange(toPriceText(price, digits))
+      },
+      undo: () => onChange(before),
+    })
+  }
   return (
     <div className="flex flex-col gap-1">
       <div className="flex items-baseline justify-between">
@@ -54,31 +79,41 @@ function PriceField({ label, value, onChange, digits, note, testId, disabled }: 
         </span>
       </div>
       <div className="flex gap-1">
-        <input
-          id={id}
-          type="text"
-          inputMode="decimal"
-          autoComplete="off"
-          spellCheck={false}
-          placeholder={(0).toFixed(digits)}
-          value={value}
-          disabled={disabled}
-          aria-invalid={invalid || undefined}
-          onChange={(event) => onChange(event.target.value.trim())}
-          className={cn(controlClass, 'tabular h-8 min-w-0 px-2')}
-          data-testid={testId}
-        />
+        <div className="relative min-w-0 flex-1">
+          <input
+            id={id}
+            type="text"
+            inputMode="decimal"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder={(0).toFixed(digits)}
+            value={value}
+            disabled={disabled}
+            aria-invalid={invalid || undefined}
+            onChange={(event) => onChange(event.target.value.trim())}
+            className={cn(controlClass, 'tabular h-8 min-w-0 pr-6 pl-2')}
+            data-testid={testId}
+          />
+          {value !== '' && !disabled ? (
+            <button
+              type="button"
+              aria-label={`清除${label}`}
+              title={`清除${label}`}
+              onClick={() => onChange('')}
+              data-testid={`${testId}-clear`}
+              className="absolute inset-y-0 right-0 flex w-6 items-center justify-center rounded-r-md text-faint transition-colors duration-150 hover:text-text"
+            >
+              <X size={13} />
+            </button>
+          ) : null}
+        </div>
         <IconButton
           label={picking ? `取消選取${label}` : `在圖表上點選${label}`}
           pressed={picking}
           disabled={disabled}
           className="size-8 shrink-0 border border-border-strong"
           data-testid={`${testId}-pick`}
-          onClick={() => {
-            const ui = useTradingUi.getState()
-            if (picking) ui.cancelPricePick()
-            else ui.startPricePick({ label, onPick: (price) => onChange(toPriceText(price, digits)) })
-          }}
+          onClick={() => (picking ? useTradingUi.getState().cancelPricePick() : startPick())}
         >
           <Crosshair size={15} />
         </IconButton>
@@ -142,25 +177,35 @@ export function OrderTicket({ session, instrument, trading, floating = false }: 
   const sizing = shown?.preview ?? null
   const rejection = shown?.rejection ?? null
 
-  // Show the levels being typed on the charts.
+  const edit = <T,>(setter: (value: T) => void) => (value: T) => {
+    useTradingUi.getState().forgetPick()
+    setResult(null)
+    setter(value)
+  }
+
+  // Show the levels being typed on the charts, each with a way to take it off again.
   useEffect(() => {
     const lines: DraftLine[] = []
-    if (type === 'LIMIT' && isPrice(limit, digits)) lines.push({ kind: 'limit', price: Number(limit) })
-    if (isPrice(sl, digits)) lines.push({ kind: 'sl', price: Number(sl) })
-    if (isPrice(tp, digits)) lines.push({ kind: 'tp', price: Number(tp) })
+    if (type === 'LIMIT' && isPrice(limit, digits)) lines.push({ kind: 'limit', price: Number(limit), clear: () => edit(setLimit)('') })
+    if (isPrice(sl, digits)) lines.push({ kind: 'sl', price: Number(sl), clear: () => edit(setSl)('') })
+    if (isPrice(tp, digits)) lines.push({ kind: 'tp', price: Number(tp), clear: () => edit(setTp)('') })
     useTradingUi.getState().setDraftLines(completed ? [] : lines)
   }, [type, limit, sl, tp, digits, completed])
   useEffect(
     () => () => {
       useTradingUi.getState().setDraftLines([])
       useTradingUi.getState().cancelPricePick()
+      useTradingUi.getState().forgetPick()
     },
     [],
   )
 
-  const edit = <T,>(setter: (value: T) => void) => (value: T) => {
-    setResult(null)
-    setter(value)
+  const emptyForm = () => {
+    useTradingUi.getState().forgetPick()
+    setSl('')
+    setTp('')
+    setLimit('')
+    setLots('')
   }
 
   const submit = async () => {
@@ -176,10 +221,7 @@ export function OrderTicket({ session, instrument, trading, floating = false }: 
             ? `委託 #${placed.id} 已送出，會在下一筆報價成交。`
             : `限價委託 #${placed.id} 已掛出，價格到達時成交。`,
       })
-      setSl('')
-      setTp('')
-      setLimit('')
-      setLots('')
+      emptyForm()
     } else {
       // The form is kept so the order can be corrected or sent again.
       setResultAt(session.cursor_utc_ms)
@@ -187,6 +229,7 @@ export function OrderTicket({ session, instrument, trading, floating = false }: 
     }
   }
 
+  const filled = limit !== '' || sl !== '' || tp !== '' || lots !== ''
   const reference = quote ? (side === 'BUY' ? quote.ask : quote.bid) : null
   const riskAfterPct = sizing?.open_risk_after_pct
   const stacked = account && riskAfterPct && Number(riskAfterPct) > Number(account.risk_pct) * 2
@@ -385,18 +428,33 @@ export function OrderTicket({ session, instrument, trading, floating = false }: 
             {result.text}
           </p>
         ) : null}
-        <button
-          type="submit"
-          disabled={!current?.preview || trading.busy || completed}
-          data-testid="submit-order"
-          className={cn(
-            'tabular inline-flex h-10 w-full items-center justify-center rounded-md text-[13px] font-semibold transition-colors duration-150',
-            'disabled:pointer-events-none disabled:opacity-40',
-            side === 'BUY' ? 'bg-profit text-bg hover:bg-profit/85' : 'bg-loss text-bg hover:bg-loss/85',
-          )}
-        >
-          {trading.busy ? '送出中…' : `模擬${sideWord}${current?.preview ? ` ${current.preview.lots} 手` : ''}`}
-        </button>
+        <div className="flex gap-2">
+          <Button
+            className="h-10 px-3"
+            disabled={!filled || trading.busy || completed}
+            title="清空限價、停損、停利與手數"
+            data-testid="clear-ticket"
+            onClick={() => {
+              useTradingUi.getState().cancelPricePick()
+              setResult(null)
+              emptyForm()
+            }}
+          >
+            清除
+          </Button>
+          <button
+            type="submit"
+            disabled={!current?.preview || trading.busy || completed}
+            data-testid="submit-order"
+            className={cn(
+              'tabular inline-flex h-10 min-w-0 flex-1 items-center justify-center rounded-md text-[13px] font-semibold transition-colors duration-150',
+              'disabled:pointer-events-none disabled:opacity-40',
+              side === 'BUY' ? 'bg-profit text-bg hover:bg-profit/85' : 'bg-loss text-bg hover:bg-loss/85',
+            )}
+          >
+            {trading.busy ? '送出中…' : `模擬${sideWord}${current?.preview ? ` ${current.preview.lots} 手` : ''}`}
+          </button>
+        </div>
         <p className="text-[11px] leading-relaxed text-faint">
           {completed ? '期末仍未平倉的交易不會被強制平倉，也不計入績效。' : draft ? '成交價以歷史報價為準，可能與參考價不同。' : '填入停損與停利後，會顯示手數與風險試算。'}
         </p>

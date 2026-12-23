@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { Order, Trade, Trading } from '@/shared/api/client'
 import { buildTradeLayer } from './tradeLayer'
 
@@ -110,7 +110,7 @@ describe('buildTradeLayer', () => {
 
   it('shows the levels being typed and dims everything but the selected trade', () => {
     const trades = [trade({ id: 2 }), trade({ id: 1 })]
-    const layer = buildTradeLayer({ quote: null, account, orders: [order({})], trades }, [{ kind: 'sl', price: 1.09 }], 2)
+    const layer = buildTradeLayer({ quote: null, account, orders: [order({})], trades }, [{ kind: 'sl', price: 1.09, clear: () => {} }], 2)
     expect(layer.lines.find((l) => l.id === 'draft-sl')).toMatchObject({ draft: true, dim: false, label: '草稿 停損' })
     expect(layer.lines.filter((l) => l.dim).map((l) => l.id)).toEqual(['order-5', 'trade-1-entry', 'trade-1-sl', 'trade-1-tp'])
     expect(layer.marks.map((m) => [m.id, m.dim])).toEqual([
@@ -120,10 +120,24 @@ describe('buildTradeLayer', () => {
   })
 
   it('draws only drafts while the account is still loading', () => {
-    expect(buildTradeLayer(undefined, [{ kind: 'tp', price: 2 }], null)).toEqual({
-      lines: [{ id: 'draft-tp', kind: 'tp', price: 2, label: '草稿 停利', draft: true, dim: false }],
+    const clear = () => {}
+    expect(buildTradeLayer(undefined, [{ kind: 'tp', price: 2, clear }], null)).toEqual({
+      lines: [{ id: 'draft-tp', kind: 'tp', price: 2, label: '草稿 停利', draft: true, dim: false, cancel: clear }],
       marks: [],
       boxes: [],
     })
+  })
+
+  it('lets drafts and pending orders be cancelled from their line, but not the levels of a position', () => {
+    const clear = vi.fn()
+    const cancelOrder = vi.fn()
+    const trading = { quote: null, account, orders: [order({})], trades: [trade({})] }
+    const layer = buildTradeLayer(trading, [{ kind: 'sl', price: 1.09, clear }], null, cancelOrder)
+    expect(layer.lines.filter((l) => l.cancel).map((l) => l.id)).toEqual(['draft-sl', 'order-5'])
+    for (const line of layer.lines) line.cancel?.()
+    expect(clear).toHaveBeenCalledOnce()
+    expect(cancelOrder).toHaveBeenCalledExactlyOnceWith(5)
+    // A finished backtest passes no way to cancel an order.
+    expect(buildTradeLayer(trading, [], null).lines.some((l) => l.cancel)).toBe(false)
   })
 })

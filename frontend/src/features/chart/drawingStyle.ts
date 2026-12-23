@@ -49,6 +49,8 @@ const LINE_OVERLAYS: ReadonlySet<string> = new Set([
   OVERLAY.horizontalLine,
   OVERLAY.rect,
   OVERLAY.arrow,
+  OVERLAY.path,
+  OVERLAY.brush,
 ])
 
 /**

@@ -6,6 +6,8 @@ describe('styleControls', () => {
   it('offers colour and line to lines, colour and size to text, nothing to Fibonacci and positions', () => {
     expect(styleControls('segment')).toEqual({ color: true, line: true, text: false })
     expect(styleControls(OVERLAY.arrow)).toEqual({ color: true, line: true, text: false })
+    expect(styleControls(OVERLAY.path)).toEqual({ color: true, line: true, text: false })
+    expect(styleControls(OVERLAY.brush)).toEqual({ color: true, line: true, text: false })
     expect(styleControls(OVERLAY.text)).toEqual({ color: true, line: false, text: true })
     expect(styleControls(OVERLAY.fibRetracement)).toEqual({ color: false, line: false, text: false })
     expect(styleControls(OVERLAY.longPosition)).toEqual({ color: false, line: false, text: false })

@@ -47,6 +47,18 @@ export function ChannelIcon({ size }: IconProps) {
   )
 }
 
+export function PathIcon({ size }: IconProps) {
+  return (
+    <Svg size={size}>
+      <path d="m4.8 15.5 3.4-7M10.4 8.4l3.4 5.2M16.2 13.4l3-6.8" />
+      <circle cx="4" cy="17.4" r="1.8" />
+      <circle cx="9.2" cy="6.7" r="1.8" />
+      <circle cx="15" cy="15.3" r="1.8" />
+      <circle cx="20" cy="4.8" r="1.8" />
+    </Svg>
+  )
+}
+
 export function LongPositionIcon({ size }: IconProps) {
   return (
     <Svg size={size}>

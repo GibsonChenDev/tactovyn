@@ -11,7 +11,10 @@ import {
   measure,
   constrainPositionPoints,
   defaultPosition,
+  nearPolyline,
   positionStats,
+  simplifyStroke,
+  strokeNeighbours,
 } from './drawingMath'
 
 const prices = (levels: { price: number }[]) => levels.map((l) => Number(l.price.toFixed(5)))
@@ -137,5 +140,51 @@ describe('position tool', () => {
     points[3] = { timestamp: 60, dataIndex: 6, value: 120 }
     constrainPositionPoints(points, 3)
     expect(points[3]).toEqual({ timestamp: 60, dataIndex: 6, value: 101 })
+  })
+})
+
+describe('simplifyStroke', () => {
+  it('keeps the ends and the corners of a stroke and drops the points between them', () => {
+    const down = Array.from({ length: 50 }, (_, i) => ({ x: i, y: i }))
+    const up = Array.from({ length: 50 }, (_, i) => ({ x: 50 + i, y: 50 - i }))
+    expect(simplifyStroke([...down, ...up], 0.5, 100)).toEqual([0, 50, 99])
+  })
+
+  it('never moves the line by more than the tolerance', () => {
+    const wave = Array.from({ length: 400 }, (_, i) => ({ x: i, y: 30 * Math.sin(i / 20) }))
+    const kept = simplifyStroke(wave, 0.5, 1000).map((i) => wave[i]!)
+    expect(kept.length).toBeLessThan(80)
+    expect(wave.every((p) => nearPolyline(p, kept, 0.5))).toBe(true)
+  })
+
+  it('stays within the limit however wild the stroke, and handles tiny ones', () => {
+    const wild = Array.from({ length: 5000 }, (_, i) => ({ x: i % 97, y: (i * 37) % 101 }))
+    const kept = simplifyStroke(wild, 0.5, 1000)
+    expect(kept.length).toBeLessThanOrEqual(1000)
+    expect([kept[0], kept.at(-1)]).toEqual([0, 4999])
+    expect(simplifyStroke([], 0.5, 10)).toEqual([])
+    expect(simplifyStroke([{ x: 1, y: 1 }, { x: 1, y: 1 }], 0.5, 10)).toEqual([0, 1])
+    // A closed loop starts and ends on the same spot.
+    const loop = Array.from({ length: 41 }, (_, i) => ({ x: 20 * Math.cos((i / 20) * Math.PI), y: 20 * Math.sin((i / 20) * Math.PI) }))
+    expect(simplifyStroke(loop, 0.5, 100).length).toBeGreaterThan(8)
+  })
+})
+
+describe('strokeNeighbours', () => {
+  it('evens out slow strokes only, the same number of points on either side', () => {
+    const slow = [0, 1, 2, 3, 4, 5, 6].map((x) => ({ x, y: 0 }))
+    expect(strokeNeighbours(slow, 2)).toEqual([0, 1, 2, 2, 2, 1, 0])
+    const fast = [0, 15, 30, 45].map((x) => ({ x, y: 0 }))
+    expect(strokeNeighbours(fast, 5)).toEqual([0, 0, 0, 0])
+  })
+})
+
+describe('nearPolyline', () => {
+  it('takes points beside any segment, including vertical ones, but not beyond the ends', () => {
+    const line = [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 80 }]
+    expect(nearPolyline({ x: 50, y: 3 }, line, 4)).toBe(true)
+    expect(nearPolyline({ x: 103, y: 40 }, line, 4)).toBe(true)
+    expect(nearPolyline({ x: 50, y: 40 }, line, 4)).toBe(false)
+    expect(nearPolyline({ x: -6, y: 0 }, line, 4)).toBe(false)
   })
 })

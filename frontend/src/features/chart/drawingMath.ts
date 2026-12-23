@@ -170,3 +170,66 @@ export function positionStats(entry: number, stop: number, target: number, pipSi
     ratio: risk > 0 ? reward / risk : null,
   }
 }
+
+interface PixelPoint {
+  x: number
+  y: number
+}
+
+/** Distance from `p` to the segment `a`–`b`. */
+function distanceToSegment(p: PixelPoint, a: PixelPoint, b: PixelPoint): number {
+  const dx = b.x - a.x
+  const dy = b.y - a.y
+  const lengthSquared = dx * dx + dy * dy
+  const t = lengthSquared === 0 ? 0 : Math.min(1, Math.max(0, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lengthSquared))
+  return Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy)
+}
+
+/** Whether `p` lies within `tolerance` of a line through `points`. */
+export function nearPolyline(p: PixelPoint, points: readonly PixelPoint[], tolerance: number): boolean {
+  return points.some((b, i) => i > 0 && distanceToSegment(p, points[i - 1]!, b) <= tolerance)
+}
+
+/**
+ * For each point of a freehand stroke, how many neighbours on either side lie within `radius` of
+ * it. Averaging a point with that many evens out the whole-pixel steps of a slow mouse. A fast
+ * stroke has no neighbours that near, so its corners stay where they were drawn.
+ */
+export function strokeNeighbours(points: readonly PixelPoint[], radius: number): number[] {
+  return points.map((p, i) => {
+    let reach = 0
+    const near = (q: PixelPoint | undefined) => q !== undefined && Math.hypot(q.x - p.x, q.y - p.y) <= radius
+    while (near(points[i - reach - 1]) && near(points[i + reach + 1])) reach++
+    return reach
+  })
+}
+
+/**
+ * Which points of a freehand stroke to keep so that no dropped point is more than `tolerance` away
+ * from the line through the kept ones (Ramer–Douglas–Peucker). A mouse reports hundreds of points
+ * for one stroke; a few dozen draw the same line. When more than `limit` would remain, the
+ * tolerance grows until they fit.
+ */
+export function simplifyStroke(points: readonly PixelPoint[], tolerance: number, limit: number): number[] {
+  if (points.length <= 2) return points.map((_, i) => i)
+  const last = points.length - 1
+  const kept = new Set([0, last])
+  const spans: [number, number][] = [[0, last]]
+  while (spans.length) {
+    const [from, to] = spans.pop()!
+    let farthest = -1
+    let distance = tolerance
+    for (let i = from + 1; i < to; i++) {
+      const d = distanceToSegment(points[i]!, points[from]!, points[to]!)
+      if (d > distance) {
+        farthest = i
+        distance = d
+      }
+    }
+    if (farthest < 0) continue
+    kept.add(farthest)
+    spans.push([from, farthest], [farthest, to])
+  }
+  if (kept.size > limit) return simplifyStroke(points, tolerance * 2, limit)
+  return [...kept].sort((a, b) => a - b)
+}

@@ -2,7 +2,7 @@
  * Custom chart overlays. Each overlay only turns time/price points into canvas
  * figures; the numbers come from `drawingMath` and `sessions`.
  */
-import { registerOverlay, type Chart, type OverlayFigure } from 'klinecharts'
+import { registerFigure, registerOverlay, utils, type Chart, type Coordinate, type OverlayFigure } from 'klinecharts'
 import { withAlpha } from '@/shared/theme/theme'
 import {
   FIB_EXTENSION_LEVELS,
@@ -13,6 +13,7 @@ import {
   formatDuration,
   formatSigned,
   measure,
+  nearPolyline,
   constrainPositionPoints,
   positionStats,
   POSITION_END,
@@ -21,6 +22,7 @@ import {
   POSITION_TARGET,
   type PositionSide,
 } from '../drawingMath'
+import { MAX_DRAWING_POINTS, useDrawings } from '../drawings'
 import { DEFAULT_TEXT_SIZE } from '../drawingStyle'
 import { useFibSettings, type FibStyle } from '../fibSettings'
 import { FONT_FAMILY, palette } from '../palette'
@@ -39,6 +41,8 @@ export interface TradeLineExtendData {
   label: string
   draft: boolean
   dim: boolean
+  /** Ends the label with an × that takes clicks. */
+  cancellable: boolean
 }
 
 export interface TradeMarkExtendData {
@@ -84,6 +88,17 @@ function hitBand(x1: number, y1: number, x2: number, y2: number): OverlayFigure 
       : { x: x1 - HIT_HALF, y: Math.min(y1, y2), width: HIT_HALF * 2, height: Math.abs(y2 - y1) },
     styles: { style: 'fill', color: 'rgba(0, 0, 0, 0)' },
   }
+}
+
+/** Draws nothing; takes clicks near a line of any shape. */
+const HIT_LINE = 'tvHitLine'
+
+/** A line through all of `points`, clickable a few px to either side. */
+function polylineFigures(points: Coordinate[], styles: Record<string, unknown>): OverlayFigure[] {
+  return [
+    { type: 'line', attrs: { coordinates: points }, styles: { lineCap: 'round', lineJoin: 'round', ...styles }, ignoreEvent: true },
+    { type: HIT_LINE, attrs: { coordinates: points } },
+  ]
 }
 
 /**
@@ -206,6 +221,36 @@ const pillStyle = (color: string, dim = false) => ({
   borderRadius: 3,
 })
 
+/** Side of the box around a line's ×. */
+const CLOSE_SIZE = 15
+
+/** An × in a small box centred at (`x`, `y`). Only an invisible square around it takes clicks. */
+function closeFigures(x: number, y: number, color: string): OverlayFigure[] {
+  const half = CLOSE_SIZE / 2
+  const arm = 3
+  const stroke = (dy: number): OverlayFigure => ({
+    type: 'line',
+    attrs: { coordinates: [{ x: x - arm, y: y - dy }, { x: x + arm, y: y + dy }] },
+    styles: { style: 'solid', size: 1.5, color, lineCap: 'round' },
+    ignoreEvent: true,
+  })
+  return [
+    {
+      type: 'rect',
+      attrs: { x: x - half, y: y - half, width: CLOSE_SIZE, height: CLOSE_SIZE },
+      styles: { style: 'stroke_fill', color: withAlpha(palette().bg, 0.9), borderColor: color, borderSize: 1, borderRadius: 3 },
+      ignoreEvent: true,
+    },
+    stroke(arm),
+    stroke(-arm),
+    {
+      type: 'rect',
+      attrs: { x: x - half - 3, y: y - half - 3, width: CLOSE_SIZE + 6, height: CLOSE_SIZE + 6 },
+      styles: { style: 'fill', color: 'rgba(0, 0, 0, 0)' },
+    },
+  ]
+}
+
 /** Index of the first bar at or after `timestamp`. */
 function barIndexAt(chart: Chart, timestamp: number): number {
   const bars = chart.getDataList()
@@ -224,6 +269,12 @@ let registered = false
 export function registerOverlays(): void {
   if (registered) return
   registered = true
+
+  registerFigure<{ coordinates: Coordinate[] }>({
+    name: HIT_LINE,
+    draw: () => {},
+    checkEventOn: (coordinate, attrs) => nearPolyline(coordinate, attrs.coordinates, HIT_HALF),
+  })
 
   registerOverlay({
     name: OVERLAY.horizontalLine,
@@ -270,6 +321,47 @@ export function registerOverlays(): void {
       return boxFigures(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y), {
         style: 'stroke_fill',
       })
+    },
+  })
+
+  // Connected line segments, one more for each click. It has no last step of its own: the chart
+  // component ends it, and only the most points a drawing may have ends it here.
+  registerOverlay({
+    name: OVERLAY.path,
+    totalStep: MAX_DRAWING_POINTS + 1,
+    needDefaultPointFigure: true,
+    needDefaultXAxisFigure: false,
+    needDefaultYAxisFigure: false,
+    createPointFigures: ({ coordinates }) => (coordinates.length < 2 ? [] : polylineFigures(coordinates, {})),
+  })
+
+  // Freehand: pressed, dragged, released. The library places the points between bars, by time.
+  registerOverlay({
+    name: OVERLAY.brush,
+    totalStep: 2,
+    drawingMode: 'continuous',
+    needDefaultPointFigure: false,
+    needDefaultXAxisFigure: false,
+    needDefaultYAxisFigure: false,
+    createPointFigures: ({ chart, coordinates, overlay }) => {
+      if (coordinates.length < 2) return []
+      // The library reads a position as "this far into the bar" but draws it from the bar's
+      // centre, half a bar to the right of the mouse.
+      const shift = chart.getBarSpace().bar / 2
+      const stroke = coordinates.map(({ x, y }) => ({ x: x - shift, y }))
+      const figures = polylineFigures(stroke, {})
+      if (useDrawings.getState().selectedId === overlay.id) {
+        // A stroke has no handles to drag; its ends are marked to show that it is selected.
+        for (const end of [stroke[0]!, stroke.at(-1)!]) {
+          figures.push({
+            type: 'circle',
+            attrs: { ...end, r: 4 },
+            styles: { style: 'stroke_fill', color: palette().bg, borderColor: lineColorOf(overlay.styles), borderSize: 1.5 },
+            ignoreEvent: true,
+          })
+        }
+      }
+      return figures
     },
   })
 
@@ -610,6 +702,10 @@ export function registerOverlays(): void {
       const base = data.kind === 'sl' ? p.loss : data.kind === 'tp' ? p.profit : data.kind === 'limit' ? p.accent : p.muted
       const alpha = data.dim ? 0.28 : 1
       const color = withAlpha(base, alpha)
+      const text = `${data.label}  ${value.toFixed(precisionOf(chart))}`
+      // Near the top the label goes under the line, clear of the price legend.
+      const below = point.y < 40
+      const labelEnd = 8 + 4 + utils.calcTextWidth(text, 11, 'normal', FONT_FAMILY) + 4
       return [
         {
           type: 'line',
@@ -617,16 +713,10 @@ export function registerOverlays(): void {
           styles: { style: 'dashed', dashedValue: data.draft ? [2, 4] : [6, 4], size: 1, color },
           ignoreEvent: true,
         },
+        ...(data.cancellable ? closeFigures(labelEnd + 3 + CLOSE_SIZE / 2, below ? point.y + 10 : point.y - 10, color) : []),
         {
           type: 'text',
-          attrs: {
-            x: 8,
-            // Near the top the label goes under the line, clear of the price legend.
-            y: point.y < 40 ? point.y + 3 : point.y - 3,
-            text: `${data.label}  ${value.toFixed(precisionOf(chart))}`,
-            align: 'left',
-            baseline: point.y < 40 ? 'top' : 'bottom',
-          },
+          attrs: { x: 8, y: below ? point.y + 3 : point.y - 3, text, align: 'left', baseline: below ? 'top' : 'bottom' },
           styles: {
             color,
             size: 11,

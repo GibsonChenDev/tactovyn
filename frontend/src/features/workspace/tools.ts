@@ -1,5 +1,6 @@
 import {
   ArrowUpRight,
+  Brush,
   Minus,
   MousePointer2,
   MoveHorizontal,
@@ -12,7 +13,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import type { ToolId } from '@/features/chart/drawings'
-import { ChannelIcon, FibExtensionIcon, FibRetracementIcon, LongPositionIcon, ShortPositionIcon } from './toolIcons'
+import { ChannelIcon, FibExtensionIcon, FibRetracementIcon, LongPositionIcon, PathIcon, ShortPositionIcon } from './toolIcons'
 
 export interface ToolDefinition {
   id: ToolId
@@ -50,6 +51,16 @@ export const TOOL_SECTIONS: ToolGroup[][] = [
         { id: 'channel', label: '平行通道', icon: ChannelIcon, hint: '點三下：基準線兩點、通道寬度' },
         { id: 'arrow', label: '箭頭', shortcut: 'A', icon: MoveUpRight, hint: '點兩下：起點、箭頭' },
       ],
+    },
+    {
+      key: 'path',
+      label: '連續線',
+      tools: [{ id: 'path', label: '連續線', shortcut: 'P', icon: PathIcon, hint: '點一下接一段，雙擊完成' }],
+    },
+    {
+      key: 'brush',
+      label: '筆刷',
+      tools: [{ id: 'brush', label: '筆刷', shortcut: 'B', icon: Brush, hint: '按住滑鼠拖曳' }],
     },
     {
       key: 'fib',

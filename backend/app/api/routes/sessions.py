@@ -181,6 +181,10 @@ def session_bars(
     )
 
 
+# A brush stroke needs many points; the workspace thins it out and stops at the same number.
+MAX_DRAWING_POINTS = 1000
+
+
 class DrawingPoint(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -206,7 +210,7 @@ class Drawing(BaseModel):
     symbol: str = Field(max_length=16)
     chartId: Literal["anchor", "confirm"]
     overlay: str = Field(min_length=1, max_length=40, pattern=r"^[A-Za-z]+$")
-    points: list[DrawingPoint] = Field(min_length=1, max_length=8)
+    points: list[DrawingPoint] = Field(min_length=1, max_length=MAX_DRAWING_POINTS)
     style: DrawingStyle | None = None
     text: str | None = Field(default=None, max_length=500)
     locked: bool | None = None

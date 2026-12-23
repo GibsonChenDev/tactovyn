@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useDrawings, type Drawing } from '@/features/chart/drawings'
+import { currentPath } from '@/features/chart/openPaths'
 import { api } from '@/shared/api/client'
 
 export type SaveState = 'loading' | 'saved' | 'saving' | 'save-error' | 'load-error'
@@ -74,6 +75,7 @@ export function useDrawingPersistence(sessionId: string): { state: SaveState; re
 
     return () => {
       active = false
+      currentPath()?.finish() // a line still being clicked out is kept as far as it went
       unsubscribe()
       clearTimeout(timer)
       void save() // leaving within the debounce window must not lose the last edit

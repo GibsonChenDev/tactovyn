@@ -230,6 +230,17 @@ def test_drawings_round_trip_and_validation(api: TestClient) -> None:
         assert api.put(url, json={"drawings": [{**styled, "style": bad}]}).status_code == 422
     assert api.put(url, json={"drawings": [{**styled, "text": "x" * 501}]}).status_code == 422
 
+    stroke = {
+        **drawing,
+        "id": "d3",
+        "overlay": "tvBrush",
+        "points": [{"timestamp": START_MS + i, "value": 1.08} for i in range(1000)],
+    }
+    assert api.put(url, json={"drawings": [stroke]}).status_code == 200
+    assert api.get(url).json() == {"drawings": [stroke]}
+    longer = {**stroke, "points": [*stroke["points"], {"timestamp": START_MS, "value": 1.08}]}
+    assert api.put(url, json={"drawings": [longer]}).status_code == 422
+
     too_many = [{**drawing, "id": f"d{i}"} for i in range(501)]
     response = api.put(url, json={"drawings": too_many})
     assert response.status_code == 422 and response.json()["code"] == "TOO_MANY_DRAWINGS"

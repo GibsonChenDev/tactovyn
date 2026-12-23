@@ -15,6 +15,8 @@ export interface TradeLine {
   /** Not yet sent: a level being typed into the order ticket. */
   draft: boolean
   dim: boolean
+  /** Set when the line can be taken off the chart by its ×. */
+  cancel?: () => void
 }
 
 export interface TradeMark {
@@ -62,7 +64,13 @@ const MAX_MARKED_TRADES = 200
 
 const DRAFT_LABEL: Record<DraftLine['kind'], string> = { limit: '草稿 限價', sl: '草稿 停損', tp: '草稿 停利' }
 
-export function buildTradeLayer(trading: Trading | undefined, drafts: DraftLine[], selectedTradeId: number | null): TradeLayer {
+/** `cancelOrder` asks to cancel a pending order; left out when orders cannot be cancelled. */
+export function buildTradeLayer(
+  trading: Trading | undefined,
+  drafts: DraftLine[],
+  selectedTradeId: number | null,
+  cancelOrder?: (orderId: number) => void,
+): TradeLayer {
   const lines: TradeLine[] = drafts.map((draft) => ({
     id: `draft-${draft.kind}`,
     kind: draft.kind,
@@ -70,6 +78,7 @@ export function buildTradeLayer(trading: Trading | undefined, drafts: DraftLine[
     label: DRAFT_LABEL[draft.kind],
     draft: true,
     dim: false,
+    cancel: draft.clear,
   }))
   const marks: TradeMark[] = []
   const boxes: TradeBox[] = []
@@ -85,6 +94,7 @@ export function buildTradeLayer(trading: Trading | undefined, drafts: DraftLine[
       label: `#${order.id} 限價${SIDE_LABEL[order.side]} ${order.lots} 手`,
       draft: false,
       dim: dimmed(null),
+      cancel: cancelOrder && (() => cancelOrder(order.id)),
     })
   }
   for (const trade of trading.trades.slice(0, MAX_MARKED_TRADES)) {

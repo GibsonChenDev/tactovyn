@@ -7,10 +7,18 @@ import type { TradeLayer } from '@/features/trading/tradeLayer'
 import { useTradingUi } from '@/features/trading/tradingStore'
 import { useTheme } from '@/shared/theme/theme'
 import { Button } from '@/shared/ui/Button'
-import { TOOL_OVERLAY, useDrawings, type ChartId, type Drawing, type DrawingPoint } from './drawings'
+import {
+  MAX_DRAWING_POINTS,
+  REPEATING_TOOLS,
+  TOOL_OVERLAY,
+  useDrawings,
+  type ChartId,
+  type Drawing,
+  type DrawingPoint,
+} from './drawings'
 import { overlayMode, useDrawingPrefs } from './drawingPrefs'
 import { overlayStyles } from './drawingStyle'
-import { defaultPosition, POSITION_ENTRY, type PositionSide } from './drawingMath'
+import { defaultPosition, POSITION_ENTRY, simplifyStroke, strokeNeighbours, type PositionSide } from './drawingMath'
 import { OVERLAY } from './overlays/names'
 import {
   registerOverlays,
@@ -28,6 +36,7 @@ import { barFeeds, type BarFeed } from './barFeed'
 import { charts } from './chartRegistry'
 import { inkOn, useChartBackground } from './chartBackground'
 import { DrawingToolbar } from './DrawingToolbar'
+import { currentPath, openPaths, type OpenPath } from './openPaths'
 import { useTextEditor } from './textEditorStore'
 import { useFibSettings, type FibStyle } from './fibSettings'
 import { chartStyles, palette, refreshPalette, type CandleScheme } from './palette'
@@ -56,6 +65,13 @@ const POSITION_SIDE: Record<string, PositionSide> = {
 /** A new position's size on screen: stop this far from the entry, and this wide. */
 const POSITION_RISK_PX = 40
 const POSITION_WIDTH_PX = 160
+
+/** A brush point is averaged with its neighbours this near, to steady the line. */
+const BRUSH_STEADY_PX = 5
+/** How far a brush stroke may move when its needless points are dropped. */
+const BRUSH_TOLERANCE_PX = 0.25
+/** A press that moves less than this is a click, not a stroke or a drag. Same as the library's. */
+const CLICK_SLOP_PX = 5
 
 /** Data a drawing's overlay draws from: the Fibonacci style, or a text drawing's words. */
 function drawingExtendData(drawing: Pick<Drawing, 'overlay' | 'text' | 'style'>, fib: FibStyle): FibStyle | TextExtendData | undefined {
@@ -112,9 +128,9 @@ function chartPoints(points: DrawingPoint[]): DrawingPoint[] {
   return points.map((p) => ({ ...p }))
 }
 
-function overlayPoints(event: OverlayEvent<unknown>): DrawingPoint[] | null {
+function overlayPoints(event: Pick<OverlayEvent<unknown>, 'overlay'>, count = Infinity): DrawingPoint[] | null {
   const points: DrawingPoint[] = []
-  for (const point of event.overlay.points) {
+  for (const point of event.overlay.points.slice(0, count)) {
     if (point.timestamp === undefined || point.value === undefined) return null
     points.push({ timestamp: point.timestamp, value: point.value })
   }
@@ -143,6 +159,35 @@ function positionPoints(chart: Chart, side: PositionSide, entry: DrawingPoint | 
     { timestamp: entry.timestamp, value: target },
     { timestamp: end, value: entry.value },
   ]
+}
+
+/** A stroke just drawn, steadied and without the points that make no visible difference; null for a mere click. */
+function brushPoints(chart: Chart, event: OverlayEvent<unknown>): DrawingPoint[] | null {
+  const raw = event.overlay.points.filter((p) => p.timestamp !== undefined && p.value !== undefined) as (DrawingPoint & { dataIndex?: number })[]
+  const barWidth = chart.getBarSpace().bar
+  const heights = [chart.convertToPixel(raw.map((p) => ({ value: p.value })), { paneId: CANDLE_PANE })].flat()
+  const pixels = raw.map((p, i) => ({ x: (p.dataIndex ?? 0) * barWidth, y: heights[i]?.y ?? 0 }))
+  const span = (key: 'x' | 'y') => Math.max(...pixels.map((p) => p[key])) - Math.min(...pixels.map((p) => p[key]))
+  if (pixels.length < 2 || span('x') + span('y') < CLICK_SLOP_PX) return null
+
+  const reach = strokeNeighbours(pixels, BRUSH_STEADY_PX)
+  const steady = <T,>(values: T[], pick: (value: T) => number) =>
+    values.map((_, i) => {
+      const around = values.slice(i - reach[i]!, i + reach[i]! + 1)
+      return around.reduce((sum, value) => sum + pick(value), 0) / around.length
+    })
+  const [x, y] = [steady(pixels, (p) => p.x), steady(pixels, (p) => p.y)]
+  const [timestamp, value] = [steady(raw, (p) => p.timestamp), steady(raw, (p) => p.value)]
+  return simplifyStroke(x.map((_, i) => ({ x: x[i]!, y: y[i]! })), BRUSH_TOLERANCE_PX, MAX_DRAWING_POINTS).map((i) => ({
+    timestamp: Math.round(timestamp[i]!),
+    value: value[i]!,
+  }))
+}
+
+/** A drawing is selected by a click, but not by the click that ends one while its tool stays armed. */
+function selectDrawing(event: OverlayEvent<unknown>): void {
+  const store = useDrawings.getState()
+  if (store.activeTool === 'cursor') store.select(event.overlay.id)
 }
 
 export function KChart(props: KChartProps) {
@@ -177,7 +222,9 @@ export function KChart(props: KChartProps) {
   const targetRef = useRef({ sessionId, timeframe })
   const syncRef = useRef(syncCrosshair)
   const cursorRef = useRef(cursorUtcMs)
+  const tradeLayerRef = useRef(tradeLayer)
   useEffect(() => {
+    tradeLayerRef.current = tradeLayer
     targetRef.current = { sessionId, timeframe }
     syncRef.current = syncCrosshair
     cursorRef.current = cursorUtcMs
@@ -337,7 +384,6 @@ export function KChart(props: KChartProps) {
     const mine = drawings.filter((d) => d.chartId === chartId && d.symbol === instrument.symbol)
     const fib: FibStyle = { levels: fibLevels, extendRight: fibExtendRight }
     const accent = palette().accent
-    const mode = overlayMode(magnet)
     const existing = new Set(chart.getOverlays({ groupId: DRAWINGS_GROUP }).map((o) => o.id))
     for (const drawing of mine) {
       if (existing.has(drawing.id)) {
@@ -346,7 +392,7 @@ export function KChart(props: KChartProps) {
           points: chartPoints(drawing.points),
           visible: !hidden,
           lock: lockAll || drawing.locked === true,
-          mode,
+          mode: overlayMode(magnet, drawing.overlay),
           extendData: drawingExtendData(drawing, fib),
           styles: overlayStyles(drawing.overlay, drawing.style, accent),
         })
@@ -358,7 +404,7 @@ export function KChart(props: KChartProps) {
           points: chartPoints(drawing.points),
           visible: !hidden,
           lock: lockAll || drawing.locked === true,
-          mode,
+          mode: overlayMode(magnet, drawing.overlay),
           extendData: drawingExtendData(drawing, fib),
           styles: overlayStyles(drawing.overlay, drawing.style, accent),
           ...CLEAN_AXES,
@@ -377,7 +423,7 @@ export function KChart(props: KChartProps) {
           const points = overlayPoints(event)
           if (points) store.updatePoints(event.overlay.id, points)
         },
-        onSelected: (event: OverlayEvent<unknown>) => store.select(event.overlay.id),
+        onClick: selectDrawing,
         onDoubleClick: openDrawingSettings,
         onDeselected: (event: OverlayEvent<unknown>) => {
           if (useDrawings.getState().selectedId === event.overlay.id) store.select(null)
@@ -397,7 +443,23 @@ export function KChart(props: KChartProps) {
     const draw = (id: string, name: string, at: Point | Point[], extendData: unknown, zLevel: number) => {
       const points = Array.isArray(at) ? at : [at]
       if (stale.delete(id)) chart.overrideOverlay({ id, points, extendData })
-      else chart.createOverlay({ name, id, groupId: TRADES_GROUP, lock: true, zLevel, points, extendData })
+      else {
+        chart.createOverlay({
+          name,
+          id,
+          groupId: TRADES_GROUP,
+          lock: true,
+          zLevel,
+          points,
+          extendData,
+          onClick: () => {
+            // The × of a line. While a price is being picked the click means that price instead.
+            if (!useTradingUi.getState().pricePick) tradeLayerRef.current.lines.find((line) => line.id === id)?.cancel?.()
+          },
+          // The library removes what is right-clicked unless told not to.
+          onRightClick: (event) => event.preventDefault?.(),
+        })
+      }
     }
     // An open position's block runs to the last bar shown, which is the replay position.
     const lastBarMs = chart.getDataList().at(-1)?.timestamp
@@ -414,7 +476,7 @@ export function KChart(props: KChartProps) {
       draw(box.id, OVERLAY.tradeBox, points, extendData, 4)
     }
     for (const line of tradeLayer.lines) {
-      const extendData: TradeLineExtendData = { kind: line.kind, label: line.label, draft: line.draft, dim: line.dim }
+      const extendData: TradeLineExtendData = { kind: line.kind, label: line.label, draft: line.draft, dim: line.dim, cancellable: !!line.cancel }
       draw(line.id, OVERLAY.tradeLine, { timestamp: 0, value: line.price }, extendData, 5)
     }
     for (const mark of tradeLayer.marks) {
@@ -465,77 +527,161 @@ export function KChart(props: KChartProps) {
     const container = containerRef.current
     const chart = chartRef.current
     if (!pricePick || !container || !chart) return
+    let pressed: { x: number; y: number } | null = null
+    const onMouseDown = (event: MouseEvent) => {
+      if (event.button === 0) pressed = { x: event.clientX, y: event.clientY }
+    }
     const onClick = (event: MouseEvent) => {
       event.stopPropagation()
       event.preventDefault()
+      // Dragging the chart to look for the price also ends in a click; that one picks nothing.
+      const moved = pressed ? Math.abs(event.clientX - pressed.x) + Math.abs(event.clientY - pressed.y) : 0
+      if (moved >= CLICK_SLOP_PX) return
       const box = container.getBoundingClientRect()
       const point = [
         chart.convertFromPixel([{ x: event.clientX - box.left, y: event.clientY - box.top }], { paneId: CANDLE_PANE }),
       ].flat()[0]
       if (point?.value === undefined || !Number.isFinite(point.value) || point.value <= 0) return
-      pricePick.onPick(point.value)
+      useTradingUi.getState().finishPricePick(point.value)
+    }
+    const onContextMenu = (event: MouseEvent) => {
+      event.preventDefault()
       useTradingUi.getState().cancelPricePick()
     }
+    container.addEventListener('mousedown', onMouseDown, true)
     container.addEventListener('click', onClick, true)
-    return () => container.removeEventListener('click', onClick, true)
+    container.addEventListener('contextmenu', onContextMenu, true)
+    return () => {
+      container.removeEventListener('mousedown', onMouseDown, true)
+      container.removeEventListener('click', onClick, true)
+      container.removeEventListener('contextmenu', onContextMenu, true)
+    }
   }, [pricePick])
 
   // Arm the active drawing tool on this chart; whichever chart is clicked first takes the drawing.
   useEffect(() => {
+    const container = containerRef.current
     const chart = chartRef.current
-    if (!chart) return
-    if (pendingRef.current) {
-      chart.removeOverlay({ id: pendingRef.current })
-      pendingRef.current = null
-    }
-    if (activeTool === 'cursor') return
+    if (!chart || !container || activeTool === 'cursor') return
     const id = crypto.randomUUID()
     const overlay = TOOL_OVERLAY[activeTool]
     const store = useDrawings.getState()
     const prefs = useDrawingPrefs.getState()
     const style = prefs.lastStyle[overlay]
+    const repeats = REPEATING_TOOLS.has(activeTool)
+    const isPath = overlay === OVERLAY.path
+    const save = (drawingId: string, points: DrawingPoint[]) =>
+      store.add({ id: drawingId, symbol: instrument.symbol, chartId, overlay, points, ...(style ? { style } : {}) })
+    const rearm = () => setArmCount((n) => n + 1)
+
+    // A path has no last step: it is ended by a double-click, a right-click, Enter or leaving the
+    // tool, and keeps the points clicked until then but not the one following the mouse.
+    const armed = () => (pendingRef.current === id ? chart.getOverlays({ id })[0] : undefined)
+    const placed = () => (armed()?.currentStep ?? 1) - 1
+    const endPath = (count: number) => {
+      const drawn = chart.getOverlays({ id })[0]
+      const points = drawn ? overlayPoints({ overlay: drawn }, count) : null
+      pendingRef.current = null
+      chart.removeOverlay({ id })
+      // Under a new id: the chart still counts the overlay it drew as the one clicked last.
+      if (points && points.length >= 2) save(crypto.randomUUID(), points)
+    }
+    const path: OpenPath = {
+      placed,
+      undoPoint: () => {
+        const drawn = armed()
+        const count = placed()
+        if (!drawn || count === 0) return
+        // The last clicked point goes; the one after it, which follows the mouse, moves up.
+        drawn.points.splice(count - 1, 1)
+        drawn.currentStep = count
+        chart.overrideOverlay({ id, visible: true })
+      },
+      finish: () => {
+        endPath(placed())
+        rearm()
+      },
+    }
+    // The second press of a double-click ends the path and adds no point of its own.
+    let placedAtPress = 0
+    const onMouseDown = () => {
+      placedAtPress = placed()
+      // A line runs on one chart: starting on the other ends it.
+      const open = currentPath()
+      if (open && open !== path) open.finish()
+    }
+    if (isPath) {
+      openPaths.set(chartId, path)
+      container.addEventListener('mousedown', onMouseDown, true)
+    }
+
     pendingRef.current = id
     chart.createOverlay({
       name: overlay,
       id,
       groupId: DRAWINGS_GROUP,
-      mode: overlayMode(prefs.magnet),
+      mode: overlayMode(prefs.magnet, overlay),
       styles: overlayStyles(overlay, style, palette().accent),
       extendData: overlay === OVERLAY.text ? drawingExtendData({ overlay, style }, useFibSettings.getState()) : undefined,
       ...CLEAN_AXES,
       onDrawEnd: (event) => {
-        let points = overlayPoints(event)
+        if (isPath) {
+          endPath(placedAtPress)
+          rearm()
+          return
+        }
+        let points = overlay === OVERLAY.brush ? brushPoints(chart, event) : overlayPoints(event)
         pendingRef.current = null
         const side = POSITION_SIDE[overlay]
         if (points && side) points = positionPoints(chart, side, points[POSITION_ENTRY])
-        if (points) {
-          store.add({ id, symbol: instrument.symbol, chartId, overlay, points, ...(style ? { style } : {}) })
-        } else chart.removeOverlay({ id })
-        if (overlay === OVERLAY.text && points) {
-          // A new text asks for its words at once; the tool does not stay armed behind the dialog.
-          store.setTool('cursor')
-          useTextEditor.getState().open(id)
-        } else if (useDrawingPrefs.getState().stayInDrawMode) setArmCount((n) => n + 1)
-        else store.setTool('cursor')
+        if (points) save(id, points)
+        else chart.removeOverlay({ id })
+        if (repeats) {
+          rearm()
+          return
+        }
+        store.setTool('cursor')
+        // A new text asks for its words at once.
+        if (overlay === OVERLAY.text && points) useTextEditor.getState().open(id)
       },
       onPressedMoveEnd: (event) => {
         const points = overlayPoints(event)
         if (points) store.updatePoints(id, points)
       },
-      onSelected: () => store.select(id),
+      onClick: selectDrawing,
       onDoubleClick: openDrawingSettings,
       onDeselected: () => {
         if (useDrawings.getState().selectedId === id) store.select(null)
       },
-      onRightClick: (event) => event.preventDefault?.(),
+      onRightClick: (event) => {
+        event.preventDefault?.()
+        if (pendingRef.current !== id) return // drawn already
+        if (isPath && placed() > 0) path.finish()
+        else store.setTool('cursor')
+      },
     })
+    return () => {
+      if (isPath) {
+        openPaths.delete(chartId)
+        container.removeEventListener('mousedown', onMouseDown, true)
+      }
+      // Not when the whole chart is gone, nor after this drawing was finished.
+      if (chartRef.current !== chart || pendingRef.current !== id) return
+      if (isPath) endPath(placed())
+      else {
+        pendingRef.current = null
+        chart.removeOverlay({ id })
+      }
+    }
   }, [activeTool, chartId, instrument.symbol, armCount])
 
   // The magnet applies to a tool already armed, too.
   useEffect(() => {
     const id = pendingRef.current
-    if (id) chartRef.current?.overrideOverlay({ id, mode: overlayMode(magnet) })
-  }, [magnet])
+    if (id && activeTool !== 'cursor') {
+      chartRef.current?.overrideOverlay({ id, mode: overlayMode(magnet, TOOL_OVERLAY[activeTool]) })
+    }
+  }, [magnet, activeTool])
 
   return (
     <div
@@ -545,7 +691,19 @@ export function KChart(props: KChartProps) {
       style={background ? ({ '--bg': background } as CSSProperties) : undefined}
       data-testid={`canvas-${chartId}`}
     >
-      {showToolbar && selectedDrawing ? <DrawingToolbar drawing={selectedDrawing} /> : null}
+      {pricePick ? (
+        <div
+          className="absolute top-2 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-md border border-border-strong bg-surface py-0.5 pr-0.5 pl-3 text-xs whitespace-nowrap text-text shadow-pop"
+          data-testid={`pick-banner-${chartId}`}
+        >
+          點一下選擇{pricePick.label}
+          <Button size="sm" variant="ghost" onClick={() => useTradingUi.getState().cancelPricePick()} data-testid={`pick-cancel-${chartId}`}>
+            取消
+          </Button>
+        </div>
+      ) : showToolbar && selectedDrawing ? (
+        <DrawingToolbar drawing={selectedDrawing} />
+      ) : null}
       <div
         ref={containerRef}
         className={pricePick ? 'size-full cursor-crosshair' : 'size-full'}
