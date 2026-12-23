@@ -2,11 +2,10 @@ import { describe, expect, it } from 'vitest'
 import { paceText, progress, stepUnits } from './replayModel'
 
 describe('replay model', () => {
-  it('offers one minute, one hour and the strategy timeframes, smallest first, without duplicates', () => {
-    expect(stepUnits('4H', '15m')).toEqual(['1m', '15m', '1H', '4H'])
-    expect(stepUnits('1H', '30m')).toEqual(['1m', '30m', '1H'])
-    expect(stepUnits('5m', '1m')).toEqual(['1m', '5m', '1H'])
-    expect(stepUnits('1W', '1D')).toEqual(['1m', '1H', '1D', '1W'])
+  it('offers 1m to 4H and longer strategy timeframes, smallest first, without duplicates', () => {
+    expect(stepUnits('1H', '1H')).toEqual(['1m', '5m', '15m', '30m', '1H', '4H'])
+    expect(stepUnits('4H', '15m')).toEqual(['1m', '5m', '15m', '30m', '1H', '4H'])
+    expect(stepUnits('1W', '1D')).toEqual(['1m', '5m', '15m', '30m', '1H', '4H', '1D', '1W'])
   })
 
   it('reports progress through the period, clamped', () => {

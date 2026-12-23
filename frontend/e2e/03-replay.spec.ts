@@ -84,6 +84,13 @@ test('step by step: the clock, the state and both charts follow the server', asy
   await expectChartMatchesServer(page, session, 'confirm', '30m')
 
   // A larger step ends on that timeframe's close, wherever it started from.
+  const steps = page.getByTestId('replay-unit').locator('option')
+  await expect(steps).toHaveText(['每步 1m', '每步 5m', '每步 15m', '每步 30m', '每步 1H', '每步 4H'])
+  for (const [unit, time] of [['5m', '00:05'], ['15m', '00:15']] as const) {
+    await page.getByTestId('replay-unit').selectOption(unit)
+    await page.getByTestId('replay-step').click()
+    await expect(cursor(page)).toHaveText(`2025-03-19 ${time}`)
+  }
   await page.getByTestId('replay-unit').selectOption('30m')
   await page.getByTestId('replay-step').click()
   await expect(cursor(page)).toHaveText('2025-03-19 00:30')
@@ -94,7 +101,10 @@ test('step by step: the clock, the state and both charts follow the server', asy
   await expect(cursor(page)).toHaveText('2025-03-19 02:00')
   await expectChartMatchesServer(page, session, 'anchor', '1H')
   await expectChartMatchesServer(page, session, 'confirm', '30m')
-  expect((await serverSession(page, session.id)).revision).toBe(5)
+  await page.getByTestId('replay-unit').selectOption('4H')
+  await page.getByTestId('replay-step').click()
+  await expect(cursor(page)).toHaveText('2025-03-19 04:00')
+  expect((await serverSession(page, session.id)).revision).toBe(8)
   await page.screenshot({ path: `${SHOTS}/../m2/replay-stepped-1440x900-dark.png` })
 })
 
