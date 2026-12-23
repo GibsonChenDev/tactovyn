@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { readPref, savePref } from '@/shared/lib/prefs'
 import { FIB_RETRACEMENT_LEVELS, normalizeFibLevels } from './drawingMath'
 
 /**
@@ -28,7 +29,7 @@ export const DEFAULT_FIB_STYLE: FibStyle = { levels: [...FIB_RETRACEMENT_LEVELS]
 
 function loadStyle(): FibStyle {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
+    const raw = readPref(STORAGE_KEY)
     if (!raw) return DEFAULT_FIB_STYLE
     const parsed = JSON.parse(raw) as Partial<FibStyle>
     return {
@@ -41,11 +42,7 @@ function loadStyle(): FibStyle {
 }
 
 function saveStyle(style: FibStyle): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(style))
-  } catch {
-    // Storage unavailable: the choice still applies for this visit.
-  }
+  savePref(STORAGE_KEY, JSON.stringify(style))
 }
 
 export const useFibSettings = create<FibSettingsState>((set, get) => {

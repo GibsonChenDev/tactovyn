@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { readPref, savePref } from '@/shared/lib/prefs'
 import type { DrawingStyle } from './drawings'
 
 /** Off, snap only near a bar's open/high/low/close, or always snap to the nearest of them. */
@@ -36,7 +37,7 @@ const MAGNETS: readonly MagnetMode[] = ['off', 'weak', 'strong']
 
 function loadPrefs(): DrawingPrefs {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
+    const raw = readPref(STORAGE_KEY)
     if (!raw) return DEFAULT_PREFS
     const parsed = JSON.parse(raw) as Partial<DrawingPrefs>
     return {
@@ -55,11 +56,7 @@ export const useDrawingPrefs = create<DrawingPrefsState>((set, get) => {
   const apply = (patch: Partial<DrawingPrefs>) => {
     const { magnet, stayInDrawMode, lockAll, lastStyle, groupTool } = get()
     const next: DrawingPrefs = { magnet, stayInDrawMode, lockAll, lastStyle, groupTool, ...patch }
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
-    } catch {
-      // Storage unavailable: the choice still applies for this visit.
-    }
+    savePref(STORAGE_KEY, JSON.stringify(next))
     set(next)
   }
   return {

@@ -7,6 +7,7 @@ import { AutoRunBar } from '@/features/auto/AutoRunBar'
 import { useAutoJob } from '@/features/auto/useAutoJob'
 import { locateOnCharts, scrollChartsTo } from '@/features/chart/chartRegistry'
 import { useDrawings, type ChartId } from '@/features/chart/drawings'
+import { ChartBackgroundButton } from '@/features/chart/ChartBackgroundDialog'
 import { FibSettingsDialog } from '@/features/chart/FibSettingsDialog'
 import { TextEditorDialog } from '@/features/chart/TextEditor'
 import type { Timeframe } from '@/features/chart/timeframes'
@@ -368,8 +369,9 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
           />
         ) : null}
         <div className="mx-1 hidden h-4 w-px shrink-0 bg-border xl:block" />
-        <div className="hidden xl:block">
+        <div className="hidden shrink-0 items-center gap-1.5 xl:flex">
           <CandleSchemeSwitch value={candleScheme} onChange={setCandleScheme} />
+          <ChartBackgroundButton />
         </div>
         <span aria-live="polite" className="ml-3 min-w-0 truncate text-xs text-accent" data-testid="tool-hint">
           {pricePick

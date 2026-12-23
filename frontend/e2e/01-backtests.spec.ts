@@ -1,5 +1,6 @@
-import { expect, test } from '@playwright/test'
+import { expect } from '@playwright/test'
 import { chartsReady, createSession, expectNoPageOverflow, PAGE_DATA, SHOTS, VIEWPORTS, XAUUSD_DATASET } from './helpers'
+import { test } from './test'
 
 test.use({ viewport: { width: 1440, height: 900 } })
 

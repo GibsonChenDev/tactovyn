@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
+import { ChartBackgroundButton } from '@/features/chart/ChartBackgroundDialog'
 import { UpdatePanel } from '@/features/update/UpdatePanel'
 import { useWorkspace } from '@/features/workspace/workspaceStore'
 import { api } from '@/shared/api/client'
@@ -42,6 +43,9 @@ export function SettingsPage() {
         </Row>
         <Row label="K 線配色" hint="紅綠：上漲青綠、下跌紅。黑白：上漲空心、下跌實心。">
           <CandleSchemeSwitch size="md" value={candleScheme} onChange={setCandleScheme} />
+        </Row>
+        <Row label="圖表背景" hint="K 線圖的背景顏色。文字與格線會自動換成看得清楚的顏色。">
+          <ChartBackgroundButton size="md" />
         </Row>
         <Row label="時區" hint="畫面上的時間與回測起迄日都以這個時區顯示；資料本身以 UTC 儲存。">
           <span className="tabular text-[13px] text-text">{DISPLAY_TIME_ZONE}（UTC+8）</span>

@@ -21,6 +21,7 @@ from app.api.routes import (
     cloud_link,
     data,
     market,
+    preferences,
     reports,
     sessions,
     strategy,
@@ -31,6 +32,7 @@ from app.application import accounts
 from app.application.auto import Worker
 from app.application.errors import AppError
 from app.application.market_data import MonthFetcher
+from app.application.preferences import PreferenceStore
 from app.application.sessions import complete_waiting, resume_waiting
 from app.application.updates import Updater
 from app.build_info import UPDATE_REPO
@@ -106,6 +108,7 @@ def _desktop(app: FastAPI, settings: Settings) -> None:
     """Backtests on this computer, owned by its single local user."""
     app.state.market_store = MarketDataStore(settings.market_data_dir)
     app.state.cloud_transport = cloud_client.http_transport
+    app.state.preferences = PreferenceStore(settings.data_dir)
     with app.state.session_factory() as db:
         ensure_local_user(db)
         db.commit()
@@ -153,6 +156,7 @@ def _desktop(app: FastAPI, settings: Settings) -> None:
     app.include_router(cloud_link.router)
     app.include_router(data.router)
     app.include_router(market.router)
+    app.include_router(preferences.router)
     app.include_router(reports.router)
     app.include_router(sessions.router)
     app.include_router(strategy.router)

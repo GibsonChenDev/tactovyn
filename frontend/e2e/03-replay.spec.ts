@@ -1,5 +1,6 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
 import { createSession, openWorkspace, pickTool, SHOTS, type CreatedSession } from './helpers'
+import { test } from './test'
 
 test.use({ viewport: { width: 1440, height: 900 } })
 
@@ -156,15 +157,15 @@ test('the position survives a reload and continues from there', async ({ page })
   await expect(cursor(page)).toHaveText('2025-03-19 03:00')
   await expect(state(page)).toHaveText('已暫停')
   await expectChartMatchesServer(page, session, 'anchor', '1H')
-  await page.getByTestId('replay-step').click() // step size is back to the 1m default
-  await expect(cursor(page)).toHaveText('2025-03-19 03:01')
+  await page.getByTestId('replay-step').click() // the chosen step size is remembered
+  await expect(cursor(page)).toHaveText('2025-03-19 04:00')
 
   // The list shows where it stands and offers to continue.
   await page.getByTestId('back-to-list').click()
   const row = page.getByTestId('session-row').first()
   await expect(row).toContainText('已暫停')
   await row.getByRole('button', { name: '繼續' }).click()
-  await expect(cursor(page)).toHaveText('2025-03-19 03:01')
+  await expect(cursor(page)).toHaveText('2025-03-19 04:00')
 })
 
 test('playing to the end date completes the session and stops', async ({ page }) => {

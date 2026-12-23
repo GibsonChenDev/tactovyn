@@ -1,5 +1,6 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
 import { SHOTS } from './helpers'
+import { test } from './test'
 
 test.use({ viewport: { width: 1440, height: 900 } })
 

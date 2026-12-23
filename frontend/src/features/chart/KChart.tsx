@@ -1,5 +1,5 @@
 import { dispose, init, type Chart, type Crosshair, type KLineData, type OverlayEvent } from 'klinecharts'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { api, type Instrument } from '@/shared/api/client'
 import { DISPLAY_TIME_ZONE } from '@/shared/lib/time'
 import type { StructureLayer } from '@/features/strategy/structureLayer'
@@ -26,6 +26,7 @@ import {
 } from './overlays/register'
 import { barFeeds, type BarFeed } from './barFeed'
 import { charts } from './chartRegistry'
+import { inkOn, useChartBackground } from './chartBackground'
 import { DrawingToolbar } from './DrawingToolbar'
 import { useTextEditor } from './textEditorStore'
 import { useFibSettings, type FibStyle } from './fibSettings'
@@ -153,7 +154,10 @@ export function KChart(props: KChartProps) {
   const [status, setStatus] = useState<Status>('loading')
   const [errorMessage, setErrorMessage] = useState('')
   const [dataVersion, setDataVersion] = useState(0)
-  const theme = useTheme((s) => s.theme)
+  const background = useChartBackground((s) => s.background)
+  const appTheme = useTheme((s) => s.theme)
+  /** Changes whenever the canvas colours do, so everything drawn is drawn again. */
+  const theme = `${appTheme} ${background ?? ''}`
 
   const drawings = useDrawings((s) => s.drawings)
   const selectedDrawing = useDrawings((s) => s.drawings.find((d) => d.id === s.selectedId))
@@ -534,7 +538,13 @@ export function KChart(props: KChartProps) {
   }, [magnet])
 
   return (
-    <div className="relative size-full min-h-0">
+    <div
+      className="relative size-full min-h-0 bg-bg"
+      // On a chosen background, messages and tools over the chart take the colours that read on it.
+      data-theme={background ? inkOn(background) : undefined}
+      style={background ? ({ '--bg': background } as CSSProperties) : undefined}
+      data-testid={`canvas-${chartId}`}
+    >
       {showToolbar && selectedDrawing ? <DrawingToolbar drawing={selectedDrawing} /> : null}
       <div
         ref={containerRef}

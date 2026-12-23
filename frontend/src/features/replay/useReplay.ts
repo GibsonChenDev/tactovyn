@@ -4,7 +4,23 @@ import { applyAdvance, barFeeds } from '@/features/chart/barFeed'
 import { applyStrategyStep } from '@/features/strategy/useStrategyState'
 import type { Timeframe } from '@/features/chart/timeframes'
 import { api, ApiError, type AdvanceRequest, type BacktestSession } from '@/shared/api/client'
-import type { Speed } from './replayModel'
+import { readPref, savePref } from '@/shared/lib/prefs'
+import { SPEEDS, stepUnits, type Speed } from './replayModel'
+
+const UNIT_KEY = 'tactovyn.replayUnit'
+const SPEED_KEY = 'tactovyn.replaySpeed'
+
+/** The step last chosen, when this backtest offers it. */
+function savedUnit(session: BacktestSession): Timeframe {
+  const { anchor_timeframe, confirm_timeframe } = session.config
+  const saved = readPref(UNIT_KEY)
+  return stepUnits(anchor_timeframe as Timeframe, confirm_timeframe as Timeframe).find((u) => u === saved) ?? '1m'
+}
+
+function savedSpeed(): Speed {
+  const saved = Number(readPref(SPEED_KEY))
+  return SPEEDS.find((s) => s === saved) ?? 1
+}
 
 export interface Replay {
   playing: boolean
@@ -35,8 +51,8 @@ export function useReplay(session: BacktestSession, viewing: readonly Timeframe[
   const queryClient = useQueryClient()
   const [playing, setPlaying] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [unit, setUnit] = useState<Timeframe>('1m')
-  const [speed, setSpeed] = useState<Speed>(1)
+  const [unit, setUnit] = useState<Timeframe>(() => savedUnit(session))
+  const [speed, setSpeed] = useState<Speed>(savedSpeed)
   const [error, setError] = useState<string | null>(null)
 
   const latest = useRef({ session, viewing, unit, speed })
@@ -132,8 +148,14 @@ export function useReplay(session: BacktestSession, viewing: readonly Timeframe[
     speed,
     error,
     canAdvance,
-    setUnit,
-    setSpeed,
+    setUnit: (next) => {
+      savePref(UNIT_KEY, next)
+      setUnit(next)
+    },
+    setSpeed: (next) => {
+      savePref(SPEED_KEY, String(next))
+      setSpeed(next)
+    },
     play: () => canAdvance && setPlaying(true),
     pause: () => setPlaying(false),
     step: () => {

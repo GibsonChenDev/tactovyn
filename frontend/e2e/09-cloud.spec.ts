@@ -1,5 +1,6 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
 import { createSession, SHOTS, type CreatedSession } from './helpers'
+import { test } from './test'
 
 /**
  * Desktop program and cloud report service together: two real services with separate

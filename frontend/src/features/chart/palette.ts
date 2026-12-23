@@ -1,7 +1,12 @@
 import type { DeepPartial, Styles } from 'klinecharts'
-import { token, withAlpha } from '@/shared/theme/theme'
+import { tokensOf, useTheme, withAlpha } from '@/shared/theme/theme'
+import { inkOn, mix, useChartBackground } from './chartBackground'
 
-/** Concrete colours for canvas drawing, resolved from the design tokens of the active theme. */
+/**
+ * Concrete colours for canvas drawing, resolved from the design tokens. On a background the user
+ * chose, the theme that reads best on it supplies the colours, and what must stay quieter than
+ * the text (axes, grid, hints) is mixed from the background itself.
+ */
 export interface ChartPalette {
   bg: string
   surface: string
@@ -29,21 +34,25 @@ export const FONT_FAMILY =
 let current: ChartPalette | null = null
 
 export function refreshPalette(): ChartPalette {
+  const { background } = useChartBackground.getState()
+  const theme = background ? inkOn(background) : useTheme.getState().theme
+  const token = tokensOf(theme)
+  const text = token('--text')
   current = {
-    bg: token('--bg'),
+    bg: background ?? token('--bg'),
     surface: token('--surface'),
     elevated: token('--elevated'),
-    border: token('--border'),
-    text: token('--text'),
-    muted: token('--text-muted'),
-    faint: token('--text-faint'),
+    border: background ? mix(background, text, 0.18) : token('--border'),
+    text,
+    muted: background ? mix(background, text, 0.7) : token('--text-muted'),
+    faint: background ? mix(background, text, 0.5) : token('--text-faint'),
     accent: token('--accent'),
     profit: token('--profit'),
     loss: token('--loss'),
     warning: token('--warning'),
     london: token('--london'),
     newyork: token('--newyork'),
-    sessionFillAlpha: document.documentElement.dataset.theme === 'light' ? 0.04 : 0.07,
+    sessionFillAlpha: theme === 'light' ? 0.04 : 0.07,
   }
   return current
 }

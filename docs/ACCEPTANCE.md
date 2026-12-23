@@ -757,3 +757,21 @@ EURUSD 12 週、固定停損 30 pips、停利 2R：已實現 −1,113.39（−11
 2. Liq Sweep 與 IDM 從突破到標出來，中位數 26 根、最多 135 根 K 線。
 3. 5m 回測的 4H 圖在起點前只有約 100 根歷史，起點附近的 4H 標示可能和更早開始的回測不同。
 4. 更新前建立的回測，已經列出的事件不會重算。
+
+## 圖表背景與偏好保存（2026-12-23）
+
+決策：X150、X151。程式：`application/preferences.py`、`api/routes/preferences.py`、前端 `shared/lib/prefs.ts`、`features/chart/chartBackground.ts`、`ChartBackgroundDialog.tsx`、`palette.ts`。
+
+| 檢查 | 結果 |
+| --- | --- |
+| `uv run pytest`（後端全部）、`ruff check`、`ruff format --check`、`mypy app` | 通過 |
+| `npx vitest run`（151 項）、`npx tsc -b`、`npx oxlint` | 通過 |
+| `npx playwright test`（111 項） | 110 項通過；1 項原本規定重新載入後回放步長回到 1m，依新需求改為記住，修改後單獨重跑通過 |
+| 桌面版啟動程式（無視窗模式）關閉後再啟動，連接埠不同 | 偏好仍在 |
+
+畫面證據：`docs/screenshots/preferences/`（合成資料）。
+
+已知限制：
+
+1. 沒有在 Windows 的實際視窗測試；重開後保留是用全新的瀏覽器與桌面版啟動程式分別驗證。
+2. 更新到這一版之前選過的偏好本來就沒有保存，要重新選一次。

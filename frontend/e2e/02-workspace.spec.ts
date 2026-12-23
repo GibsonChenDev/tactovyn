@@ -1,5 +1,6 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
 import { clickAt, createSession, pickTool, expectNoPageOverflow, openWorkspace, PAGE_DATA, SHOTS, VIEWPORTS } from './helpers'
+import { test } from './test'
 
 const rail = (page: Page) => page.getByRole('navigation', { name: '繪圖工具' })
 const saved = (page: Page) => expect(page.getByTestId('drawing-save')).toHaveAttribute('data-state', 'saved')
