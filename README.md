@@ -10,7 +10,7 @@
 | 登入 | 不需要 | 受邀帳號（投資人／管理者） |
 | 資料 | 這台電腦（SQLite＋Parquet） | PostgreSQL；沒有行情，不重新計算 |
 
-**策略狀態**：`MTF Structure CHoCH v0.1.0` 是未校準的暫定規則，尚未用客戶的實際圖例核對。所有績效數字只供研究。
+**策略狀態**：`MTF Structure CHoCH v0.1.0` 與 `SMC_v1 v0.1.0` 都是未校準的暫定規則，尚未用客戶的實際圖例核對。所有績效數字只供研究。SMC_v1 用改寫自開源程式的 ZigZag 找波段點，標 HH／HL／LH／LL、CHoCH 與 BOS，目前只描述結構，不下單。
 
 ## 文件
 
@@ -85,7 +85,7 @@ cd frontend && npx playwright test --trace off   # 自動啟動桌面版與雲�
 ```text
 backend/app/domain/market/          時間框架與 K 線行事曆、商品規格、K 線聚合
 backend/app/domain/backtesting/     撮合引擎：委託、成交、保證金、權益（人工與自動共用）
-backend/app/domain/strategy/        策略（獨立、以 id＋版本註冊）
+backend/app/domain/strategy/        策略（獨立、以 id＋版本註冊，共用 runner.py 的介面）；structure/ 是可重複使用的結構元件
 backend/app/domain/analytics/       績效統計與 RR 分析（精確分數運算）
 backend/app/application/            使用情境：回測、回放、交易、自動執行、報表、帳號、雲端報表
 backend/app/infrastructure/         資料庫、行情匯入與讀取、Exness 下載、雲端連線
