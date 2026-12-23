@@ -55,12 +55,28 @@ def test_it_reports_breaks_of_structure_and_changes_of_character() -> None:
         candle = by_close[event.detected_at_utc_ms]
         # Known no earlier than the swing it breaks, by a wick beyond it.
         assert event.detected_at_utc_ms >= level["confirmed_at_utc_ms"]
-        if event.direction == "LONG":
-            assert level["kind"] == "HIGH" and candle.high > level["price"]
-            assert event.price_levels["break"] == candle.high
+        assert level["kind"] == ("HIGH" if event.direction == "LONG" else "LOW")
+        sign = 1 if event.direction == "LONG" else -1
+        wick = candle.high if event.direction == "LONG" else candle.low
+        since = [
+            bar.high if event.direction == "LONG" else bar.low
+            for bar in BARS
+            if level["time_utc_ms"] < bar.open_utc_ms <= candle.open_utc_ms
+        ]
+        if event.details["passed_before_final"]:
+            # A wick went through the level before the swing was final, and this bar's
+            # did not: reported on the bar that made the swing final, with the furthest
+            # wick so far.
+            assert event.detected_at_utc_ms == level["confirmed_at_utc_ms"]
+            assert (wick - level["price"]) * sign <= 0
+            assert event.price_levels["break"] == max(since, key=lambda price: price * sign)
         else:
-            assert level["kind"] == "LOW" and candle.low < level["price"]
-            assert event.price_levels["break"] == candle.low
+            assert event.price_levels["break"] == wick
+        assert (event.price_levels["break"] - level["price"]) * sign > 0
+        # Never later than the bar after the swing became final, once a wick was beyond.
+        first = next(i for i, price in enumerate(since) if (price - level["price"]) * sign > 0)
+        if first < len(since) - 1:
+            assert event.detected_at_utc_ms == level["confirmed_at_utc_ms"]
         assert event.details["kind"] == ("CHOCH" if trend not in (None, event.direction) else "BOS")
         trend = event.direction
     # Some of them only by the wick: the bar closed back inside.
@@ -68,6 +84,7 @@ def test_it_reports_breaks_of_structure_and_changes_of_character() -> None:
         (by_close[e.detected_at_utc_ms].close <= e.price_levels["level"]) == (e.direction == "LONG")
         for e in breaks
     )
+    assert any(e.details["passed_before_final"] for e in breaks)
     assert len({e.event_id for e in events}) == len(events)
 
 

@@ -13,9 +13,14 @@ which is also the widely used definition of the two terms:
 * A level is broken at most once. The next break on that side needs a newer swing.
 
 It is fed swings from any detector. Call ``on_swing`` for the swings a bar made known,
-then ``on_bar`` with that bar: a level and the close that breaks it may become known at
-the same close (a fast reversal that went through the level before the swing behind it
-was final).
+then ``on_bar`` with that bar: a level and the bar that breaks it may become known at
+the same close.
+
+One addition of ours, for detectors that report a swing some bars after it formed: price
+may have gone through the level in between. With ``wicks``, ``on_swing`` takes the
+furthest wick beyond the swing so far (``passed``), and the break is then reported on the
+bar that made the swing known, the first moment it can be known. Without this the level
+would wait for price to come back to it, and be reported many bars after it was passed.
 """
 
 from __future__ import annotations
@@ -42,6 +47,9 @@ class StructureBreak:
     #: The price that counted as beyond the level: the close, or the wick with ``wicks``.
     price: int
     close: int
+    #: True when price went through the level before the swing was known, on an earlier
+    #: bar than this one. ``price`` is then the furthest wick beyond it up to this bar.
+    passed_before_known: bool = False
 
 
 @dataclass(slots=True)
@@ -77,13 +85,19 @@ class BreakWatch:
     def __init__(self, *, wicks: bool = False, state: BreakWatchState | None = None) -> None:
         self.wicks = wicks
         self.state = state or BreakWatchState()
+        # Between ``on_swing`` and the ``on_bar`` of the same bar only: not saved.
+        self._passed: dict[str, int] = {}
 
-    def on_swing(self, swing: Swing) -> None:
-        """A newly known swing becomes the watched level of its side."""
+    def on_swing(self, swing: Swing, passed: int | None = None) -> None:
+        """A newly known swing becomes the watched level of its side. ``passed`` is the
+        furthest wick beyond it since it formed, if any; it counts only with ``wicks``."""
         if swing.kind == "HIGH":
             self.state.high, self.state.high_broken = swing, False
         else:
             self.state.low, self.state.low_broken = swing, False
+        self._passed.pop(swing.kind, None)
+        if passed is not None and self.wicks:
+            self._passed[swing.kind] = passed
 
     def on_bar(self, bar: Bar) -> list[StructureBreak]:
         """The watched levels this bar broke. A rising bar is asked about the high first,
@@ -93,26 +107,33 @@ class BreakWatch:
             broken = self._up(bar) if direction == "LONG" else self._down(bar)
             if broken is not None:
                 found.append(broken)
+        self._passed.clear()
         return found
 
     def _up(self, bar: Bar) -> StructureBreak | None:
         state = self.state
         price = bar.high if self.wicks else bar.close
+        earlier = False
+        if state.high is not None and price <= state.high.price and "HIGH" in self._passed:
+            price, earlier = self._passed["HIGH"], True
         if state.high is None or state.high_broken or price <= state.high.price:
             return None
         kind: BreakKind = "CHOCH" if state.trend == "DOWN" else "BOS"
         state.high_broken, state.trend = True, "UP"
         return StructureBreak(
-            kind, "LONG", state.high, bar.open_utc_ms, bar.close_utc_ms, price, bar.close
+            kind, "LONG", state.high, bar.open_utc_ms, bar.close_utc_ms, price, bar.close, earlier
         )
 
     def _down(self, bar: Bar) -> StructureBreak | None:
         state = self.state
         price = bar.low if self.wicks else bar.close
+        earlier = False
+        if state.low is not None and price >= state.low.price and "LOW" in self._passed:
+            price, earlier = self._passed["LOW"], True
         if state.low is None or state.low_broken or price >= state.low.price:
             return None
         kind: BreakKind = "CHOCH" if state.trend == "UP" else "BOS"
         state.low_broken, state.trend = True, "DOWN"
         return StructureBreak(
-            kind, "SHORT", state.low, bar.open_utc_ms, bar.close_utc_ms, price, bar.close
+            kind, "SHORT", state.low, bar.open_utc_ms, bar.close_utc_ms, price, bar.close, earlier
         )

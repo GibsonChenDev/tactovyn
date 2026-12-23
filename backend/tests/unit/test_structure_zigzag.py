@@ -222,3 +222,22 @@ def test_bad_settings_are_refused() -> None:
         ZigZagDetector(backstep=-1)
     with pytest.raises(ValueError):
         ZigZagDetector(atr_multiple=Fraction(0))
+
+
+def test_a_final_swing_says_how_far_price_went_beyond_it_meanwhile() -> None:
+    bars = walk(21, 1200)
+    detector = ZigZagDetector()
+    some = 0
+    for index, candle in enumerate(bars):
+        for found in detector.add(candle):
+            swing = found.swing
+            sign = 1 if swing.kind == "HIGH" else -1
+            since = [
+                (bar.high if swing.kind == "HIGH" else bar.low)
+                for bar in bars[: index + 1]
+                if bar.open_utc_ms > swing.time_utc_ms
+            ]
+            furthest = max(since, key=lambda price: price * sign)
+            assert found.passed == (furthest if (furthest - swing.price) * sign > 0 else None)
+            some += found.passed is not None
+    assert some > 0

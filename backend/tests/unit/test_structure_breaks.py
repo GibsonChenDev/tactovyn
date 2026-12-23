@@ -116,3 +116,30 @@ def test_state_round_trips_through_json() -> None:
     again = BreakWatch(state=BreakWatchState.from_json(saved))
     assert again.state == watch.state
     assert kinds(again, bar(30, 99)) == [("CHOCH", "SHORT")]
+
+
+def test_a_level_passed_before_it_was_known_breaks_on_the_bar_that_made_it_known() -> None:
+    watch = BreakWatch(wicks=True)
+    watch.on_swing(low(90, 0))
+    assert kinds(watch, bar(3, 80)) == [("BOS", "SHORT")]
+    # The high of 100 became known only now; a wick had already reached 104.
+    watch.on_swing(high(100, 4), passed=104)
+    (found,) = watch.on_bar(bar(8, 95))
+    assert (found.kind, found.direction, found.price, found.close) == ("CHOCH", "LONG", 104, 95)
+    assert found.passed_before_known
+    # Once only.
+    assert kinds(watch, bar(9, 110)) == []
+
+
+def test_a_bar_that_goes_through_itself_is_not_marked_as_passed_before() -> None:
+    watch = BreakWatch(wicks=True)
+    watch.on_swing(high(100, 4), passed=104)
+    (found,) = watch.on_bar(bar(8, 95, high=103))
+    assert (found.price, found.passed_before_known) == (103, False)
+
+
+def test_what_was_passed_does_not_carry_to_a_later_bar_or_count_for_closes() -> None:
+    watch = BreakWatch()
+    watch.on_swing(high(100, 4), passed=104)
+    assert kinds(watch, bar(8, 95, high=103)) == []
+    assert kinds(watch, bar(9, 101)) == [("BOS", "LONG")]

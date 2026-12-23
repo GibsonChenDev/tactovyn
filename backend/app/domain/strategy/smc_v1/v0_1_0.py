@@ -7,7 +7,8 @@ open-source rules rather than rules of our own:
 * ``structure.breaks``: a bar whose wick goes through the latest swing high or low is a
   change of character (CHoCH) when it goes against the trend and a break of structure
   (BOS) when it goes with it. The wick is enough; the bar need not close beyond the level
-  (the client's choice).
+  (the client's choice). A swing is final some bars after it formed; when a wick went
+  through it in between, the break is reported on the bar that made the swing final.
 
 This version describes structure only. It gives no signal and places no order.
 
@@ -108,7 +109,7 @@ class SmcV1Structure:
         # Swings first: a swing and the bar that breaks it can become known together.
         for found in self._zigzag.add(bar):
             labelled = self._labels.add(found.swing)
-            self._breaks.on_swing(found.swing)
+            self._breaks.on_swing(found.swing, found.passed)
             events.append(self._swing_event(found, labelled))
         events.extend(self._break_event(found) for found in self._breaks.on_bar(bar))
         return events
@@ -176,5 +177,6 @@ class SmcV1Structure:
                 "warmup": found.known_at_utc_ms <= self.start_utc_ms,
                 "kind": found.kind,
                 "by": "WICK" if BREAK_BY_WICK else "CLOSE",
+                "passed_before_final": found.passed_before_known,
             },
         )

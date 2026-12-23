@@ -88,6 +88,10 @@ class FinalSwing:
     #: True when the final point is not the last accepted pivot but a more extreme wick
     #: of the same leg.
     snapped: bool
+    #: The furthest wick beyond the swing among the bars after it, up to and including
+    #: the bar that made it final; None when no wick went beyond. A swing is final some
+    #: bars after it formed, and price can go through it in between.
+    passed: int | None = None
 
 
 @dataclass(slots=True)
@@ -266,6 +270,10 @@ class ZigZagDetector:
                 if (wick - price) * _sign(point.kind) > 0:
                     number, time_utc_ms, price = seen.number, seen.open_utc_ms, wick
         swing = Swing(point.kind, time_utc_ms, price, known_at)
+        state.leg = [seen for seen in state.leg if seen.number > number]
+        sign = _sign(point.kind)
+        wicks = [seen.high if point.kind == "HIGH" else seen.low for seen in state.leg]
+        furthest = max(wicks, key=lambda wick: wick * sign, default=price)
         found = FinalSwing(
             swing=swing,
             previous=state.final,
@@ -273,7 +281,7 @@ class ZigZagDetector:
             moves=point.moves,
             bars_to_final=state.bars_seen - number,
             snapped=number != point.number,
+            passed=furthest if (furthest - price) * sign > 0 else None,
         )
         state.final = swing
-        state.leg = [seen for seen in state.leg if seen.number > number]
         return found
