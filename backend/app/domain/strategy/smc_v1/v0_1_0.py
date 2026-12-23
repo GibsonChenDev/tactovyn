@@ -5,10 +5,13 @@ open-source rules rather than rules of our own:
   spacing 3, reversal of 1.5 average true ranges). Only final swings are reported.
 * ``structure.labels``: HH / LH / HL / LL against the previous swing of the same kind.
 * ``structure.breaks``: a bar whose wick goes through the latest swing high or low is a
-  change of character (CHoCH) when it goes against the trend and a break of structure
-  (BOS) when it goes with it. The wick is enough; the bar need not close beyond the level
-  (the client's choice). A swing is final some bars after it formed; when a wick went
-  through it in between, the break is reported on the bar that made the swing final.
+  break. With the trend it is a break of structure (BOS). The first one against the trend
+  is not shown when it happens and turns nothing. If the trend then goes on (a BOS), it
+  was a liquidity sweep, and the swing it ended at is the inducement, named IDM H or IDM L
+  in place of its HH or LL; both appear together. Going beyond that swing instead is the
+  change of character (CHoCH). The sweep rule and counting wicks are the client's
+  choices. A swing is final some bars after it formed; when a wick went through it in
+  between, the break is reported on the bar that made the swing final.
 
 The same rules run separately on several timeframes at once (``ALSO_SHOWN`` and the
 session's own), each fed only its own closed bars, so a chart of any of them shows that
@@ -21,12 +24,17 @@ The strategy only ever receives closed bars, oldest first. It cannot look ahead.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Final
 
 from app.domain.strategy.events import Bar, StrategyEvent
 from app.domain.strategy.runner import PendingSwing, RunnerSettings
-from app.domain.strategy.structure.breaks import BreakWatch, BreakWatchState, StructureBreak
+from app.domain.strategy.structure.breaks import (
+    BreakWatch,
+    BreakWatchState,
+    LiquiditySweep,
+    StructureBreak,
+)
 from app.domain.strategy.structure.labels import LabelledSwing, SwingLabeler, SwingLabelerState
 from app.domain.strategy.structure.true_range import TrueRangeWindow
 from app.domain.strategy.structure.zigzag import (
@@ -51,6 +59,9 @@ RANGE_LENGTH: Final = DEFAULT_RANGE_LENGTH
 WARMUP_BARS: Final = 500
 #: A wick beyond the level breaks it; the bar need not close there.
 BREAK_BY_WICK: Final = True
+#: The first break against the trend does not turn it, only one beyond the swing that move
+#: ended at. When the trend goes on instead, it was a liquidity sweep (the client's rule).
+SWEEP_FIRST: Final = True
 #: Timeframes whose structure is always worked out, besides the session's own.
 ALSO_SHOWN: Final = ("5m", "15m", "1H", "4H")
 #: History before the start that a backtest on a small timeframe still reads, so that the
@@ -101,7 +112,9 @@ class _Frame:
             state=self.state.zigzag,
         )
         self._labels = SwingLabeler(self.state.labels)
-        self._breaks = BreakWatch(wicks=BREAK_BY_WICK, state=self.state.breaks)
+        self._breaks = BreakWatch(
+            wicks=BREAK_BY_WICK, sweep_first=SWEEP_FIRST, state=self.state.breaks
+        )
 
     def on_bar(self, bar: Bar) -> list[StrategyEvent]:
         events: list[StrategyEvent] = []
@@ -111,6 +124,7 @@ class _Frame:
             self._breaks.on_swing(found.swing, found.passed)
             events.append(self._swing_event(found, labelled))
         events.extend(self._break_event(found) for found in self._breaks.on_bar(bar))
+        events.extend(self._sweep_event(found, bar) for found in self._breaks.swept())
         return events
 
     def warming_up(self) -> bool:
@@ -152,7 +166,7 @@ class _Frame:
 
     def _break_event(self, found: StructureBreak) -> StrategyEvent:
         level = found.level
-        prefix = "CH" if found.kind == "CHOCH" else "BS"
+        prefix = {"CHOCH": "CH", "BOS": "BS", "LIQ_SWEEP": "LS"}[found.kind]
         return StrategyEvent(
             event_id=f"{prefix}-{self.timeframe}-{level.kind[0]}-{level.time_utc_ms}",
             type="STRUCTURE_BREAK",
@@ -170,6 +184,25 @@ class _Frame:
                 "kind": found.kind,
                 "by": "WICK" if BREAK_BY_WICK else "CLOSE",
                 "passed_before_final": found.passed_before_known,
+            },
+        )
+
+    def _sweep_event(self, found: LiquiditySweep, bar: Bar) -> StrategyEvent:
+        """Known only now, though the level was gone through on an earlier bar. The swing it
+        ended at was reported before and is not reported again: this carries its new name."""
+        event = self._break_event(found.crossing)
+        return replace(
+            event,
+            detected_at_utc_ms=bar.close_utc_ms,
+            referenced_swings={
+                **event.referenced_swings,
+                "inducement": found.inducement.as_dict(),
+            },
+            details={
+                **event.details,
+                "warmup": bar.close_utc_ms <= self.start_utc_ms,
+                "broke_at_utc_ms": found.crossing.known_at_utc_ms,
+                "inducement": f"IDM {found.inducement.kind[0]}",
             },
         )
 

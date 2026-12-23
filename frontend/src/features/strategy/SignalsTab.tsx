@@ -57,6 +57,12 @@ interface StructureBreaksProps {
   onLocate?: (utcMs: number) => void
 }
 
+/** What a break says about the trend. */
+function meaning(row: BreakRow): string {
+  if (row.kind === 'CHoCH') return row.direction === 'LONG' ? '，轉強' : '，轉弱'
+  return row.kind === 'Liq Sweep' ? '，流動性掃蕩，趨勢不變' : '，趨勢延續'
+}
+
 /** For a strategy that describes structure only: the levels it saw broken, newest first. */
 function StructureBreaks({ rows, timeframe, known, onLocate }: StructureBreaksProps) {
   if (!known.includes(timeframe)) {
@@ -69,7 +75,7 @@ function StructureBreaks({ rows, timeframe, known, onLocate }: StructureBreaksPr
   if (rows.length === 0) {
     return (
       <p className="px-3 py-6 text-center text-xs text-faint" data-testid="signals-empty">
-        到目前的回放位置為止，還沒有出現 CHoCH 或 BOS。這個策略版本只描述結構，不產生訊號。
+        到目前的回放位置為止，還沒有出現 CHoCH、BOS 或 Liq Sweep。這個策略版本只描述結構，不產生訊號。
       </p>
     )
   }
@@ -99,7 +105,7 @@ function StructureBreaks({ rows, timeframe, known, onLocate }: StructureBreaksPr
             <td className={cn(td, row.kind === 'CHoCH' ? 'font-medium text-text' : 'text-muted')}>{row.kind}</td>
             <td className={cn(td, row.direction === 'LONG' ? 'text-profit' : 'text-loss')}>
               {row.direction === 'LONG' ? `突破${row.levelLabel}` : `跌破${row.levelLabel}`}
-              {row.kind === 'CHoCH' ? (row.direction === 'LONG' ? '，轉強' : '，轉弱') : '，趨勢延續'}
+              {meaning(row)}
             </td>
             <td className={cn(td, num)}>{row.level}</td>
             <td className={cn(td, num)}>{row.close}</td>
@@ -151,8 +157,7 @@ export function SignalsTab({ state, error, intents, orders, completed, viewing, 
       <p className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-3 py-1.5 text-[11px] text-muted" data-testid="strategy-status">
         {isSingleTimeframe(state) ? (
           <span data-testid="strategy-swing-count">
-            時間框架 {shown} · 已定案 {swingCount} 個波段高低點 · CHoCH {breaks.filter((row) => row.kind === 'CHoCH').length} 次 · BOS{' '}
-            {breaks.filter((row) => row.kind === 'BOS').length} 次
+            時間框架 {shown} · 已定案 {swingCount} 個波段高低點 · {['CHoCH', 'BOS', 'Liq Sweep'].map((kind) => `${kind} ${breaks.filter((row) => row.kind === kind).length} 次`).join(' · ')}
           </span>
         ) : (
           <span>

@@ -10,7 +10,7 @@
 | 登入 | 不需要 | 受邀帳號（投資人／管理者） |
 | 資料 | 這台電腦（SQLite＋Parquet） | PostgreSQL；沒有行情，不重新計算 |
 
-**策略狀態**：`MTF Structure CHoCH v0.1.0` 與 `SMC_v1 v0.1.0` 都是未校準的暫定規則，尚未用客戶的實際圖例核對。所有績效數字只供研究。SMC_v1 用改寫自開源程式的 ZigZag 找波段點，標 HH／HL／LH／LL、CHoCH 與 BOS，目前只描述結構，不下單。
+**策略狀態**：`MTF Structure CHoCH v0.1.0` 與 `SMC_v1 v0.1.0` 都是未校準的暫定規則，尚未用客戶的實際圖例核對。所有績效數字只供研究。SMC_v1 用改寫自開源程式的 ZigZag 找波段點，標 HH／HL／LH／LL、BOS、Liq Sweep、IDM 與 CHoCH，目前只描述結構，不下單。
 
 ## 文件
 

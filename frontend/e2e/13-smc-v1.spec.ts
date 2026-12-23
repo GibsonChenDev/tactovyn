@@ -18,7 +18,7 @@ interface ServerEvent {
   timeframe: string
   detected_at_utc_ms: number
   direction: 'LONG' | 'SHORT' | null
-  swings: { swing?: Swing; previous?: Swing; level?: Swing }
+  swings: { swing?: Swing; previous?: Swing; level?: Swing; inducement?: Swing }
   details: { label?: string | null; kind?: string }
 }
 interface ServerStrategy {
@@ -96,7 +96,7 @@ test('an SMC_v1 backtest is created with one timeframe and nothing else to choos
   await expect(page.getByTestId('strategy-tf-anchor')).toContainText('15m')
 })
 
-test('the chart draws final swings, their labels, CHoCH and BOS exactly as far as the clock has gone', async ({ page }) => {
+test('the chart draws final swings, their labels, CHoCH, BOS and liquidity sweeps exactly as far as the clock has gone', async ({ page }) => {
   const session = await createSession(page, { ...ZIGZAG, anchor_timeframe: '15m' })
   await advance(page, session, '1D', 4)
   await page.goto(`/sessions/${session.id}`)
@@ -120,32 +120,48 @@ test('the chart draws final swings, their labels, CHoCH and BOS exactly as far a
   const breaks = breaksOf(served)
   const chochs = breaks.filter((event) => event.details.kind === 'CHOCH')
   const boses = breaks.filter((event) => event.details.kind === 'BOS')
+  const sweeps = breaks.filter((event) => event.details.kind === 'LIQ_SWEEP')
   expect(chochs.length).toBeGreaterThan(0)
   expect(boses.length).toBeGreaterThan(0)
-  expect(chochs.length + boses.length).toBe(breaks.length)
-  // A change of character goes against the break before it; a break of structure goes with it.
-  for (const [index, event] of breaks.entries()) {
-    const before = breaks[index - 1]
-    expect(event.details.kind).toBe(before && before.direction !== event.direction ? 'CHOCH' : 'BOS')
+  expect(sweeps.length).toBeGreaterThan(0)
+  expect(chochs.length + boses.length + sweeps.length).toBe(breaks.length)
+  // With the trend: a break of structure. Against it: a change of character, which turns it.
+  let trend: string | null = null
+  for (const event of breaks) {
     expect(event.detected_at_utc_ms).toBeGreaterThanOrEqual(event.swings.level!.confirmed_at_utc_ms)
+    if (event.details.kind === 'LIQ_SWEEP') {
+      // Known only after the level was gone through, together with where the move ended.
+      expect(event.swings.inducement).toBeTruthy()
+      expect(event.detected_at_utc_ms).toBeGreaterThan(Number(event.details.broke_at_utc_ms))
+      continue
+    }
+    expect(event.swings.inducement).toBeUndefined()
+    expect(event.details.kind).toBe(trend !== null && trend !== event.direction ? 'CHOCH' : 'BOS')
+    trend = event.direction ?? null
   }
 
   await expect.poll(async () => Object.keys(await drawn(page, 'anchor')).sort()).toEqual(expectedIds(served, '15m'))
   const onChart = await drawn(page, 'anchor')
-  for (const event of swings) expect(onChart[`swing-${event.id}`].label).toBe(event.details.label ?? undefined)
-  expect(new Set(swings.map((event) => event.details.label).filter(Boolean))).toEqual(new Set(['HH', 'HL', 'LH', 'LL']))
-  // CHoCH stands out; BOS is drawn fainter.
+  // Each sweep on the chart comes with the swing it ended at, named IDM.
+  const nameOf = (swing: Swing, label: unknown) =>
+    sweeps.find((event) => event.swings.inducement!.time_utc_ms === swing.time_utc_ms)?.details.inducement ?? label ?? undefined
+  for (const event of swings) expect(onChart[`swing-${event.id}`].label).toBe(nameOf(event.swings.swing!, event.details.label))
+  expect(new Set(Object.entries(onChart).filter(([id, mark]) => id.startsWith('swing-') && mark.label).map(([, mark]) => mark.label))).toEqual(new Set(['HH', 'HL', 'LH', 'LL', 'IDM H', 'IDM L']))
+  // CHoCH and Liq Sweep stand out; BOS is drawn fainter.
   for (const event of chochs) expect(onChart[`level-${event.id}`]).toEqual({ label: 'CHoCH', faded: false })
+  for (const event of sweeps) expect(onChart[`level-${event.id}`]).toEqual({ label: 'Liq Sweep', faded: false })
   for (const event of boses) expect(onChart[`level-${event.id}`]).toEqual({ label: 'BOS', faded: true })
 
   await page.getByTestId('tab-signals').click()
   await expect(page.getByTestId('strategy-swing-count')).toHaveText(
-    `時間框架 15m · 已定案 ${swings.length} 個波段高低點 · CHoCH ${chochs.length} 次 · BOS ${boses.length} 次`,
+    `時間框架 15m · 已定案 ${swings.length} 個波段高低點 · CHoCH ${chochs.length} 次 · BOS ${boses.length} 次 · Liq Sweep ${sweeps.length} 次`,
   )
   await expect(page.getByTestId('break-row')).toHaveCount(breaks.length)
   await expect(page.locator('[data-testid="break-row"][data-kind="CHoCH"]')).toHaveCount(chochs.length)
-  const newest = breaks.at(-1)!
-  await expect(page.getByTestId('break-row').first()).toHaveAttribute('data-kind', newest.details.kind === 'CHOCH' ? 'CHoCH' : 'BOS')
+  await expect(page.locator('[data-testid="break-row"][data-kind="Liq Sweep"]')).toHaveCount(sweeps.length)
+  const happened = (event: (typeof breaks)[number]) => Number(event.details.broke_at_utc_ms ?? event.detected_at_utc_ms)
+  const newest = [...breaks].sort((a, b) => happened(a) - happened(b)).at(-1)!
+  await expect(page.getByTestId('break-row').first()).toHaveAttribute('data-kind', { CHOCH: 'CHoCH', BOS: 'BOS', LIQ_SWEEP: 'Liq Sweep' }[String(newest.details.kind)]!)
   await expect(page.getByTestId('count-signals')).toHaveText('0')
   await expectNoPageOverflow(page)
   await page.waitForTimeout(350)

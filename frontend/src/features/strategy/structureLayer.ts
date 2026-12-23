@@ -7,7 +7,7 @@ export interface SwingMark {
   kind: 'HIGH' | 'LOW'
   timestamp: number
   price: number
-  /** How the swing stands against the one before it (HH, LH, HL, LL), when the strategy says. */
+  /** How the swing stands against the one before it (HH, LH, HL, LL), or IDM H / IDM L once the strategy says a liquidity sweep ended there. */
   label?: string
 }
 
@@ -66,12 +66,21 @@ export const DIRECTION_LABEL = { LONG: '多', SHORT: '空' } as const
 const SETUP_LABEL = { LONG: '跌破前低 · 多方候選', SHORT: '突破前高 · 空方候選' } as const
 
 /** Text on the line of a broken structure level, by the kind of break the strategy reports. */
-export const BREAK_LABEL: Record<string, string> = { CHOCH: 'CHoCH', BOS: 'BOS' }
+export const BREAK_LABEL: Record<string, string> = { CHOCH: 'CHoCH', BOS: 'BOS', LIQ_SWEEP: 'Liq Sweep' }
 
 /** The kind of a STRUCTURE_BREAK event as shown to the user. */
 export function breakLabel(event: StrategyEvent): string {
   const kind = event.details.kind
   return (typeof kind === 'string' && BREAK_LABEL[kind]) || '突破'
+}
+
+/**
+ * When the bar that went through a level closed. Mostly the moment the break was known; a
+ * liquidity sweep is known only later, when the trend went on, and says when it happened.
+ */
+export function brokeAt(event: StrategyEvent): number {
+  const at = event.details.broke_at_utc_ms
+  return typeof at === 'number' ? at : event.detected_at_utc_ms
 }
 
 /**
@@ -156,7 +165,7 @@ export function buildStructureLayer(state: StrategyState | undefined, viewing: T
         levels.push({
           id: `level-${event.id}`,
           fromTimestamp: broken.time_utc_ms,
-          toTimestamp: event.detected_at_utc_ms,
+          toTimestamp: brokeAt(event),
           price: Number(broken.price),
           label: breakLabel(event),
           labelSide: broken.kind === 'LOW' ? 'below' : 'above',
@@ -165,6 +174,11 @@ export function buildStructureLayer(state: StrategyState | undefined, viewing: T
           faded: event.details.kind === 'BOS',
         })
       }
+      // A liquidity sweep gives the swing it ended at, already on the chart, its new name.
+      const renamed = event.swings.inducement
+      const name = event.details.inducement
+      const mark = renamed && swings.findLast((swing) => swing.kind === renamed.kind && swing.timestamp === renamed.time_utc_ms)
+      if (mark && typeof name === 'string') mark.label = name
     }
   }
   // The leg in progress: from the last confirmed swing to the extreme being followed now.

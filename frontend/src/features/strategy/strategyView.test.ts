@@ -239,6 +239,50 @@ describe('swing labels and broken structure levels', () => {
     expect(buildStructureLayer(state(EVENTS), '1H').swings.every((s) => s.label === undefined)).toBe(true)
   })
 
+  it('draws a liquidity sweep where it happened, and names the swing it ended at', () => {
+    const lowest = swing('LOW', 22 * H, '1.08200')
+    const end = event({
+      id: 'SW-1H-L-22',
+      type: 'SWING_CONFIRMED',
+      detected_at_utc_ms: 26 * H,
+      swings: { swing: lowest, compared_to: higherLow },
+      details: { label: 'LL' },
+    })
+    const goesOn = event({
+      id: 'BS-1H-H-6',
+      type: 'STRUCTURE_BREAK',
+      detected_at_utc_ms: 30 * H,
+      direction: 'LONG',
+      swings: { level: firstHigh },
+      levels: { level: '1.09000', close: '1.09100' },
+      details: { kind: 'BOS' },
+    })
+    // Known at 30, with the break of structure; the level was gone through at 20.
+    const sweep = event({
+      id: 'LS-1H-L-9',
+      type: 'STRUCTURE_BREAK',
+      event_time_utc_ms: 19 * H,
+      detected_at_utc_ms: 30 * H,
+      direction: 'SHORT',
+      swings: { level: higherLow, inducement: lowest },
+      levels: { level: '1.08400', close: '1.08310' },
+      details: { kind: 'LIQ_SWEEP', broke_at_utc_ms: 20 * H, inducement: 'IDM L' },
+    })
+    const before = buildStructureLayer(state([...STRUCTURE.slice(0, 3), end], single), '1H')
+    expect(before.levels).toEqual([])
+    expect(before.swings.map((s) => s.label)).toEqual([undefined, undefined, 'HL', 'LL'])
+
+    const after = state([...STRUCTURE.slice(0, 3), end, goesOn, sweep], single)
+    const layer = buildStructureLayer(after, '1H')
+    expect(layer.levels.map((l) => [l.label, l.faded, l.fromTimestamp, l.toTimestamp])).toEqual([
+      ['BOS', true, 6 * H, 30 * H],
+      ['Liq Sweep', false, 9 * H, 20 * H],
+    ])
+    expect(layer.swings.map((s) => s.label)).toEqual([undefined, undefined, 'HL', 'IDM L'])
+    // In the list it stands at the time it happened.
+    expect(buildBreakRows(after).map((row) => [row.kind, row.atUtcMs])).toEqual([['Liq Sweep', 20 * H], ['BOS', 30 * H]])
+  })
+
   it('draws a broken level from its swing to the bar that closed through it', () => {
     const layer = buildStructureLayer(state(STRUCTURE, single), '1H')
     expect(layer.levels).toEqual([

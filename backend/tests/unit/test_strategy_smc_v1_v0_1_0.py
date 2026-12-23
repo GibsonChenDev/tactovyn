@@ -45,17 +45,29 @@ def test_it_reports_labelled_swings_joined_into_legs() -> None:
             )
 
 
-def test_it_reports_breaks_of_structure_and_changes_of_character() -> None:
+BY_CLOSE = {bar.close_utc_ms: bar for bar in BARS}
+
+
+def breaks_of(events: list[StrategyEvent], *kinds: str) -> list[StrategyEvent]:
+    return [e for e in events if e.type == "STRUCTURE_BREAK" and e.details["kind"] in kinds]
+
+
+def test_every_break_went_beyond_its_level_on_the_bar_it_names() -> None:
     _, events = run()
-    breaks = [e for e in events if e.type == "STRUCTURE_BREAK"]
-    assert {e.details["kind"] for e in breaks} == {"BOS", "CHOCH"}
-    by_close = {bar.close_utc_ms: bar for bar in BARS}
-    trend = None
+    assert {e.details["kind"] for e in events if e.type == "STRUCTURE_BREAK"} == {
+        "BOS",
+        "CHOCH",
+        "LIQ_SWEEP",
+    }
+    breaks = breaks_of(events, "BOS", "CHOCH", "LIQ_SWEEP")
     for event in breaks:
         level = event.referenced_swings["level"]
-        candle = by_close[event.detected_at_utc_ms]
+        # A sweep is known later than it happened, and says when that was.
+        broke_at = event.details.get("broke_at_utc_ms", event.detected_at_utc_ms)
+        candle = BY_CLOSE[broke_at]
+        assert event.event_time_utc_ms == candle.open_utc_ms
         # Known no earlier than the swing it breaks, by a wick beyond it.
-        assert event.detected_at_utc_ms >= level["confirmed_at_utc_ms"]
+        assert event.detected_at_utc_ms >= broke_at >= level["confirmed_at_utc_ms"]
         assert level["kind"] == ("HIGH" if event.direction == "LONG" else "LOW")
         sign = 1 if event.direction == "LONG" else -1
         wick = candle.high if event.direction == "LONG" else candle.low
@@ -68,7 +80,7 @@ def test_it_reports_breaks_of_structure_and_changes_of_character() -> None:
             # A wick went through the level before the swing was final, and this bar's
             # did not: reported on the bar that made the swing final, with the furthest
             # wick so far.
-            assert event.detected_at_utc_ms == level["confirmed_at_utc_ms"]
+            assert broke_at == level["confirmed_at_utc_ms"]
             assert (wick - level["price"]) * sign <= 0
             assert event.price_levels["break"] == max(since, key=lambda price: price * sign)
         else:
@@ -77,16 +89,66 @@ def test_it_reports_breaks_of_structure_and_changes_of_character() -> None:
         # Never later than the bar after the swing became final, once a wick was beyond.
         first = next(i for i, price in enumerate(since) if (price - level["price"]) * sign > 0)
         if first < len(since) - 1:
-            assert event.detected_at_utc_ms == level["confirmed_at_utc_ms"]
-        assert event.details["kind"] == ("CHOCH" if trend not in (None, event.direction) else "BOS")
-        trend = event.direction
+            assert broke_at == level["confirmed_at_utc_ms"]
     # Some of them only by the wick: the bar closed back inside.
     assert any(
-        (by_close[e.detected_at_utc_ms].close <= e.price_levels["level"]) == (e.direction == "LONG")
+        (e.price_levels["close"] <= e.price_levels["level"]) == (e.direction == "LONG")
         for e in breaks
     )
     assert any(e.details["passed_before_final"] for e in breaks)
     assert len({e.event_id for e in events}) == len(events)
+
+
+def test_the_trend_turns_only_by_a_change_of_character() -> None:
+    _, events = run()
+    trend = None
+    for event in breaks_of(events, "BOS", "CHOCH"):
+        against = trend not in (None, event.direction)
+        assert event.details["kind"] == ("CHOCH" if against else "BOS")
+        trend = event.direction
+
+
+def test_a_sweep_and_its_inducement_appear_together_once_the_trend_has_gone_on() -> None:
+    _, events = run()
+    order = {e.event_id: at for at, e in enumerate(events)}
+    swings = {
+        (swing["kind"], swing["time_utc_ms"]): e
+        for e in events
+        if (swing := e.referenced_swings.get("swing"))
+    }
+    turning = breaks_of(events, "BOS", "CHOCH")
+    sweeps = breaks_of(events, "LIQ_SWEEP")
+    at_once = 0
+    for event in sweeps:
+        level, end = event.referenced_swings["level"], event.referenced_swings["inducement"]
+        down = event.direction == "LONG"  # the trend it went against
+        assert level["kind"] == end["kind"] == ("HIGH" if down else "LOW")
+        assert event.details["inducement"] == ("IDM H" if down else "IDM L")
+        # The swing was on the chart already, as the ordinary high or low it was.
+        named = swings[end["kind"], end["time_utc_ms"]]
+        assert order[named.event_id] < order[event.event_id]
+        # What came next in the structure after the level was gone through went with the trend.
+        broke_at = event.details["broke_at_utc_ms"]
+        after = next(b for b in turning if b.detected_at_utc_ms > broke_at)
+        assert after.details["kind"] == "BOS" and after.direction == ("SHORT" if down else "LONG")
+        # Both are told as soon as that has happened and the swing is final.
+        assert event.detected_at_utc_ms == max(after.detected_at_utc_ms, end["confirmed_at_utc_ms"])
+        at_once += event.detected_at_utc_ms == after.detected_at_utc_ms
+        # The furthest point from the level to that break.
+        between = [
+            bar.high if down else -bar.low
+            for bar in BARS
+            if level["time_utc_ms"] <= bar.open_utc_ms <= after.event_time_utc_ms
+        ]
+        assert max(between) == (end["price"] if down else -end["price"])
+    assert 0 < at_once < len(sweeps)
+    # A level whose break turned the trend was never named an inducement.
+    ends = {
+        (s["kind"], s["time_utc_ms"]) for e in sweeps if (s := e.referenced_swings["inducement"])
+    }
+    for event in breaks_of(events, "CHOCH"):
+        level = event.referenced_swings["level"]
+        assert (level["kind"], level["time_utc_ms"]) not in ends
 
 
 def test_events_before_the_start_are_marked_as_warm_up() -> None:

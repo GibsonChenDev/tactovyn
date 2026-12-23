@@ -1,6 +1,6 @@
-/** One row per structure level the strategy saw broken on one timeframe, newest last. */
+/** One row per structure level the strategy saw broken on one timeframe, in the order they were broken. */
 import type { StrategyEvent, StrategyState } from '@/shared/api/client'
-import { breakLabel } from './structureLayer'
+import { breakLabel, brokeAt } from './structureLayer'
 
 export interface BreakRow {
   id: string
@@ -25,7 +25,8 @@ export function buildBreakRows(state: StrategyState | undefined, timeframe: stri
     const row = breakRow(event)
     if (row) rows.push(row)
   }
-  return rows
+  // A liquidity sweep is known only after later bars, and takes its place among the others then.
+  return rows.sort((a, b) => a.atUtcMs - b.atUtcMs)
 }
 
 function breakRow(event: StrategyEvent): BreakRow | null {
@@ -35,7 +36,7 @@ function breakRow(event: StrategyEvent): BreakRow | null {
   return {
     id: event.id,
     kind: breakLabel(event),
-    atUtcMs: event.detected_at_utc_ms,
+    atUtcMs: brokeAt(event),
     direction: event.direction,
     levelLabel: typeof label === 'string' ? label : swing.kind === 'LOW' ? '低點' : '高點',
     level: swing.price,
