@@ -95,6 +95,7 @@ const EVENTS: StrategyEvent[] = [
 
 const EVERYTHING: TimeRange = { from: 0, to: null }
 const drawn = (from: StructureSource | undefined, timeframe: Timeframe, range = EVERYTHING) => buildStructureLayer(from, timeframe, range)
+const joined = (from: StructureSource | undefined, timeframe: Timeframe, range = EVERYTHING) => buildStructureLayer(from, timeframe, range, true)
 const broken = (from: StrategyState, timeframe = from.anchor_timeframe) => buildBreakRows(from.events, timeframe)
 
 describe('events left out of a long backtest', () => {
@@ -138,7 +139,7 @@ describe('structure layer', () => {
   })
 
   it('draws no legs between swings that do not name the swing before them', () => {
-    expect(drawn(state(EVENTS), '1H').legs).toEqual([])
+    expect(joined(state(EVENTS), '1H').legs).toEqual([])
   })
 })
 
@@ -155,8 +156,14 @@ describe('swing legs', () => {
   const pending = { timeframe: '1H', kind: 'HIGH' as const, time_utc_ms: 14 * H, price: '1.08900' }
   const single = { anchor_timeframe: '1H', confirm_timeframe: '1H' }
 
+  it('are left out of the charts for now, the swings are not', () => {
+    const layer = drawn(state(LEGS, { ...single, pending_swings: [pending] }), '1H')
+    expect(layer.legs).toEqual([])
+    expect(layer.swings).toHaveLength(3)
+  })
+
   it('joins each swing to the one before it', () => {
-    const layer = drawn(state(LEGS, single), '1H')
+    const layer = joined(state(LEGS, single), '1H')
     expect(layer.swings.map((s) => s.kind)).toEqual(['LOW', 'HIGH', 'LOW'])
     expect(layer.legs).toEqual([
       { id: 'leg-SW-1H-H-6', fromTimestamp: 2 * H, fromPrice: 1.08, toTimestamp: 6 * H, toPrice: 1.09, pending: false },
@@ -165,7 +172,7 @@ describe('swing legs', () => {
   })
 
   it('adds the leg in progress, marked as not confirmed', () => {
-    const layer = drawn(state(LEGS, { ...single, pending_swings: [pending] }), '1H')
+    const layer = joined(state(LEGS, { ...single, pending_swings: [pending] }), '1H')
     expect(layer.legs.at(-1)).toEqual({
       id: 'leg-pending-1H',
       fromTimestamp: 9 * H,
@@ -179,8 +186,8 @@ describe('swing legs', () => {
   })
 
   it('draws nothing of it on another timeframe or before any swing is confirmed', () => {
-    expect(drawn(state(LEGS, { ...single, pending_swings: [pending] }), '15m').legs).toEqual([])
-    expect(drawn(state([], { ...single, pending_swings: [pending] }), '1H').legs).toEqual([])
+    expect(joined(state(LEGS, { ...single, pending_swings: [pending] }), '15m').legs).toEqual([])
+    expect(joined(state([], { ...single, pending_swings: [pending] }), '1H').legs).toEqual([])
   })
 
   it('a replay step replaces the leg in progress with the one known at the new position', () => {
@@ -188,7 +195,7 @@ describe('swing legs', () => {
     const step = state(LEGS.slice(2), { ...single, cursor_utc_ms: 15 * H, pending_swings: [pending] })
     const merged = mergeStep(known, step)
     expect(merged?.pending_swings).toEqual([pending])
-    expect(drawn(merged, '1H').legs.map((leg) => leg.id)).toEqual(['leg-SW-1H-H-6', 'leg-SW-1H-L-9', 'leg-pending-1H'])
+    expect(joined(merged, '1H').legs.map((leg) => leg.id)).toEqual(['leg-SW-1H-H-6', 'leg-SW-1H-L-9', 'leg-pending-1H'])
   })
 })
 
@@ -312,7 +319,7 @@ describe('swing labels and broken structure levels', () => {
         event({ id: `BS-${at}`, type: 'STRUCTURE_BREAK', detected_at_utc_ms: (at + 10) * H, direction: 'LONG', swings: { level: point(at) }, details: { kind: 'BOS' } }),
       ]
     }).flat()
-    const old = drawn(state(many, single), '1H', { from: 100 * H, to: 104 * H })
+    const old = joined(state(many, single), '1H', { from: 100 * H, to: 104 * H })
     expect(old.swings.map((mark) => mark.timestamp / H)).toEqual([100, 101, 102, 103, 104])
     // A line is drawn as soon as any part of it is in the stretch.
     expect(old.legs.map((leg) => [leg.fromTimestamp / H, leg.toTimestamp / H])).toEqual([[99, 100], [100, 101], [101, 102], [102, 103], [103, 104], [104, 105]])

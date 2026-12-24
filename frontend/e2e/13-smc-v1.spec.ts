@@ -26,7 +26,6 @@ interface ServerStrategy {
   cursor_utc_ms: number
   warming_up: boolean
   gives_signals: boolean
-  pending_swings: { timeframe: string; kind: 'HIGH' | 'LOW'; time_utc_ms: number }[]
   timeframes: string[]
   events: ServerEvent[]
 }
@@ -64,7 +63,7 @@ const MINUTES: Record<string, number> = { '1m': 1, '5m': 5, '15m': 15, '30m': 30
 /** All of the structure on one timeframe up to the clock, asked for in stretches the server allows. */
 async function structure(page: Page, session: CreatedSession, timeframe: string): Promise<Served> {
   const { cursor_utc_ms: cursor } = (await (await page.request.get(`/api/v1/sessions/${session.id}`)).json()) as CreatedSession
-  const whole: Served = { events: [], pending_swings: [] }
+  const whole: Served = { events: [] }
   const longest = 16_000 * MINUTES[timeframe] * 60_000
   for (let after = DATA_START; after < cursor; after += longest) {
     const params = { timeframe, after, by: Math.min(after + longest, cursor) }
@@ -72,7 +71,6 @@ async function structure(page: Page, session: CreatedSession, timeframe: string)
     expect(response.status()).toBe(200)
     const part = (await response.json()) as Served
     whole.events.push(...part.events)
-    whole.pending_swings = part.pending_swings
   }
   return whole
 }
@@ -91,7 +89,7 @@ async function shown(page: Page, chartId: 'anchor' | 'confirm') {
   }, chartId)
 }
 
-type Served = Pick<ServerStrategy, 'events' | 'pending_swings'>
+type Served = Pick<ServerStrategy, 'events'>
 
 /** When the bar that went through a level closed; a sweep is known only later. */
 const brokeAt = (event: ServerEvent) => event.details.broke_at_utc_ms ?? event.detected_at_utc_ms
@@ -101,19 +99,14 @@ const of = (served: Served, type: string, timeframe: string) =>
 const swingsOf = (served: Served, timeframe = '15m') => of(served, 'SWING_CONFIRMED', timeframe)
 const breaksOf = (served: Served, timeframe = '15m') => of(served, 'STRUCTURE_BREAK', timeframe)
 
-/** What the chart may draw: a ring per final swing, a line per pair of neighbours, one
- * dashed line to the point that can still move, and a level line per break. */
+/** What the chart may draw: a ring per final swing and a level line per break. The swings
+ * are not joined with lines (`JOIN_SWINGS` in structureLayer.ts). */
 function expected(served: Served, timeframe: string): Marks {
   const marks: Marks = {}
-  const swings = swingsOf(served, timeframe)
-  for (const event of swings) {
+  for (const event of swingsOf(served, timeframe)) {
     const at = event.swings.swing!.time_utc_ms
     marks[`swing-${event.id}`] = [at, at]
-    if (event.swings.previous) marks[`leg-${event.id}`] = [event.swings.previous.time_utc_ms, at]
   }
-  const last = swings.at(-1)?.swings.swing
-  const pending = served.pending_swings.find((swing) => swing.timeframe === timeframe)
-  if (last && pending && pending.kind !== last.kind) marks[`leg-pending-${timeframe}`] = [last.time_utc_ms, pending.time_utc_ms]
   for (const event of breaksOf(served, timeframe)) marks[`level-${event.id}`] = [event.swings.level!.time_utc_ms, brokeAt(event) - 1]
   return marks
 }

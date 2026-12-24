@@ -70,6 +70,12 @@ export interface TimeRange {
   to: number | null
 }
 
+/**
+ * Whether charts join the swings with lines (the ZigZag). Off for now: the swings keep their
+ * rings and labels. Turning this on brings the lines back (X163 in docs/DECISIONS.md).
+ */
+const JOIN_SWINGS = false
+
 export const DIRECTION_LABEL = { LONG: '多', SHORT: '空' } as const
 
 const SETUP_LABEL = { LONG: '跌破前低 · 多方候選', SHORT: '突破前高 · 空方候選' } as const
@@ -99,7 +105,7 @@ export function brokeAt(event: StrategyEvent): number {
  * Only what touches `range` is returned, so a chart draws all of the structure in the stretch
  * it shows, old or new, and none of the thousands of marks a long backtest has elsewhere.
  */
-export function buildStructureLayer(state: StructureSource | undefined, viewing: Timeframe, range: TimeRange): StructureLayer {
+export function buildStructureLayer(state: StructureSource | undefined, viewing: Timeframe, range: TimeRange, joinSwings = JOIN_SWINGS): StructureLayer {
   if (!state) return EMPTY_STRUCTURE
   const swings: SwingMark[] = []
   const legs: SwingLeg[] = []
@@ -154,7 +160,7 @@ export function buildStructureLayer(state: StructureSource | undefined, viewing:
       }
       // A strategy whose swings alternate names the swing each one follows: together a leg.
       const previous = event.swings.previous
-      if (swing && previous) {
+      if (joinSwings && swing && previous) {
         legs.push({
           id: `leg-${event.id}`,
           fromTimestamp: previous.time_utc_ms,
@@ -196,7 +202,7 @@ export function buildStructureLayer(state: StructureSource | undefined, viewing:
   // The leg in progress: from the last confirmed swing to the extreme being followed now.
   const last = swings.at(-1)
   for (const pending of state.pending_swings ?? []) {
-    if (pending.timeframe !== viewing || !last || last.kind === pending.kind) continue
+    if (!joinSwings || pending.timeframe !== viewing || !last || last.kind === pending.kind) continue
     legs.push({
       id: `leg-pending-${viewing}`,
       fromTimestamp: last.timestamp,

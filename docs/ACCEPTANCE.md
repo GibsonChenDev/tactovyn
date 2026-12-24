@@ -842,3 +842,13 @@ EURUSD 12 週、固定停損 30 pips、停利 2R：已實現 −1,113.39（−11
 3. v0.1.11 之前建立的回測，自己的時間框架上已經列出的事件不會重算，其他時間框架則用目前的規則。
 4. 看著舊的時間時切換時間框架，圖表會回到最新的 K 線。
 5. 沒有在 Windows 的實際視窗測試。
+
+## SMC_v1：先拿掉連接波段點的折線（2026-12-24）
+
+決策：X163。程式：前端 `structureLayer.ts` 的 `JOIN_SWINGS`。
+
+| 檢查 | 結果 |
+| --- | --- |
+| 圖上沒有折線與最後一段虛線；圓圈、HH／HL／LH／LL、IDM、BOS、CHoCH、Liq Sweep 與伺服器的事件逐一相同（`05-strategy`、`13-smc-v1`，10 項） | 通過 |
+| 開關打開時折線照原樣算出（`strategyView.test.ts`） | 通過 |
+| `npx vitest run`（179 項）、`npx tsc -b`、`npx oxlint`、後端單元測試與策略 API、`ruff`、`mypy app` | 通過 |
