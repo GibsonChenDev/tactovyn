@@ -296,6 +296,30 @@ class MarketDataStore:
         )
         return self._rows(dataset_id, list(reversed(rows)))
 
+    def read_bars_after(
+        self,
+        dataset_id: str,
+        timeframe: Timeframe,
+        *,
+        after_utc_ms: int,
+        closed_by_utc_ms: int,
+        limit: int,
+    ) -> list[BarRow]:
+        """The first ``limit`` bars opening after ``after_utc_ms`` that have closed by
+        ``closed_by_utc_ms``, oldest first: pages forwards."""
+        source, params = self._bars_source(dataset_id, timeframe, after_utc_ms, closed_by_utc_ms)
+        rows = (
+            self._db.cursor()
+            .execute(
+                "SELECT open_utc_ms, close_utc_ms, open, high, low, close, tick_count, status "
+                f"FROM {source} WHERE open_utc_ms > ? AND close_utc_ms <= ? "
+                "ORDER BY open_utc_ms LIMIT ?",
+                [*params, after_utc_ms, closed_by_utc_ms, limit],
+            )
+            .fetchall()
+        )
+        return self._rows(dataset_id, rows)
+
     def count_bars_closed_by(self, dataset_id: str, timeframe: Timeframe, utc_ms: int) -> int:
         """Number of bars fully closed by ``utc_ms`` (used to report available warm-up)."""
         source, params = self._bars_source(dataset_id, timeframe, None, utc_ms)

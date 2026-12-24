@@ -1,5 +1,5 @@
 /** What the charts draw for the strategy: confirmed swings, the legs between them, broken levels and signals. */
-import type { StrategyEvent, StrategyState } from '@/shared/api/client'
+import type { PendingSwing, StrategyEvent } from '@/shared/api/client'
 import type { Timeframe } from '@/features/chart/timeframes'
 
 export interface SwingMark {
@@ -57,9 +57,18 @@ export interface StructureLayer {
 
 export const EMPTY_STRUCTURE: StructureLayer = { swings: [], legs: [], levels: [], signals: [] }
 
-/** Only the most recent structure is drawn; the Signals table lists everything. */
-const MAX_SWINGS = 600
-const MAX_SETUPS = 300
+/** What there is to draw: a whole backtest, or the part of it that has been asked for. */
+export interface StructureSource {
+  events: StrategyEvent[]
+  /** Unconfirmed extremes at the replay position. */
+  pending_swings?: PendingSwing[]
+}
+
+/** Open times, UTC ms; `to` null means up to the replay position. */
+export interface TimeRange {
+  from: number
+  to: number | null
+}
 
 export const DIRECTION_LABEL = { LONG: '多', SHORT: '空' } as const
 
@@ -86,8 +95,11 @@ export function brokeAt(event: StrategyEvent): number {
 /**
  * Structure belongs to the timeframe it was found on, so swings and levels are drawn only
  * on a chart showing that timeframe. Signals are moments and are drawn on every timeframe.
+ *
+ * Only what touches `range` is returned, so a chart draws all of the structure in the stretch
+ * it shows, old or new, and none of the thousands of marks a long backtest has elsewhere.
  */
-export function buildStructureLayer(state: StrategyState | undefined, viewing: Timeframe): StructureLayer {
+export function buildStructureLayer(state: StructureSource | undefined, viewing: Timeframe, range: TimeRange): StructureLayer {
   if (!state) return EMPTY_STRUCTURE
   const swings: SwingMark[] = []
   const legs: SwingLeg[] = []
@@ -194,10 +206,8 @@ export function buildStructureLayer(state: StrategyState | undefined, viewing: T
       pending: true,
     })
   }
-  return {
-    swings: swings.slice(-MAX_SWINGS),
-    legs: legs.slice(-MAX_SWINGS),
-    levels: levels.slice(-MAX_SETUPS),
-    signals: signals.slice(-MAX_SETUPS),
-  }
+  const touches = (from: number, to: number) => to >= range.from && (range.to === null || from <= range.to)
+  const at = (mark: { timestamp: number }) => touches(mark.timestamp, mark.timestamp)
+  const along = (line: { fromTimestamp: number; toTimestamp: number }) => touches(line.fromTimestamp, line.toTimestamp)
+  return { swings: swings.filter(at), legs: legs.filter(along), levels: levels.filter(along), signals: signals.filter(at) }
 }

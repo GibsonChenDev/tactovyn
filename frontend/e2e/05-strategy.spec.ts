@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test'
-import { chartsReady, createSession, expectNoPageOverflow, openWorkspace, SHOTS, VIEWPORTS, type CreatedSession } from './helpers'
+import { chartsReady, createSession, expectNoPageOverflow, expectStructure, openWorkspace, SHOTS, VIEWPORTS, type CreatedSession, type Marks } from './helpers'
 import { test } from './test'
 
 test.use({ viewport: { width: 1440, height: 900 } })
@@ -13,6 +13,8 @@ interface ServerEvent {
   timeframe: string
   detected_at_utc_ms: number
   setup_id: string | null
+  direction: 'LONG' | 'SHORT' | null
+  swings: Record<string, { time_utc_ms: number }>
 }
 interface ServerStrategy {
   cursor_utc_ms: number
@@ -45,19 +47,18 @@ async function drawn(page: Page, chartId: 'anchor' | 'confirm'): Promise<string[
   }, chartId)
 }
 
-/** What a chart showing `timeframe` should draw for these events (the latest 600 swings
- * and 300 levels and signals; older ones stay in the table only). */
-function expected(events: ServerEvent[], timeframe: string): string[] {
-  const swings: string[] = []
-  const levels: string[] = []
-  const signals: string[] = []
+/** What a chart showing `timeframe` may draw for these events. */
+function expected(events: ServerEvent[], timeframe: string): Marks {
+  const marks: Marks = {}
   for (const event of events) {
-    if (event.type === 'SIGNAL_READY') signals.push(`signal-${event.id}`)
+    const at = event.detected_at_utc_ms - 1 // inside the bar that closed then
+    if (event.type === 'SIGNAL_READY') marks[`signal-${event.id}`] = [at, at]
     else if (event.timeframe !== timeframe) continue
-    else if (event.type === 'SWING_CONFIRMED') swings.push(`swing-${event.id}`)
-    else if (event.type === 'ANCHOR_SETUP' || event.type === 'CHOCH_CONFIRMED') levels.push(`level-${event.id}`)
+    else if (event.type === 'SWING_CONFIRMED') marks[`swing-${event.id}`] = [event.swings.swing.time_utc_ms, event.swings.swing.time_utc_ms]
+    else if (event.type === 'ANCHOR_SETUP') marks[`level-${event.id}`] = [event.swings[event.direction === 'LONG' ? 'L2' : 'H2'].time_utc_ms, at]
+    else if (event.type === 'CHOCH_CONFIRMED') marks[`level-${event.id}`] = [event.swings.choch_level.time_utc_ms, at]
   }
-  return [...swings.slice(-600), ...levels.slice(-300), ...signals.slice(-300)].sort()
+  return marks
 }
 
 const count = (events: ServerEvent[], type: string) => events.filter((event) => event.type === type).length
@@ -67,8 +68,8 @@ test('a new session shows warm-up structure and no setups', async ({ page }) => 
   const served = await strategy(page, session)
   expect(served.events.length).toBeGreaterThan(0)
   expect(served.events.every((event) => event.type === 'SWING_CONFIRMED' && event.detected_at_utc_ms <= session.cursor_utc_ms)).toBe(true)
-  await expect.poll(() => drawn(page, 'anchor')).toEqual(expected(served.events, '15m'))
-  await expect.poll(() => drawn(page, 'confirm')).toEqual(expected(served.events, '5m'))
+  await expectStructure(page, 'anchor', expected(served.events, '15m'))
+  await expectStructure(page, 'confirm', expected(served.events, '5m'))
 
   await expect(page.getByTestId('count-signals')).toHaveText('0')
   await page.getByTestId('tab-signals').click()
@@ -86,8 +87,8 @@ test('charts and the signals table show exactly what the strategy reported up to
   let served = await strategy(page, session)
   expect(count(served.events, 'ANCHOR_SETUP')).toBeGreaterThan(0)
   expect(count(served.events, 'SIGNAL_READY')).toBeGreaterThan(0)
-  await expect.poll(() => drawn(page, 'anchor')).toEqual(expected(served.events, '15m'))
-  await expect.poll(() => drawn(page, 'confirm')).toEqual(expected(served.events, '5m'))
+  await expectStructure(page, 'anchor', expected(served.events, '15m'))
+  await expectStructure(page, 'confirm', expected(served.events, '5m'))
 
   await page.getByTestId('tab-signals').click()
   await expect(page.getByTestId('count-signals')).toHaveText(String(count(served.events, 'SIGNAL_READY')))
@@ -107,8 +108,8 @@ test('charts and the signals table show exactly what the strategy reported up to
   }
   served = await strategy(page, session)
   expect(served.events.length).toBeGreaterThan(knownBefore)
-  await expect.poll(() => drawn(page, 'anchor')).toEqual(expected(served.events, '15m'))
-  await expect.poll(() => drawn(page, 'confirm')).toEqual(expected(served.events, '5m'))
+  await expectStructure(page, 'anchor', expected(served.events, '15m'))
+  await expectStructure(page, 'confirm', expected(served.events, '5m'))
   await expect(page.getByTestId('signal-row')).toHaveCount(count(served.events, 'ANCHOR_SETUP'))
   await expect(page.getByTestId('count-signals')).toHaveText(String(count(served.events, 'SIGNAL_READY')))
   // Nothing drawn or listed is from after the clock.
@@ -117,20 +118,20 @@ test('charts and the signals table show exactly what the strategy reported up to
   // Reloading gives the same picture as stepping did.
   await page.reload()
   await chartsReady(page)
-  await expect.poll(() => drawn(page, 'anchor')).toEqual(expected(served.events, '15m'))
+  await expectStructure(page, 'anchor', expected(served.events, '15m'))
 
   // Structure belongs to its timeframe: on another timeframe only the signals remain.
   await page.getByTestId('tf-anchor-1H').click()
-  await expect.poll(() => drawn(page, 'anchor')).toEqual(expected(served.events, '1H'))
+  await expectStructure(page, 'anchor', expected(served.events, '1H'))
   await page.getByTestId('tf-anchor-15m').click()
-  await expect.poll(() => drawn(page, 'anchor')).toEqual(expected(served.events, '15m'))
+  await expectStructure(page, 'anchor', expected(served.events, '15m'))
 
   // The layer can be hidden without touching anything else.
   await page.getByTestId('toggle-structure').click()
   await expect.poll(() => drawn(page, 'anchor')).toEqual([])
   await expect.poll(() => drawn(page, 'confirm')).toEqual([])
   await page.getByTestId('toggle-structure').click()
-  await expect.poll(() => drawn(page, 'confirm')).toEqual(expected(served.events, '5m'))
+  await expectStructure(page, 'confirm', expected(served.events, '5m'))
 })
 
 test('clicking a signal brings its moment into view on both charts', async ({ page }) => {

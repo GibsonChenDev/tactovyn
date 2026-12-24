@@ -1,6 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { applyAdvance, barFeeds } from '@/features/chart/barFeed'
+import { applyStructureStep } from '@/features/strategy/structurePages'
 import { applyStrategyStep } from '@/features/strategy/useStrategyState'
 import type { Timeframe } from '@/features/chart/timeframes'
 import { api, ApiError, type AdvanceRequest, type BacktestSession } from '@/shared/api/client'
@@ -87,6 +88,7 @@ export function useReplay(session: BacktestSession, viewing: readonly Timeframe[
       queryClient.setQueryData(['session', current.id], result.session)
       queryClient.setQueryData(['trading', current.id], result.trading)
       applyStrategyStep(queryClient, current.id, result.strategy)
+      applyStructureStep(queryClient, current.id, result.structure)
       setError(null)
       return result.session.state !== 'COMPLETED'
     } catch (cause) {
@@ -98,6 +100,7 @@ export function useReplay(session: BacktestSession, viewing: readonly Timeframe[
         await queryClient.invalidateQueries({ queryKey: ['session', current.id] })
         void queryClient.invalidateQueries({ queryKey: ['trading', current.id] })
         void queryClient.invalidateQueries({ queryKey: ['strategy', current.id] })
+        void queryClient.invalidateQueries({ queryKey: ['structure', current.id] })
         for (const feed of barFeeds.values()) {
           feed.syncedTo = null
           feed.reload()

@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest'
+import type { Timeframe } from '@/features/chart/timeframes'
 import type { StrategyEvent, StrategyState } from '@/shared/api/client'
 import { buildBreakRows } from './breakRows'
 import { buildSetupRows, countSignals } from './setupRows'
-import { buildStructureLayer } from './structureLayer'
-import { mergeStep } from './useStrategyState'
+import { buildStructureLayer, type StructureSource, type TimeRange } from './structureLayer'
+import { isOnRequest, mergeStep } from './useStrategyState'
 
 const H = 3_600_000
 
@@ -92,20 +93,39 @@ const EVENTS: StrategyEvent[] = [
   }),
 ]
 
+const EVERYTHING: TimeRange = { from: 0, to: null }
+const drawn = (from: StructureSource | undefined, timeframe: Timeframe, range = EVERYTHING) => buildStructureLayer(from, timeframe, range)
+const broken = (from: StrategyState, timeframe = from.anchor_timeframe) => buildBreakRows(from.events, timeframe)
+
+describe('events left out of a long backtest', () => {
+  it('are asked for a stretch at a time, on every timeframe', () => {
+    const smc = { anchor_timeframe: '1m', confirm_timeframe: '1m', timeframes: ['1m'], any_timeframe: true }
+    expect(isOnRequest(state(EVENTS, smc), '1m')).toBe(false)
+    expect(isOnRequest(state(EVENTS, smc), '1H')).toBe(true)
+    const long = state([], { ...smc, events_left_out: true })
+    expect(isOnRequest(long, '1m')).toBe(true)
+    // A strategy that has only what it stored shows that.
+    expect(isOnRequest(state(EVENTS, { timeframes: ['1H', '30m'] }), '5m')).toBe(false)
+    // The steps that follow do not pass for the whole history.
+    const next = mergeStep(long, state(EVENTS, { ...smc, cursor_utc_ms: 200 * H }))
+    expect(next).toMatchObject({ events: [], events_left_out: true, cursor_utc_ms: 200 * H })
+  })
+})
+
 describe('structure layer', () => {
   it('draws swings and levels only on the timeframe they belong to, signals everywhere', () => {
-    const anchor = buildStructureLayer(state(EVENTS), '1H')
+    const anchor = drawn(state(EVENTS), '1H')
     expect(anchor.swings.map((s) => s.id)).toEqual(['swing-SW-1H-L-1'])
     expect(anchor.levels.map((l) => [l.label, l.price, l.fromTimestamp, l.toTimestamp, l.faded])).toEqual([
       ['跌破前低 · 多方候選', 1.082, 5 * H, 10 * H, false],
       ['突破前高 · 空方候選', 1.093, 17 * H, 20 * H, true], // expired without a signal
       ['跌破前低 · 多方候選', 1.083, 35 * H, 40 * H, false],
     ])
-    const confirm = buildStructureLayer(state(EVENTS), '30m')
+    const confirm = drawn(state(EVENTS), '30m')
     expect(confirm.swings.map((s) => s.kind)).toEqual(['HIGH'])
     expect(confirm.levels.map((l) => [l.label, l.price, l.labelSide])).toEqual([['CHoCH', 1.081, 'above']])
     expect(anchor.levels.map((l) => l.labelSide)).toEqual(['below', 'above', 'below'])
-    const other = buildStructureLayer(state(EVENTS), '5m')
+    const other = drawn(state(EVENTS), '5m')
     expect(other.swings).toEqual([])
     expect(other.levels).toEqual([])
     for (const layer of [anchor, confirm, other]) {
@@ -114,11 +134,11 @@ describe('structure layer', () => {
   })
 
   it('is empty before the strategy state has loaded', () => {
-    expect(buildStructureLayer(undefined, '1H')).toEqual({ swings: [], legs: [], levels: [], signals: [] })
+    expect(drawn(undefined, '1H')).toEqual({ swings: [], legs: [], levels: [], signals: [] })
   })
 
   it('draws no legs between swings that do not name the swing before them', () => {
-    expect(buildStructureLayer(state(EVENTS), '1H').legs).toEqual([])
+    expect(drawn(state(EVENTS), '1H').legs).toEqual([])
   })
 })
 
@@ -136,7 +156,7 @@ describe('swing legs', () => {
   const single = { anchor_timeframe: '1H', confirm_timeframe: '1H' }
 
   it('joins each swing to the one before it', () => {
-    const layer = buildStructureLayer(state(LEGS, single), '1H')
+    const layer = drawn(state(LEGS, single), '1H')
     expect(layer.swings.map((s) => s.kind)).toEqual(['LOW', 'HIGH', 'LOW'])
     expect(layer.legs).toEqual([
       { id: 'leg-SW-1H-H-6', fromTimestamp: 2 * H, fromPrice: 1.08, toTimestamp: 6 * H, toPrice: 1.09, pending: false },
@@ -145,7 +165,7 @@ describe('swing legs', () => {
   })
 
   it('adds the leg in progress, marked as not confirmed', () => {
-    const layer = buildStructureLayer(state(LEGS, { ...single, pending_swings: [pending] }), '1H')
+    const layer = drawn(state(LEGS, { ...single, pending_swings: [pending] }), '1H')
     expect(layer.legs.at(-1)).toEqual({
       id: 'leg-pending-1H',
       fromTimestamp: 9 * H,
@@ -159,8 +179,8 @@ describe('swing legs', () => {
   })
 
   it('draws nothing of it on another timeframe or before any swing is confirmed', () => {
-    expect(buildStructureLayer(state(LEGS, { ...single, pending_swings: [pending] }), '15m').legs).toEqual([])
-    expect(buildStructureLayer(state([], { ...single, pending_swings: [pending] }), '1H').legs).toEqual([])
+    expect(drawn(state(LEGS, { ...single, pending_swings: [pending] }), '15m').legs).toEqual([])
+    expect(drawn(state([], { ...single, pending_swings: [pending] }), '1H').legs).toEqual([])
   })
 
   it('a replay step replaces the leg in progress with the one known at the new position', () => {
@@ -168,7 +188,7 @@ describe('swing legs', () => {
     const step = state(LEGS.slice(2), { ...single, cursor_utc_ms: 15 * H, pending_swings: [pending] })
     const merged = mergeStep(known, step)
     expect(merged?.pending_swings).toEqual([pending])
-    expect(buildStructureLayer(merged, '1H').legs.map((leg) => leg.id)).toEqual(['leg-SW-1H-H-6', 'leg-SW-1H-L-9', 'leg-pending-1H'])
+    expect(drawn(merged, '1H').legs.map((leg) => leg.id)).toEqual(['leg-SW-1H-H-6', 'leg-SW-1H-L-9', 'leg-pending-1H'])
   })
 })
 
@@ -233,10 +253,10 @@ describe('swing labels and broken structure levels', () => {
   const single = { anchor_timeframe: '1H', confirm_timeframe: '1H', gives_signals: false }
 
   it('writes the label on the swings that have one', () => {
-    const layer = buildStructureLayer(state(STRUCTURE, single), '1H')
+    const layer = drawn(state(STRUCTURE, single), '1H')
     expect(layer.swings.map((s) => s.label)).toEqual([undefined, undefined, 'HL'])
     // A strategy that does not label its swings draws them as before.
-    expect(buildStructureLayer(state(EVENTS), '1H').swings.every((s) => s.label === undefined)).toBe(true)
+    expect(drawn(state(EVENTS), '1H').swings.every((s) => s.label === undefined)).toBe(true)
   })
 
   it('draws a liquidity sweep where it happened, and names the swing it ended at', () => {
@@ -268,43 +288,62 @@ describe('swing labels and broken structure levels', () => {
       levels: { level: '1.08400', close: '1.08310' },
       details: { kind: 'LIQ_SWEEP', broke_at_utc_ms: 20 * H, inducement: 'IDM L' },
     })
-    const before = buildStructureLayer(state([...STRUCTURE.slice(0, 3), end], single), '1H')
+    const before = drawn(state([...STRUCTURE.slice(0, 3), end], single), '1H')
     expect(before.levels).toEqual([])
     expect(before.swings.map((s) => s.label)).toEqual([undefined, undefined, 'HL', 'LL'])
 
     const after = state([...STRUCTURE.slice(0, 3), end, goesOn, sweep], single)
-    const layer = buildStructureLayer(after, '1H')
+    const layer = drawn(after, '1H')
     expect(layer.levels.map((l) => [l.label, l.faded, l.fromTimestamp, l.toTimestamp])).toEqual([
       ['BOS', true, 6 * H, 30 * H],
       ['Liq Sweep', false, 9 * H, 20 * H],
     ])
     expect(layer.swings.map((s) => s.label)).toEqual([undefined, undefined, 'HL', 'IDM L'])
     // In the list it stands at the time it happened.
-    expect(buildBreakRows(after).map((row) => [row.kind, row.atUtcMs])).toEqual([['Liq Sweep', 20 * H], ['BOS', 30 * H]])
+    expect(broken(after).map((row) => [row.kind, row.atUtcMs])).toEqual([['Liq Sweep', 20 * H], ['BOS', 30 * H]])
+  })
+
+  it('draws all of the structure that touches the stretch on screen, however old, and nothing else', () => {
+    // 5,000 swings a bar apart, each joined to the one before and each breaking the one two before.
+    const many = Array.from({ length: 5000 }, (_, at) => {
+      const point = (n: number) => swing(n % 2 ? 'HIGH' : 'LOW', n * H, '1.1')
+      return [
+        event({ id: `SW-${at}`, type: 'SWING_CONFIRMED', detected_at_utc_ms: (at + 3) * H, swings: { swing: point(at), ...(at ? { previous: point(at - 1) } : {}) } }),
+        event({ id: `BS-${at}`, type: 'STRUCTURE_BREAK', detected_at_utc_ms: (at + 10) * H, direction: 'LONG', swings: { level: point(at) }, details: { kind: 'BOS' } }),
+      ]
+    }).flat()
+    const old = drawn(state(many, single), '1H', { from: 100 * H, to: 104 * H })
+    expect(old.swings.map((mark) => mark.timestamp / H)).toEqual([100, 101, 102, 103, 104])
+    // A line is drawn as soon as any part of it is in the stretch.
+    expect(old.legs.map((leg) => [leg.fromTimestamp / H, leg.toTimestamp / H])).toEqual([[99, 100], [100, 101], [101, 102], [102, 103], [103, 104], [104, 105]])
+    expect(old.levels.map((line) => line.fromTimestamp / H)).toEqual(Array.from({ length: 15 }, (_, at) => 90 + at))
+    // Up to the replay position nothing is left out at the end.
+    const newest = drawn(state(many, single), '1H', { from: 4000 * H, to: null })
+    expect(newest.swings).toHaveLength(1000)
+    expect(newest.swings.at(-1)!.timestamp).toBe(4999 * H)
   })
 
   it('draws a broken level from its swing to the bar that closed through it', () => {
-    const layer = buildStructureLayer(state(STRUCTURE, single), '1H')
+    const layer = drawn(state(STRUCTURE, single), '1H')
     expect(layer.levels).toEqual([
       { id: 'level-CH-1H-L-9', fromTimestamp: 9 * H, toTimestamp: 20 * H, price: 1.084, label: 'CHoCH', labelSide: 'below', direction: 'SHORT', faded: false },
     ])
     // Like swings, it belongs to its timeframe.
-    expect(buildStructureLayer(state(STRUCTURE, single), '15m').levels).toEqual([])
+    expect(drawn(state(STRUCTURE, single), '15m').levels).toEqual([])
   })
 
   it('lists the breaks, and they are not setups or signals', () => {
-    expect(buildBreakRows(state(STRUCTURE, single))).toEqual([
+    expect(broken(state(STRUCTURE, single))).toEqual([
       { id: 'CH-1H-L-9', kind: 'CHoCH', atUtcMs: 20 * H, direction: 'SHORT', levelLabel: 'HL', level: '1.08400', levelAtUtcMs: 9 * H, close: '1.08310' },
     ])
     // Only those of the timeframe asked for.
     const larger = { ...STRUCTURE[3]!, id: 'CH-4H-L-9', timeframe: '4H' }
     const both = state([...STRUCTURE, larger], single)
-    expect(buildBreakRows(both).map((row) => row.id)).toEqual(['CH-1H-L-9'])
-    expect(buildBreakRows(both, '4H').map((row) => row.id)).toEqual(['CH-4H-L-9'])
-    expect(buildBreakRows(both, '30m')).toEqual([])
+    expect(broken(both).map((row) => row.id)).toEqual(['CH-1H-L-9'])
+    expect(broken(both, '4H').map((row) => row.id)).toEqual(['CH-4H-L-9'])
+    expect(broken(both, '30m')).toEqual([])
     expect(buildSetupRows(state(STRUCTURE, single))).toEqual([])
     expect(countSignals(state(STRUCTURE, single))).toBe(0)
-    expect(buildBreakRows(state(EVENTS))).toEqual([])
-    expect(buildBreakRows(undefined)).toEqual([])
+    expect(broken(state(EVENTS))).toEqual([])
   })
 })

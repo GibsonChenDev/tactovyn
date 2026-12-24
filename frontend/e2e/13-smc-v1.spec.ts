@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test'
-import { chartsReady, createSession, expectNoPageOverflow, SHOTS, type CreatedSession } from './helpers'
+import { chartsReady, createSession, expectNoPageOverflow, expectStructure, SHOTS, type CreatedSession, type Marks } from './helpers'
 import { test } from './test'
 
 test.use({ viewport: { width: 1440, height: 900 } })
@@ -20,7 +20,7 @@ interface ServerEvent {
   detected_at_utc_ms: number
   direction: 'LONG' | 'SHORT' | null
   swings: { swing?: Swing; previous?: Swing; level?: Swing; inducement?: Swing }
-  details: { label?: string | null; kind?: string }
+  details: { label?: string | null; kind?: string; inducement?: string; broke_at_utc_ms?: number }
 }
 interface ServerStrategy {
   cursor_utc_ms: number
@@ -58,22 +58,64 @@ async function drawn(page: Page, chartId: 'anchor' | 'confirm'): Promise<Record<
   }, chartId)
 }
 
-const of = (served: ServerStrategy, type: string, timeframe: string) =>
-  served.events.filter((event) => event.type === type && event.timeframe === timeframe)
-const swingsOf = (served: ServerStrategy, timeframe = '15m') => of(served, 'SWING_CONFIRMED', timeframe)
-const breaksOf = (served: ServerStrategy, timeframe = '15m') => of(served, 'STRUCTURE_BREAK', timeframe)
+const DATA_START = Date.UTC(2025, 2, 1)
+const MINUTES: Record<string, number> = { '1m': 1, '5m': 5, '15m': 15, '30m': 30, '1H': 60, '4H': 240, '1D': 1440, '1W': 10080 }
 
-/** What the chart should draw: a ring per final swing, a line per pair of neighbours, one
+/** All of the structure on one timeframe up to the clock, asked for in stretches the server allows. */
+async function structure(page: Page, session: CreatedSession, timeframe: string): Promise<Served> {
+  const { cursor_utc_ms: cursor } = (await (await page.request.get(`/api/v1/sessions/${session.id}`)).json()) as CreatedSession
+  const whole: Served = { events: [], pending_swings: [] }
+  const longest = 16_000 * MINUTES[timeframe] * 60_000
+  for (let after = DATA_START; after < cursor; after += longest) {
+    const params = { timeframe, after, by: Math.min(after + longest, cursor) }
+    const response = await page.request.get(`/api/v1/sessions/${session.id}/structure`, { params })
+    expect(response.status()).toBe(200)
+    const part = (await response.json()) as Served
+    whole.events.push(...part.events)
+    whole.pending_swings = part.pending_swings
+  }
+  return whole
+}
+
+/** The bars on screen and all bars loaded, UTC ms. */
+async function shown(page: Page, chartId: 'anchor' | 'confirm') {
+  return page.evaluate((id) => {
+    interface C {
+      getVisibleRange: () => { from: number; to: number }
+      getDataList: () => { timestamp: number; close: number }[]
+    }
+    const chart = (window as unknown as { __tactovynCharts: Map<string, C> }).__tactovynCharts.get(id)!
+    const bars = chart.getDataList()
+    const { from, to } = chart.getVisibleRange()
+    return { first: bars[from].timestamp, last: bars[Math.min(to, bars.length) - 1].timestamp, bars: bars.map((bar) => bar.timestamp), close: bars.at(-1)!.close }
+  }, chartId)
+}
+
+type Served = Pick<ServerStrategy, 'events' | 'pending_swings'>
+
+/** When the bar that went through a level closed; a sweep is known only later. */
+const brokeAt = (event: ServerEvent) => event.details.broke_at_utc_ms ?? event.detected_at_utc_ms
+
+const of = (served: Served, type: string, timeframe: string) =>
+  served.events.filter((event) => event.type === type && event.timeframe === timeframe)
+const swingsOf = (served: Served, timeframe = '15m') => of(served, 'SWING_CONFIRMED', timeframe)
+const breaksOf = (served: Served, timeframe = '15m') => of(served, 'STRUCTURE_BREAK', timeframe)
+
+/** What the chart may draw: a ring per final swing, a line per pair of neighbours, one
  * dashed line to the point that can still move, and a level line per break. */
-function expectedIds(served: ServerStrategy, timeframe: string): string[] {
+function expected(served: Served, timeframe: string): Marks {
+  const marks: Marks = {}
   const swings = swingsOf(served, timeframe)
-  const ids = swings.map((event) => `swing-${event.id}`)
-  for (const event of swings) if (event.swings.previous) ids.push(`leg-${event.id}`)
-  const last = swings.at(-1)
+  for (const event of swings) {
+    const at = event.swings.swing!.time_utc_ms
+    marks[`swing-${event.id}`] = [at, at]
+    if (event.swings.previous) marks[`leg-${event.id}`] = [event.swings.previous.time_utc_ms, at]
+  }
+  const last = swings.at(-1)?.swings.swing
   const pending = served.pending_swings.find((swing) => swing.timeframe === timeframe)
-  if (last && pending && pending.kind !== last.swings.swing!.kind) ids.push(`leg-pending-${timeframe}`)
-  for (const event of breaksOf(served, timeframe)) ids.push(`level-${event.id}`)
-  return ids.sort()
+  if (last && pending && pending.kind !== last.kind) marks[`leg-pending-${timeframe}`] = [last.time_utc_ms, pending.time_utc_ms]
+  for (const event of breaksOf(served, timeframe)) marks[`level-${event.id}`] = [event.swings.level!.time_utc_ms, brokeAt(event) - 1]
+  return marks
 }
 
 test('an SMC_v1 backtest is created with one timeframe and nothing else to choose', async ({ page }) => {
@@ -107,7 +149,7 @@ test('the chart draws final swings, their labels, CHoCH, BOS and liquidity sweep
   expect(served.gives_signals).toBe(false)
   expect(served.warming_up).toBe(false)
   expect(served.events.every((event) => ['SWING_CONFIRMED', 'STRUCTURE_BREAK'].includes(event.type))).toBe(true)
-  expect(served.timeframes).toEqual(['15m', '5m', '1H', '4H'])
+  expect(served.timeframes).toEqual(['15m'])
   const swings = swingsOf(served)
   expect(swings.length).toBeGreaterThan(10)
   for (const [index, event] of swings.entries()) {
@@ -141,7 +183,21 @@ test('the chart draws final swings, their labels, CHoCH, BOS and liquidity sweep
     trend = event.direction ?? null
   }
 
-  await expect.poll(async () => Object.keys(await drawn(page, 'anchor')).sort()).toEqual(expectedIds(served, '15m'))
+  await expectStructure(page, 'anchor', expected(served, '15m'))
+  // From far enough out all of it is on screen.
+  const zoom = (space: number) =>
+    page.evaluate((to) => {
+      interface C {
+        getBarSpace: () => { bar: number }
+        setBarSpace: (space: number) => void
+      }
+      const chart = (window as unknown as { __tactovynCharts: Map<string, C> }).__tactovynCharts.get('anchor')!
+      const was = chart.getBarSpace().bar
+      chart.setBarSpace(to)
+      return was
+    }, space)
+  const normal = await zoom(1)
+  await expect.poll(async () => Object.keys(await drawn(page, 'anchor')).sort()).toEqual(Object.keys(expected(served, '15m')).sort())
   const onChart = await drawn(page, 'anchor')
   // Each sweep on the chart comes with the swing it ended at, named IDM.
   const nameOf = (swing: Swing, label: unknown) =>
@@ -160,11 +216,12 @@ test('the chart draws final swings, their labels, CHoCH, BOS and liquidity sweep
   await expect(page.getByTestId('break-row')).toHaveCount(breaks.length)
   await expect(page.locator('[data-testid="break-row"][data-kind="CHoCH"]')).toHaveCount(chochs.length)
   await expect(page.locator('[data-testid="break-row"][data-kind="Liq Sweep"]')).toHaveCount(sweeps.length)
-  const happened = (event: (typeof breaks)[number]) => Number(event.details.broke_at_utc_ms ?? event.detected_at_utc_ms)
-  const newest = [...breaks].sort((a, b) => happened(a) - happened(b)).at(-1)!
+  const newest = [...breaks].sort((a, b) => brokeAt(a) - brokeAt(b)).at(-1)!
   await expect(page.getByTestId('break-row').first()).toHaveAttribute('data-kind', { CHOCH: 'CHoCH', BOS: 'BOS', LIQ_SWEEP: 'Liq Sweep' }[String(newest.details.kind)]!)
   await expect(page.getByTestId('count-signals')).toHaveText('0')
   await expectNoPageOverflow(page)
+  await zoom(normal)
+  await expectStructure(page, 'anchor', expected(served, '15m'))
   await page.waitForTimeout(350)
   await page.screenshot({ path: `${ZIGZAG_SHOTS}/workspace-structure-1440x900-dark.png` })
 
@@ -179,36 +236,124 @@ test('the chart draws final swings, their labels, CHoCH, BOS and liquidity sweep
   served = await strategy(page, session)
   expect(served.events.slice(0, before.events.length)).toEqual(before.events)
   expect(served.events.length).toBeGreaterThan(before.events.length)
-  await expect.poll(async () => Object.keys(await drawn(page, 'anchor')).sort()).toEqual(expectedIds(served, '15m'))
+  await expectStructure(page, 'anchor', expected(served, '15m'))
 })
 
-test('each timeframe shows its own structure, and the list follows the chart being looked at', async ({ page }) => {
+test('every timeframe shows its own structure, and the list follows the chart being looked at', async ({ page }) => {
   const session = await createSession(page, { ...ZIGZAG, anchor_timeframe: '15m' })
   await advance(page, session, '1D', 4)
   await page.goto(`/sessions/${session.id}`)
   await chartsReady(page)
   await page.getByTestId('tab-signals').click()
-  const served = await strategy(page, session)
+  const { cursor_utc_ms: cursor } = await strategy(page, session)
   const status = page.getByTestId('strategy-swing-count')
-  for (const timeframe of ['5m', '1H', '4H', '15m']) {
+  const older = page.getByTestId('breaks-older')
+  for (const timeframe of ['1m', '5m', '30m', '1H', '4H']) {
     await page.getByTestId(`tf-anchor-${timeframe}`).click()
-    await expect.poll(async () => Object.keys(await drawn(page, 'anchor')).sort()).toEqual(expectedIds(served, timeframe))
+    const served = await structure(page, session, timeframe)
     expect(swingsOf(served, timeframe).length).toBeGreaterThan(0)
-    await expect(status).toContainText(`時間框架 ${timeframe} · 已定案 ${swingsOf(served, timeframe).length} 個`)
-    await expect(page.getByTestId('break-row')).toHaveCount(breaksOf(served, timeframe).length)
     // No bar of a timeframe is used before it closed.
-    for (const event of served.events) expect(event.detected_at_utc_ms).toBeLessThanOrEqual(served.cursor_utc_ms)
+    for (const event of served.events) expect(event.detected_at_utc_ms).toBeLessThanOrEqual(cursor)
+    await expectStructure(page, 'anchor', expected(served, timeframe))
     if (timeframe === '1H') await page.screenshot({ path: `${ZIGZAG_SHOTS}/workspace-other-timeframe-1440x900-dark.png` })
+    // The list starts with the newest and goes back to the first bar when asked to.
+    await expect(status).toContainText(`時間框架 ${timeframe} · `)
+    const newest = breaksOf(served, timeframe).sort((a, b) => brokeAt(a) - brokeAt(b)).at(-1)!
+    await expect(page.getByTestId('break-row').first()).toHaveAttribute('data-kind', { CHOCH: 'CHoCH', BOS: 'BOS', LIQ_SWEEP: 'Liq Sweep' }[String(newest.details.kind)]!)
+    await expect(async () => {
+      if (await older.isEnabled({ timeout: 200 }).catch(() => false)) await older.click()
+      await expect(older).toHaveCount(0, { timeout: 200 })
+    }).toPass()
+    await expect(page.getByTestId('break-row')).toHaveCount(breaksOf(served, timeframe).length)
+    await expect(status).toContainText(`時間框架 ${timeframe} · 已定案 ${swingsOf(served, timeframe).length} 個`)
+  }
+  // Too few bars for a swing says so instead of looking empty.
+  for (const timeframe of ['1D', '1W']) {
+    await page.getByTestId(`tf-anchor-${timeframe}`).click()
+    await expect(page.getByTestId('signals-empty')).toContainText(`${timeframe} 的 K 線還不夠多`)
+    expect(Object.keys(await drawn(page, 'anchor'))).toEqual([])
   }
   // The other chart keeps its own timeframe; touching a chart makes the list follow it.
   await page.getByTestId('tf-confirm-1H').click()
   await expect(status).toContainText('時間框架 1H')
   await page.getByTestId('tf-anchor-15m').click()
   await expect(status).toContainText('時間框架 15m')
-  // A timeframe that is not worked out says so instead of looking empty.
-  await page.getByTestId('tf-anchor-1D').click()
-  await expect(page.getByTestId('signals-not-worked-out')).toContainText('1D')
-  expect(await drawn(page, 'anchor')).toEqual({})
+
+  // Stepping carries the timeframes on screen along, without asking for them again.
+  await page.getByTestId('tf-anchor-1m').click()
+  await expectStructure(page, 'anchor', expected(await structure(page, session, '1m'), '1m'))
+  await expectStructure(page, 'confirm', expected(await structure(page, session, '1H'), '1H'))
+  const asked: string[] = []
+  page.on('request', (request) => {
+    if (request.url().includes('/structure?')) asked.push(request.url())
+  })
+  await page.getByTestId('replay-unit').selectOption('15m')
+  for (let i = 0; i < 12; i++) {
+    const before = await page.getByTestId('replay-cursor').innerText()
+    await page.getByTestId('replay-step').click()
+    await expect(page.getByTestId('replay-cursor')).not.toHaveText(before)
+  }
+  // At most the start of a new stretch of 1m.
+  expect(asked.length).toBeLessThanOrEqual(2)
+  await expectStructure(page, 'anchor', expected(await structure(page, session, '1m'), '1m'))
+  await expectStructure(page, 'confirm', expected(await structure(page, session, '1H'), '1H'))
+})
+
+test('a row from long ago brings its moment and its structure onto the charts', async ({ page }) => {
+  const session = await createSession(page, { ...ZIGZAG, anchor_timeframe: '15m' })
+  await advance(page, session, '1D', 6)
+  await page.goto(`/sessions/${session.id}`)
+  await chartsReady(page)
+  await page.getByTestId('tf-anchor-1m').click()
+  await expectStructure(page, 'anchor', expected(await structure(page, session, '1m'), '1m'))
+  await page.getByTestId('tab-signals').click()
+  // The oldest one listed for 15m: days before the 800 bars of 1m the left chart has.
+  await page.getByTestId('tf-confirm-15m').click()
+  const served = await strategy(page, session)
+  await expect(page.getByTestId('break-row')).toHaveCount(breaksOf(served).length)
+  const oldest = [...breaksOf(served)].sort((a, b) => brokeAt(a) - brokeAt(b))[0]
+  const at = brokeAt(oldest) - 1
+  expect((await shown(page, 'anchor')).bars[0]).toBeGreaterThan(at)
+  await page.getByTestId('break-row').last().click()
+  for (const [chartId, timeframe] of [['anchor', '1m'], ['confirm', '15m']] as const) {
+    await expect
+      .poll(async () => {
+        const { first, last } = await shown(page, chartId)
+        return first <= at && at < last + MINUTES[timeframe] * 60_000
+      })
+      .toBe(true)
+    await expectStructure(page, chartId, expected(timeframe === '15m' ? served : await structure(page, session, timeframe), timeframe))
+  }
+  await page.waitForTimeout(350)
+  await page.screenshot({ path: `${ZIGZAG_SHOTS}/old-row-located-1440x900-dark.png` })
+
+  // The replay goes on without disturbing the old stretch, and the newest bars are one click away.
+  const old = await shown(page, 'anchor')
+  await page.getByTestId('replay-unit').selectOption('15m')
+  for (let i = 0; i < 3; i++) {
+    const before = await page.getByTestId('replay-cursor').innerText()
+    await page.getByTestId('replay-step').click()
+    await expect(page.getByTestId('replay-cursor')).not.toHaveText(before)
+  }
+  const still = await shown(page, 'anchor')
+  expect([still.first, still.last]).toEqual([old.first, old.last])
+  // The last bar of an old stretch is not the current price, whatever the colours.
+  const priceLine = () =>
+    page.evaluate(() => {
+      interface C {
+        getStyles: () => { candle: { priceMark: { last: { show: boolean } } } }
+      }
+      const chart = (window as unknown as { __tactovynCharts: Map<string, C> }).__tactovynCharts.get('anchor')!
+      return chart.getStyles().candle.priceMark.last.show
+    })
+  expect(await priceLine()).toBe(false)
+  await page.getByText('黑白', { exact: true }).click()
+  await expect.poll(priceLine).toBe(false)
+  await page.getByTestId('pane-anchor').getByLabel('回到最新 K 線').click()
+  const latest = (await (await page.request.get(`/api/v1/sessions/${session.id}/bars?timeframe=1m&limit=800`)).json()) as { bars: { open_utc_ms: number; close: string }[] }
+  await expect.poll(priceLine).toBe(true)
+  await expect.poll(async () => (await shown(page, 'anchor')).bars).toEqual(latest.bars.map((bar) => bar.open_utc_ms))
+  await expectStructure(page, 'anchor', expected(await structure(page, session, '1m'), '1m'))
 })
 
 test('an automatic run of it finishes without placing any order', async ({ page }) => {

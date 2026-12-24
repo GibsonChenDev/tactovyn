@@ -1,6 +1,7 @@
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { PANEL_HEIGHT_DEFAULT, PANEL_HEIGHT_MIN, useWorkspace } from '@/features/workspace/workspaceStore'
+import type { Timeframe } from '@/features/chart/timeframes'
 import { SignalsTab } from '@/features/strategy/SignalsTab'
 import { countSignals } from '@/features/strategy/setupRows'
 import type { Order, SignalIntent, StrategyState, Trade, Trading } from '@/shared/api/client'
@@ -21,8 +22,8 @@ interface TradingPanelProps {
   /** What the strategy has reported up to the replay clock. */
   strategy: StrategyState | undefined
   strategyError: Error | null
-  /** The timeframe on the chart being looked at. */
-  viewing: string
+  /** The chart being looked at. */
+  viewing: { sessionId: string; timeframe: Timeframe }
   /** Automatic backtests: what the execution policy did with each signal. */
   intents?: SignalIntent[]
   open: boolean

@@ -22,11 +22,12 @@ function result(from: number, to: number, bars: AdvanceResult['bars']): AdvanceR
     replayed: false,
     trading: {} as AdvanceResult['trading'],
     strategy: {} as AdvanceResult['strategy'],
+    structure: {},
   }
 }
 
 function feed(overrides: Partial<BarFeed>): BarFeed {
-  return { timeframe: '1H', syncedTo: 100, push: vi.fn(), reload: vi.fn(), ...overrides }
+  return { timeframe: '1H', syncedTo: 100, atEdge: true, push: vi.fn(), reload: vi.fn(), locate: vi.fn(), ...overrides }
 }
 
 afterEach(() => barFeeds.clear())
@@ -56,6 +57,14 @@ describe('applyAdvance', () => {
     barFeeds.set('confirm', chart)
     applyAdvance(result(100, 200, { '1H': { closed: [], partial: null } }))
     expect(chart.reload).toHaveBeenCalledOnce()
+  })
+
+  it('leaves alone a chart showing an old stretch: the new bars do not follow what it has', () => {
+    const chart = feed({ atEdge: false, syncedTo: null })
+    barFeeds.set('anchor', chart)
+    applyAdvance(result(100, 200, { '1H': { closed: [bar(100)], partial: null } }))
+    expect(chart.push).not.toHaveBeenCalled()
+    expect(chart.reload).not.toHaveBeenCalled()
   })
 
   it('leaves alone a chart that is loading or already at the new position', () => {

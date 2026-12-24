@@ -128,6 +128,7 @@ class BarsPage(BaseModel):
     dataset_id: str
     timeframe: str
     bars: list[BarOut]
+    #: More bars follow in the direction asked for: newer ones after ``after``, else older.
     has_more: bool
     #: The bar still forming at the replay position, when there is one.
     partial: BarOut | None = None

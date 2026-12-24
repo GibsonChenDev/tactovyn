@@ -82,6 +82,38 @@ export async function expectNoPageOverflow(page: Page) {
   expect(overflow).toEqual({ x: false, y: false })
 }
 
+/** What a chart may draw of the strategy: overlay id to the time it starts and ends at, UTC ms. */
+export type Marks = Record<string, [number, number]>
+
+/**
+ * The chart draws every mark that touches the bars on screen, and none that is not in `marks`.
+ * Marks that are off screen may or may not be drawn.
+ */
+export async function expectStructure(page: Page, chartId: 'anchor' | 'confirm', marks: Marks) {
+  const differences = () =>
+    page.evaluate(
+      ([id, expected]) => {
+        interface C {
+          getOverlays: (f: { groupId: string }) => { id: string }[]
+          getVisibleRange: () => { from: number; to: number }
+          getDataList: () => { timestamp: number }[]
+        }
+        const chart = (window as unknown as { __tactovynCharts: Map<string, C> }).__tactovynCharts.get(id as string)!
+        const bars = chart.getDataList()
+        const { from, to } = chart.getVisibleRange()
+        const [first, last] = [bars[Math.max(0, from)]?.timestamp ?? 0, bars[Math.min(to, bars.length) - 1]?.timestamp ?? 0]
+        const drawn = new Set(chart.getOverlays({ groupId: 'structure' }).map((overlay) => overlay.id))
+        const onScreen = Object.entries(expected as Marks).filter(([, [start, end]]) => end >= first && start <= last)
+        return {
+          missing: onScreen.filter(([mark]) => !drawn.has(mark)).map(([mark]) => mark),
+          unknown: [...drawn].filter((mark) => !(mark in (expected as Marks))),
+        }
+      },
+      [chartId, marks] as const,
+    )
+  await expect.poll(differences).toEqual({ missing: [], unknown: [] })
+}
+
 export const VIEWPORTS = [
   [1440, 900],
   [1280, 720],

@@ -1,4 +1,5 @@
 import { LocateFixed, Maximize2, Minimize2 } from 'lucide-react'
+import type { ChartRange } from '@/features/chart/chartRange'
 import type { ChartId } from '@/features/chart/drawings'
 import { resetChartView } from '@/features/chart/chartRegistry'
 import { KChart } from '@/features/chart/KChart'
@@ -27,15 +28,18 @@ interface ChartPaneProps {
   strategyTimeframe: Timeframe
   /** The strategy reads one timeframe only, so both charts start on it and neither is "secondary". */
   singleTimeframe: boolean
+  /** The strategy shows a structure of its own on every timeframe. */
+  anyTimeframe: boolean
   hidden: boolean
   /** In narrow layouts only one chart fits; maximise is then implied and not offered. */
   canMaximize: boolean
   tradeLayer: TradeLayer
   structureLayer: StructureLayer
+  onRangeChange: (chartId: ChartId, range: ChartRange | null) => void
 }
 
 export function ChartPane(props: ChartPaneProps) {
-  const { chartId, sessionId, cursorUtcMs, instrument, timeframe, onTimeframeChange, onLook, strategyTimeframe, singleTimeframe, hidden, canMaximize, tradeLayer, structureLayer } = props
+  const { chartId, sessionId, cursorUtcMs, instrument, timeframe, onTimeframeChange, onLook, strategyTimeframe, singleTimeframe, anyTimeframe, hidden, canMaximize, tradeLayer, structureLayer, onRangeChange } = props
   const role = singleTimeframe ? '週期' : ROLE[chartId]
   const london = useWorkspace((s) => s.london)
   const newyork = useWorkspace((s) => s.newyork)
@@ -55,7 +59,13 @@ export function ChartPane(props: ChartPaneProps) {
     >
       <header className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-2">
         <span className="text-[13px] font-semibold text-text">{instrument.symbol}</span>
-        <Tooltip label={`策略的${role}固定為 ${strategyTimeframe}，建立回測時決定。切換下方週期只改變查看的圖表。`}>
+        <Tooltip
+          label={
+            anyTimeframe
+              ? `建立回測時選的週期是 ${strategyTimeframe}。切換到其他週期，圖上會顯示那個週期自己的策略結構。`
+              : `策略的${role}固定為 ${strategyTimeframe}，建立回測時決定。切換下方週期只改變查看的圖表。`
+          }
+        >
           <span
             tabIndex={0}
             data-testid={`strategy-tf-${chartId}`}
@@ -93,7 +103,7 @@ export function ChartPane(props: ChartPaneProps) {
             data-testid={`viewing-other-${chartId}`}
             className="hidden h-6 shrink-0 items-center rounded-sm border border-border px-1.5 text-[11px] whitespace-nowrap text-muted hover:bg-hover hover:text-text xl:inline-flex"
           >
-            僅查看 {timeframe} · 回到 {strategyTimeframe}
+            {anyTimeframe ? null : `僅查看 ${timeframe} · `}回到 {strategyTimeframe}
           </button>
         ) : null}
         <div className="ml-auto flex items-center">
@@ -125,6 +135,7 @@ export function ChartPane(props: ChartPaneProps) {
           candleScheme={candleScheme}
           tradeLayer={tradeLayer}
           structureLayer={structureLayer}
+          onRangeChange={onRangeChange}
         />
       </div>
     </section>

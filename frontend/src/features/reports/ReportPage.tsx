@@ -7,7 +7,7 @@ import { policyText } from '@/features/auto/policyText'
 import { uploadStatusText } from '@/features/cloud/cloudView'
 import { MODE_LABEL, strategyLabel, timeframesLabel } from '@/features/sessions/labels'
 import { SignalsTab } from '@/features/strategy/SignalsTab'
-import { useStrategyState } from '@/features/strategy/useStrategyState'
+import { useWholeStrategyState } from '@/features/strategy/useStrategyState'
 import { formatSigned, formatSignedMoney, pnlClass } from '@/features/trading/format'
 import { api, ApiError, type Report } from '@/shared/api/client'
 import { cn } from '@/shared/lib/cn'
@@ -215,7 +215,7 @@ function ReportView({ report, cloud }: { report: Report; cloud: boolean }) {
 function SignalsPanel({ report, onLocate }: { report: Report; onLocate?: (utcMs: number) => void }) {
   const { session, counts } = report
   const automatic = session.mode === 'AUTO'
-  const strategy = useStrategyState(session.id)
+  const strategy = useWholeStrategyState(session.id)
   const intents = useQuery({ queryKey: ['intents', session.id], queryFn: () => api.intents(session.id), enabled: automatic })
   const trading = useQuery({ queryKey: ['report-orders', session.id], queryFn: () => api.trading(session.id), enabled: automatic })
   return (

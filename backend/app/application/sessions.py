@@ -105,6 +105,12 @@ def gives_signals(config: SessionConfig) -> bool:
     return strategy.gives_signals if strategy else True
 
 
+def any_timeframe(config: SessionConfig) -> bool:
+    """True when the session's strategy can describe charts of other timeframes too."""
+    strategy = strategy_of(config)
+    return strategy is not None and strategy.any_timeframe
+
+
 def strategy_timeframes(config: SessionConfig) -> list[tuple[str, Timeframe]]:
     """The timeframes the session's strategy reads, with the role of each."""
     strategy = strategy_of(config)
@@ -574,10 +580,12 @@ def read_session_bars(
     store: MarketDataStore,
     timeframe: Timeframe,
     *,
-    before_utc_ms: int | None,
+    before_utc_ms: int | None = None,
+    after_utc_ms: int | None = None,
     limit: int,
 ) -> list[BarRow]:
     """Bars the session is allowed to see: fully closed by its cursor, never past its end.
+    The newest ``limit`` of them, or the first after ``after_utc_ms`` when it is given.
 
     Bars before the start are the warm-up history and are readable; nothing after the
     cursor is, whatever the caller asks for (spec 02 §6).
@@ -585,6 +593,14 @@ def read_session_bars(
     config = session_config(session)
     require_data(config, store)
     visible_until = min(session.cursor_utc_ms, config.end_exclusive_utc_ms)
+    if after_utc_ms is not None:
+        return store.read_bars_after(
+            config.dataset_id,
+            timeframe,
+            after_utc_ms=after_utc_ms,
+            closed_by_utc_ms=visible_until,
+            limit=limit,
+        )
     return store.read_bars(
         config.dataset_id,
         timeframe,

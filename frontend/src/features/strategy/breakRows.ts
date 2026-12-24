@@ -1,5 +1,5 @@
 /** One row per structure level the strategy saw broken on one timeframe, in the order they were broken. */
-import type { StrategyEvent, StrategyState } from '@/shared/api/client'
+import type { StrategyEvent } from '@/shared/api/client'
 import { breakLabel, brokeAt } from './structureLayer'
 
 export interface BreakRow {
@@ -17,10 +17,9 @@ export interface BreakRow {
   close: string
 }
 
-export function buildBreakRows(state: StrategyState | undefined, timeframe: string | undefined = state?.anchor_timeframe): BreakRow[] {
-  if (!state) return []
+export function buildBreakRows(events: StrategyEvent[], timeframe: string): BreakRow[] {
   const rows: BreakRow[] = []
-  for (const event of state.events) {
+  for (const event of events) {
     if (event.timeframe !== timeframe) continue
     const row = breakRow(event)
     if (row) rows.push(row)

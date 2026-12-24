@@ -13,15 +13,23 @@ export interface BarFeed {
   timeframe: Timeframe
   /** Replay position the chart's data is complete up to; null while it is loading. */
   syncedTo: number | null
+  /**
+   * False while the chart holds a stretch of history that ends before the replay position,
+   * after going to an old moment. Newer bars are then loaded as the user scrolls to them.
+   */
+  atEdge: boolean
   push: (bar: Bar) => void
+  /** Load the newest bars again. */
   reload: () => void
+  /** Bring a moment into view, loading the bars around it when the chart does not have them. */
+  locate: (utcMs: number) => void
 }
 
 export const barFeeds = new Map<ChartId, BarFeed>()
 
 export function applyAdvance(result: AdvanceResult): void {
   for (const feed of barFeeds.values()) {
-    if (feed.syncedTo === null || feed.syncedTo >= result.to_cursor_utc_ms) continue
+    if (!feed.atEdge || feed.syncedTo === null || feed.syncedTo >= result.to_cursor_utc_ms) continue
     const delta = result.bars[feed.timeframe]
     if (!delta || feed.syncedTo !== result.from_cursor_utc_ms) {
       feed.syncedTo = null

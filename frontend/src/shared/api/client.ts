@@ -67,8 +67,9 @@ export interface BarsPage {
   dataset_id: string
   timeframe: string
   bars: Bar[]
+  /** More bars follow in the direction asked for: newer ones after `after`, otherwise older ones. */
   has_more: boolean
-  /** The bar still forming at the replay position; only on the latest page. */
+  /** The bar still forming at the replay position; only on a page that ends at it. */
   partial: Bar | null
   /** Replay position the page was read at. */
   cursor_utc_ms: number
@@ -95,6 +96,8 @@ export interface AdvanceResult {
   trading: Trading
   /** The strategy at the new position; `events` holds only what this step made known. */
   strategy: StrategyState
+  /** What this step made known on the timeframes on screen that the backtest does not store. */
+  structure: Record<string, Structure>
 }
 
 export type Side = 'BUY' | 'SELL'
@@ -247,7 +250,24 @@ export interface StrategyState {
   gives_signals?: boolean
   /** The timeframes the strategy worked on in this session. Absent or empty in older uploaded reports. */
   timeframes?: string[]
+  /** True when `api.structure` gives the strategy's structure on every other timeframe. Absent in older uploaded reports. */
+  any_timeframe?: boolean
+  /** True when there are more events than asked for: `events` is empty and `api.structure` gives them a stretch at a time. */
+  events_left_out?: boolean
   events: StrategyEvent[]
+}
+
+/** The strategy's structure on one timeframe: what became known after `from_utc_ms` and by `known_until_utc_ms`. */
+export interface Structure {
+  timeframe: string
+  from_utc_ms: number
+  /** The end asked for, or the replay position when that comes first. */
+  known_until_utc_ms: number
+  events: StrategyEvent[]
+  /** As of `known_until_utc_ms`; provisional, never part of `events`. */
+  pending_swings: PendingSwing[]
+  /** False when there are no bars before `from_utc_ms`. */
+  has_older: boolean
 }
 
 export type JobState = 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'CANCELLED' | 'FAILED'
@@ -868,8 +888,9 @@ export const api = {
     send<BacktestSession>('POST', '/api/v1/sessions', { command_id: commandId, request }),
   /** Removes the backtest and everything recorded for it on this computer. */
   deleteSession: (id: string) => send<void>('DELETE', `/api/v1/sessions/${id}`),
-  sessionBars: (id: string, timeframe: string, before?: number, limit = 800) =>
-    getJson<BarsPage>(`/api/v1/sessions/${id}/bars`, { timeframe, before, limit }),
+  /** The newest bars, or the ones just before or just after a moment. */
+  sessionBars: (id: string, timeframe: string, at: { before?: number; after?: number }, limit = 800) =>
+    getJson<BarsPage>(`/api/v1/sessions/${id}/bars`, { timeframe, ...at, limit }),
   advance: (id: string, request: AdvanceRequest) =>
     send<AdvanceResult>('POST', `/api/v1/sessions/${id}/advance`, request),
   trading: (id: string) => getJson<TradingResponse>(`/api/v1/sessions/${id}/trading`),
@@ -878,7 +899,9 @@ export const api = {
   runSession: (id: string) => send<JobResponse>('POST', `/api/v1/sessions/${id}/run`),
   cancelJob: (id: string) => send<JobResponse>('POST', `/api/v1/sessions/${id}/job/cancel`),
   intents: (id: string) => getJson<SignalIntent[]>(`/api/v1/sessions/${id}/intents`),
-  strategyState: (id: string) => getJson<StrategyState>(`/api/v1/sessions/${id}/strategy`),
+  strategyState: (id: string, maxEvents?: number) => getJson<StrategyState>(`/api/v1/sessions/${id}/strategy`, { max_events: maxEvents }),
+  structure: (id: string, timeframe: string, after: number, by: number) =>
+    getJson<Structure>(`/api/v1/sessions/${id}/structure`, { timeframe, after, by }),
   previewOrder: (id: string, draft: OrderDraft) =>
     send<PreviewResponse>('POST', `/api/v1/sessions/${id}/orders/preview`, draft),
   submitOrder: (id: string, command: CommandEnvelope, order: OrderDraft) =>

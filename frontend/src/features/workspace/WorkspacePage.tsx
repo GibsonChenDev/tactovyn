@@ -1,11 +1,12 @@
 import * as Popover from '@radix-ui/react-popover'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowLeft, ChartNoAxesCombined, Moon, ReceiptText, Sun, TriangleAlert, X } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { AutoRunBar } from '@/features/auto/AutoRunBar'
 import { useAutoJob } from '@/features/auto/useAutoJob'
-import { locateOnCharts, scrollChartsTo } from '@/features/chart/chartRegistry'
+import type { ChartRange, ChartRanges } from '@/features/chart/chartRange'
+import { locateOnCharts } from '@/features/chart/chartRegistry'
 import { REPEATING_TOOLS, useDrawings, type ChartId } from '@/features/chart/drawings'
 import { ChartBackgroundButton } from '@/features/chart/ChartBackgroundDialog'
 import { FibSettingsDialog } from '@/features/chart/FibSettingsDialog'
@@ -16,7 +17,7 @@ import { ReplayControls } from '@/features/replay/ReplayControls'
 import { useReplay, type Replay } from '@/features/replay/useReplay'
 import { AccountBar } from '@/features/trading/AccountBar'
 import { OrderTicket } from '@/features/trading/OrderTicket'
-import { buildStructureLayer, EMPTY_STRUCTURE } from '@/features/strategy/structureLayer'
+import { useChartStructure } from '@/features/strategy/useChartStructure'
 import { useStrategyState } from '@/features/strategy/useStrategyState'
 import { buildTradeLayer, EMPTY_LAYER } from '@/features/trading/tradeLayer'
 import { TradingPanel } from '@/features/trading/TradingPanel'
@@ -220,16 +221,11 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
   const setMaximized = useWorkspace((s) => s.setMaximized)
   const activeTool = useDrawings((s) => s.activeTool)
   const drawings = useDrawingPersistence(session.id)
-  // Opened from a report row: bring that moment into view once the charts have their bars.
+  // Opened from a report row: bring that moment into view.
   const [searchParams] = useSearchParams()
   const locateAt = Number(searchParams.get('at'))
   useEffect(() => {
-    if (!Number.isFinite(locateAt) || locateAt <= 0) return
-    let current = true
-    void locateOnCharts(locateAt, () => current)
-    return () => {
-      current = false
-    }
+    if (Number.isFinite(locateAt) && locateAt > 0) locateOnCharts(locateAt)
   }, [locateAt])
 
   const strategyTimeframes: Record<ChartId, Timeframe> = {
@@ -273,13 +269,13 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
   )
   const strategyState = useStrategyState(session.id)
   const showStructure = useWorkspace((s) => s.structure)
-  const structureLayers = useMemo(
-    () => ({
-      anchor: showStructure ? buildStructureLayer(strategyState.data, viewing.anchor) : EMPTY_STRUCTURE,
-      confirm: showStructure ? buildStructureLayer(strategyState.data, viewing.confirm) : EMPTY_STRUCTURE,
-    }),
-    [showStructure, strategyState.data, viewing.anchor, viewing.confirm],
-  )
+  // The stretch of time each chart shows, so its structure is drawn there and nowhere else.
+  const [ranges, setRanges] = useState<ChartRanges>({ anchor: null, confirm: null })
+  const onRangeChange = useCallback((chartId: ChartId, range: ChartRange | null) => setRanges((r) => ({ ...r, [chartId]: range })), [])
+  const structureLayers = {
+    anchor: useChartStructure(session.id, strategyState.data, viewing.anchor, ranges.anchor, showStructure),
+    confirm: useChartStructure(session.id, strategyState.data, viewing.confirm, ranges.confirm, showStructure),
+  }
   // Picking a price and drawing both use chart clicks; only one can be armed.
   useEffect(() => {
     if (pricePick) useDrawings.getState().setTool('cursor')
@@ -447,10 +443,12 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
                         onLook={() => setLookedAt(chartId)}
                         strategyTimeframe={strategyTimeframes[chartId]}
                         singleTimeframe={isSingleTimeframe(config)}
+                        anyTimeframe={strategyState.data?.any_timeframe ?? false}
                         hidden={visible !== null && visible !== chartId}
                         canMaximize={dual}
                         tradeLayer={tradeLayer}
                         structureLayer={structureLayers[chartId]}
+                        onRangeChange={onRangeChange}
                       />
                     </ChartPaneSlot>
                   ))}
@@ -465,11 +463,11 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
               trading={trading}
               strategy={strategyState.data}
               strategyError={strategyState.error}
-              viewing={viewing[visible ?? lookedAt]}
+              viewing={{ sessionId: session.id, timeframe: viewing[visible ?? lookedAt] }}
               intents={session.mode === 'AUTO' ? intents.data : undefined}
               open={panelOpen}
               onOpenChange={setPanelOpen}
-              onLocate={scrollChartsTo}
+              onLocate={locateOnCharts}
               completed={session.state === 'COMPLETED'}
             />
             </>

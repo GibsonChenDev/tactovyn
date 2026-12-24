@@ -33,7 +33,8 @@ import {
   type TextExtendData,
 } from './overlays/register'
 import { barFeeds, type BarFeed } from './barFeed'
-import { charts } from './chartRegistry'
+import { chartRange, type ChartRange } from './chartRange'
+import { charts, scrollChartTo } from './chartRegistry'
 import { inkOn, useChartBackground } from './chartBackground'
 import { DrawingToolbar } from './DrawingToolbar'
 import { currentPath, openPaths, type OpenPath } from './openPaths'
@@ -43,6 +44,8 @@ import { chartStyles, palette, refreshPalette, type CandleScheme } from './palet
 import { bucketOpenMs, TIMEFRAME_MS, TIMEFRAME_PERIOD, type Timeframe } from './timeframes'
 
 const PAGE_SIZE = 800
+/** Going to an old moment loads one page, with this many bars after the moment. */
+const BARS_PAST_MOMENT = 200
 const DRAWINGS_GROUP = 'drawings'
 const TRADES_GROUP = 'trades'
 const STRUCTURE_GROUP = 'structure'
@@ -104,8 +107,10 @@ interface KChartProps {
   candleScheme: CandleScheme
   /** Price levels and fills of the simulated account. */
   tradeLayer: TradeLayer
-  /** Swings, levels and signals the strategy has reported, for this chart's timeframe. */
+  /** Swings, levels and signals the strategy has reported, for this chart's timeframe and range. */
   structureLayer: StructureLayer
+  /** The stretch of time the chart needs structure for has changed. */
+  onRangeChange: (chartId: ChartId, range: ChartRange | null) => void
 }
 
 function toKLine(bar: { open_utc_ms: number; open: string; high: string; low: string; close: string }): KLineData {
@@ -191,7 +196,7 @@ function selectDrawing(event: OverlayEvent<unknown>): void {
 }
 
 export function KChart(props: KChartProps) {
-  const { chartId, sessionId, cursorUtcMs, instrument, timeframe, london, newyork, syncCrosshair, candleScheme, tradeLayer, structureLayer } =
+  const { chartId, sessionId, cursorUtcMs, instrument, timeframe, london, newyork, syncCrosshair, candleScheme, tradeLayer, structureLayer, onRangeChange } =
     props
   const containerRef = useRef<HTMLDivElement>(null)
   const chartRef = useRef<Chart | null>(null)
@@ -199,6 +204,8 @@ export function KChart(props: KChartProps) {
   const [status, setStatus] = useState<Status>('loading')
   const [errorMessage, setErrorMessage] = useState('')
   const [dataVersion, setDataVersion] = useState(0)
+  /** The last bar is the one at the replay position (see `BarFeed.atEdge`). */
+  const [atEdge, setAtEdge] = useState(true)
   const background = useChartBackground((s) => s.background)
   const appTheme = useTheme((s) => s.theme)
   /** Changes whenever the canvas colours do, so everything drawn is drawn again. */
@@ -223,7 +230,9 @@ export function KChart(props: KChartProps) {
   const syncRef = useRef(syncCrosshair)
   const cursorRef = useRef(cursorUtcMs)
   const tradeLayerRef = useRef(tradeLayer)
+  const onRangeChangeRef = useRef(onRangeChange)
   useEffect(() => {
+    onRangeChangeRef.current = onRangeChange
     tradeLayerRef.current = tradeLayer
     targetRef.current = { sessionId, timeframe }
     syncRef.current = syncCrosshair
@@ -243,44 +252,103 @@ export function KChart(props: KChartProps) {
     chartRef.current = chart
     charts.set(chartId, chart)
 
+    const setEdge = (value: boolean) => {
+      feed.atEdge = value
+      setAtEdge(value)
+    }
+    /** The moment to go to once the bars around it have arrived. */
+    let going: number | null = null
+    /** Counts the times the chart started over; pages asked for before that are dropped. */
+    let loads = 0
+    let range: ChartRange | null = null
+    const reportRange = () => {
+      const next = chartRange(chart.getDataList(), chart.getVisibleRange(), feed.atEdge, feed.timeframe, range)
+      if (next === range) return
+      range = next
+      onRangeChangeRef.current(chartId, next)
+    }
+
     // Replay steps reach this chart through its feed (see barFeed.ts).
     const feed: BarFeed = {
       timeframe: targetRef.current.timeframe,
       syncedTo: null,
+      atEdge: true,
       push: () => {},
-      reload: () => chart.resetData(),
+      reload: () => {
+        going = null
+        chart.resetData()
+      },
+      locate: (utcMs) => {
+        const bars = chart.getDataList()
+        const [first, last] = [bars[0]?.timestamp, bars.at(-1)?.timestamp]
+        const loading = feed.atEdge && feed.syncedTo === null
+        if (!loading && first !== undefined && last !== undefined && first <= utcMs && (feed.atEdge || utcMs <= last)) {
+          scrollChartTo(chart, feed.timeframe, utcMs, 200)
+          return
+        }
+        going = utcMs
+        chart.resetData()
+      },
     }
     barFeeds.set(chartId, feed)
 
     chart.setDataLoader({
       getBars: async ({ type, timestamp, callback }) => {
+        // The library asks for older bars as "forward" and for newer ones as "backward".
+        if (type === 'update') return
         const target = targetRef.current
-        const isCurrent = () =>
-          targetRef.current.sessionId === target.sessionId && targetRef.current.timeframe === target.timeframe
-        if (type !== 'init' && type !== 'forward') {
-          callback([], { forward: false, backward: false })
-          return
-        }
         if (type === 'init') {
+          loads += 1
           setStatus('loading')
           feed.timeframe = target.timeframe
           feed.syncedTo = null
+          setEdge(true)
         }
+        const [load, moment] = [loads, type === 'init' ? going : null]
+        const isCurrent = () =>
+          load === loads && targetRef.current.sessionId === target.sessionId && targetRef.current.timeframe === target.timeframe
         try {
-          const before = type === 'forward' && timestamp !== null ? timestamp : undefined
-          const page = await api.sessionBars(target.sessionId, target.timeframe, before, PAGE_SIZE)
-          if (!isCurrent()) return // superseded by a newer session/timeframe request
-          if (type === 'init' && page.cursor_utc_ms < cursorRef.current) {
+          const at =
+            type === 'init'
+              ? moment === null
+                ? {}
+                : { before: bucketOpenMs(moment, target.timeframe) + BARS_PAST_MOMENT * TIMEFRAME_MS[target.timeframe] }
+              : timestamp === null
+                ? {}
+                : type === 'forward'
+                  ? { before: timestamp }
+                  : { after: timestamp }
+          const page = await api.sessionBars(target.sessionId, target.timeframe, at, PAGE_SIZE)
+          if (!isCurrent()) return // superseded by a newer request
+          const behind = page.cursor_utc_ms < cursorRef.current
+          if (type === 'init' && moment === null && behind) {
             // The replay moved while this was loading: what arrived is already behind.
             chart.resetData()
             return
           }
-          const bars = page.partial ? [...page.bars, page.partial] : page.bars
-          callback(bars.map(toKLine), { forward: page.has_more, backward: false })
-          if (type === 'init') {
-            feed.syncedTo = page.cursor_utc_ms
-            setStatus(bars.length ? 'ready' : 'empty')
+          if (type === 'backward') {
+            // The end of history is reached only if the replay did not move meanwhile.
+            const reached = !page.has_more && !behind
+            const bars = reached && page.partial ? [...page.bars, page.partial] : page.bars
+            if (reached) {
+              setEdge(true)
+              feed.syncedTo = page.cursor_utc_ms
+            }
+            callback(bars.map(toKLine), { forward: false, backward: !reached })
+          } else {
+            const bars = page.partial ? [...page.bars, page.partial] : page.bars
+            if (type === 'init' && moment !== null) setEdge(false)
+            callback(bars.map(toKLine), { forward: page.has_more, backward: moment !== null })
+            if (type === 'init') {
+              if (moment === null) feed.syncedTo = page.cursor_utc_ms
+              else {
+                going = null
+                scrollChartTo(chart, target.timeframe, moment, 0)
+              }
+              setStatus(bars.length ? 'ready' : 'empty')
+            }
           }
+          reportRange()
           setDataVersion((v) => v + 1)
         } catch (error) {
           if (!isCurrent()) return
@@ -288,7 +356,7 @@ export function KChart(props: KChartProps) {
             setErrorMessage(error instanceof Error ? error.message : '載入失敗。')
             setStatus('error')
           }
-          callback([], { forward: type !== 'init', backward: false })
+          callback([], { forward: type === 'forward', backward: type === 'backward' })
         }
       },
       subscribeBar: ({ callback }) => {
@@ -332,6 +400,7 @@ export function KChart(props: KChartProps) {
       other.executeAction('onCrosshairChange', { x: pixel.x, y: pixel.y ?? 0, paneId: CANDLE_PANE })
     }
     chart.subscribeAction('onCrosshairChange', onCrosshair)
+    chart.subscribeAction('onVisibleRangeChange', reportRange)
     container.addEventListener('mouseleave', clearOther)
 
     const observer = new ResizeObserver(() => chart.resize())
@@ -363,6 +432,12 @@ export function KChart(props: KChartProps) {
   useEffect(() => {
     chartRef.current?.setStyles(chartStyles(refreshPalette(), candleScheme))
   }, [theme, candleScheme])
+
+  // The price line belongs to the replay position; the last bar of an old stretch is not it.
+  // New colours above bring the line back, so this follows them.
+  useEffect(() => {
+    chartRef.current?.setStyles({ candle: { priceMark: { last: { show: atEdge } } } })
+  }, [atEdge, theme, candleScheme])
 
   // Session shading, on every timeframe up to 4H. On 4H the edges fall inside bars and are
   // placed by time, not rounded to a bar. On 1D and 1W a session is a slice of every bar,

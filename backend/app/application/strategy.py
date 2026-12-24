@@ -15,12 +15,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.application.errors import NotFound
 from app.application.sessions import (
+    any_timeframe,
     get_session,
     gives_signals,
     require_data,
@@ -51,13 +52,20 @@ class StrategyView:
     gives_signals: bool = True
     #: The timeframes the strategy worked on in this session.
     timeframes: tuple[str, ...] = ()
+    #: True when ``structure`` can work out the timeframes that are not in ``timeframes``.
+    any_timeframe: bool = False
+    #: True when there are more events than were asked for, so ``events`` has none of them.
+    events_left_out: bool = False
 
 
-def build(config: SessionConfig, state: dict[str, Any] | None) -> StrategyRunner:
-    """The session's strategy, fresh or continuing from its saved state."""
+def build(
+    config: SessionConfig, state: dict[str, Any] | None, timeframe: Timeframe | None = None
+) -> StrategyRunner:
+    """The session's strategy, fresh or continuing from its saved state. ``timeframe`` runs
+    a one-timeframe strategy on that one instead of the session's."""
     settings = RunnerSettings(
-        anchor_timeframe=config.anchor_timeframe.value,
-        confirm_timeframe=config.confirm_timeframe.value,
+        anchor_timeframe=(timeframe or config.anchor_timeframe).value,
+        confirm_timeframe=(timeframe or config.confirm_timeframe).value,
         start_utc_ms=config.start_utc_ms,
         end_exclusive_utc_ms=config.end_exclusive_utc_ms,
         params=config.strategy_params or {},
@@ -182,14 +190,20 @@ def _closed(
 
 
 def events_between(
-    db: Session, session: BacktestSession, after_utc_ms: int, by_utc_ms: int
+    db: Session,
+    session: BacktestSession,
+    timeframes: Sequence[str],
+    after_utc_ms: int,
+    by_utc_ms: int,
 ) -> list[StrategyEventRow]:
-    """Events that became known in ``(after_utc_ms, by_utc_ms]``, in the order reported."""
+    """Events of ``timeframes`` that became known in ``(after_utc_ms, by_utc_ms]``, in the
+    order reported. Older sessions may have stored others than the strategy reads now."""
     return list(
         db.scalars(
             select(StrategyEventRow)
             .where(
                 StrategyEventRow.session_id == session.id,
+                StrategyEventRow.timeframe.in_(timeframes),
                 StrategyEventRow.detected_at_utc_ms > after_utc_ms,
                 StrategyEventRow.detected_at_utc_ms <= by_utc_ms,
             )
@@ -205,9 +219,14 @@ def view_of(
     config: SessionConfig,
     *,
     after_utc_ms: int | None = None,
+    max_events: int | None = None,
 ) -> StrategyView:
     """The strategy at the session's cursor, with the events known by then (only those
-    that became known after ``after_utc_ms`` when it is given)."""
+    that became known after ``after_utc_ms`` when it is given).
+
+    Years of 1m structure are over 100,000 events. With ``max_events`` a strategy that can
+    be asked for any stretch of any timeframe leaves them out when there are more."""
+    left_out = False
     if session.mode == "AUTO" and db.get(StrategyStateRow, session.id) is None:
         # Not run yet: show the warm-up structure without storing anything. The run
         # writes the session's events itself, all at once, when it completes.
@@ -216,7 +235,17 @@ def view_of(
     else:
         strategy, _ = sync(db, store, session, config, session.cursor_utc_ms)
         floor = -(2**62) if after_utc_ms is None else after_utc_ms
-        events = events_between(db, session, floor, session.cursor_utc_ms)
+        if max_events is not None and any_timeframe(config):
+            stored = select(func.count()).where(
+                StrategyEventRow.session_id == session.id,
+                StrategyEventRow.timeframe.in_(strategy.feeds),
+            )
+            left_out = (db.scalar(stored) or 0) > max_events
+        events = (
+            []
+            if left_out
+            else events_between(db, session, strategy.feeds, floor, session.cursor_utc_ms)
+        )
     spec = get_instrument(config.symbol, config.instrument_spec_version)
     return StrategyView(
         session,
@@ -228,19 +257,28 @@ def view_of(
         events,
         gives_signals(config),
         strategy.feeds,
+        any_timeframe(config),
+        left_out,
     )
 
 
-def view(db: Session, store: MarketDataStore, owner: User, session_id: str) -> StrategyView:
+def view(
+    db: Session,
+    store: MarketDataStore,
+    owner: User,
+    session_id: str,
+    *,
+    max_events: int | None = None,
+) -> StrategyView:
     """The strategy as known at the session's cursor. A session that has not been
     stepped yet is warmed up here, so its structure is visible from the first screen."""
     session = get_session(db, owner, session_id)
     config = session_config(session)
     require_data(config, store)
     try:
-        return view_of(db, store, session, config)
+        return view_of(db, store, session, config, max_events=max_events)
     except IntegrityError:
         # Another request warmed the same session up at the same moment; read its result.
         db.rollback()
         session = get_session(db, owner, session_id)
-        return view_of(db, store, session, config)
+        return view_of(db, store, session, config, max_events=max_events)

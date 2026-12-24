@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.api.deps import DbDep, FetcherDep, StoreDep, UserDep
 from app.api.schemas import BarOut, BarsPage
 from app.application import sessions as use_cases
+from app.application.errors import Invalid
 from app.application.market_data import MonthFetcher
 from app.domain.backtesting.config import SessionConfig, SessionRequest
 from app.domain.market.instrument import get_instrument
@@ -152,29 +153,36 @@ def session_bars(
     store: StoreDep,
     user: UserDep,
     before: Annotated[int | None, Query(description="UTC ms; bars opening before")] = None,
+    after: Annotated[int | None, Query(description="UTC ms; bars opening after")] = None,
     limit: Annotated[int, Query(ge=1, le=MAX_BARS_PER_REQUEST)] = 1000,
 ) -> BarsPage:
+    """The newest bars, the ones just before a moment, or the ones just after it."""
+    if before is not None and after is not None:
+        raise Invalid("before 與 after 只能擇一。", code="BEFORE_AND_AFTER")
     session = use_cases.get_session(db, user, session_id)
     config = use_cases.session_config(session)
     spec = get_instrument(config.symbol, config.instrument_spec_version)
     rows = use_cases.read_session_bars(
-        session, store, timeframe, before_utc_ms=before, limit=limit + 1
+        session, store, timeframe, before_utc_ms=before, after_utc_ms=after, limit=limit + 1
     )
     has_more = len(rows) > limit
-    # The forming bar belongs after the newest closed one, so only the latest page carries it.
+    rows = rows[:limit] if after is not None else rows[-limit:]
+    # The forming bar belongs after the newest closed one, so only the page that ends with
+    # that one carries it.
+    newest = before is None and not (after is not None and has_more)
     partial = (
         store.read_partial_bar(
             config.dataset_id,
             timeframe,
             min(session.cursor_utc_ms, config.end_exclusive_utc_ms),
         )
-        if before is None
+        if newest
         else None
     )
     return BarsPage(
         dataset_id=config.dataset_id,
         timeframe=timeframe.value,
-        bars=[BarOut.from_row(row, spec) for row in rows[-limit:]],
+        bars=[BarOut.from_row(row, spec) for row in rows],
         has_more=has_more,
         partial=BarOut.from_row(partial, spec) if partial else None,
         cursor_utc_ms=session.cursor_utc_ms,

@@ -543,7 +543,13 @@ def test_a_package_from_an_older_desktop_program_is_still_accepted(
         older = cloud_package.build(db, store, ensure_local_user(db), session["id"]).model_dump(
             mode="json"
         )
-    for name in ("pending_swings", "gives_signals", "timeframes"):
+    for name in (
+        "pending_swings",
+        "gives_signals",
+        "timeframes",
+        "any_timeframe",
+        "events_left_out",
+    ):
         del older["strategy"][name]
     for described in older["strategies"]:
         for name in (
@@ -568,10 +574,10 @@ def test_a_package_from_an_older_desktop_program_is_still_accepted(
 # ---------------------------------------------------------------- command line
 
 
-def test_an_uploaded_report_carries_only_the_timeframe_of_the_backtest(
+def test_an_uploaded_report_carries_the_timeframe_of_the_backtest(
     desktop: TestClient, cloud: TestClient
 ) -> None:
-    """The other timeframes a strategy works out are for the charts, which stay here."""
+    """Structure on other timeframes is for the charts, which stay here."""
     assert link(desktop).status_code == 200
     session = auto_session(
         desktop,
@@ -582,15 +588,14 @@ def test_an_uploaded_report_carries_only_the_timeframe_of_the_backtest(
     )
     run(desktop, session)
     here = desktop.get(f"/api/v1/sessions/{session['id']}/strategy").json()
-    assert here["timeframes"] == ["15m", "5m", "1H", "4H"]
-    assert {event["timeframe"] for event in here["events"]} >= {"5m", "15m"}
+    assert here["timeframes"] == ["15m"] and here["any_timeframe"]
     response = upload(desktop, session)
     assert response.status_code == 200, response.text
     report_id = response.json()["cloud_report_id"]
     there = browser(cloud, INVESTOR).get(f"/api/v1/sessions/{report_id}/strategy").json()
     assert there["timeframes"] == ["15m"]
-    assert there["events"] == [e for e in here["events"] if e["timeframe"] == "15m"] != []
-    assert {swing["timeframe"] for swing in there["pending_swings"]} <= {"15m"}
+    assert there["events"] == here["events"] != []
+    assert there["pending_swings"] == here["pending_swings"]
 
 
 def test_accounts_are_managed_from_the_command_line(

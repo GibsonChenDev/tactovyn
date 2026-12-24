@@ -13,9 +13,9 @@ open-source rules rather than rules of our own:
   choices. A swing is final some bars after it formed; when a wick went through it in
   between, the break is reported on the bar that made the swing final.
 
-The same rules run separately on several timeframes at once (``ALSO_SHOWN`` and the
-session's own), each fed only its own closed bars, so a chart of any of them shows that
-timeframe's own structure. The timeframes do not see each other.
+The rules need the bars of one timeframe only and mean the same on every one, so a chart
+of any timeframe can show that timeframe's own structure: a session runs its strategy on
+its own timeframe, and the application runs it again on another when a chart asks.
 
 This version describes structure only. It gives no signal and places no order.
 
@@ -62,17 +62,10 @@ BREAK_BY_WICK: Final = True
 #: The first break against the trend does not turn it, only one beyond the swing that move
 #: ended at. When the trend goes on instead, it was a liquidity sweep (the client's rule).
 SWEEP_FIRST: Final = True
-#: Timeframes whose structure is always worked out, besides the session's own.
-ALSO_SHOWN: Final = ("5m", "15m", "1H", "4H")
-#: History before the start that a backtest on a small timeframe still reads, so that the
-#: larger ones above have structure from the first screen: 100 bars of 4H. On real data a
-#: run started later agreed with a longer one after at most about 110 bars, usually 50.
+#: History before the start that a backtest on a small timeframe still gets, so that charts
+#: of larger ones have structure from the first screen: 100 bars of 4H. On real data a run
+#: started later usually agreed with a longer one after about 50 bars.
 WARMUP_HOURS_AT_LEAST: Final = 400
-_MINUTES: Final = {"m": 1, "H": 60, "D": 1440, "W": 10080}
-
-
-def _minutes(timeframe: str) -> int:
-    return int(timeframe[:-1]) * _MINUTES[timeframe[-1]]
 
 
 @dataclass(slots=True)
@@ -97,7 +90,7 @@ class State:
         )
 
 
-class _Frame:
+class SmcV1Structure:
     """The structure of one timeframe. Feed its closed bars in order."""
 
     def __init__(self, *, timeframe: str, start_utc_ms: int, state: State | None = None) -> None:
@@ -116,7 +109,28 @@ class _Frame:
             wicks=BREAK_BY_WICK, sweep_first=SWEEP_FIRST, state=self.state.breaks
         )
 
-    def on_bar(self, bar: Bar) -> list[StrategyEvent]:
+    @classmethod
+    def create(cls, settings: RunnerSettings, state: dict[str, Any] | None) -> SmcV1Structure:
+        timeframe = settings.anchor_timeframe
+        if state is not None and "frames" in state:
+            # Saved when a session worked out several timeframes together. Only its own is
+            # still the session's; the others are worked out when a chart asks.
+            state = state["frames"][timeframe]
+        return cls(
+            timeframe=timeframe,
+            start_utc_ms=settings.start_utc_ms,
+            state=None if state is None else State.from_json(state),
+        )
+
+    # ------------------------------------------------------------------- runner
+
+    @property
+    def feeds(self) -> tuple[str, ...]:
+        return (self.timeframe,)
+
+    def on_bar(self, timeframe: str, bar: Bar) -> list[StrategyEvent]:
+        if timeframe != self.timeframe:
+            raise ValueError(f"not the timeframe of this strategy: {timeframe}")
         events: list[StrategyEvent] = []
         # Swings first: a swing and the bar that breaks it can become known together.
         for found in self._zigzag.add(bar):
@@ -128,7 +142,14 @@ class _Frame:
         return events
 
     def warming_up(self) -> bool:
+        """True until the first swing is final: before that there is no structure."""
         return self.state.zigzag.final is None
+
+    def waiting_setups(self) -> list[dict[str, Any]]:
+        return []  # this version has no setups
+
+    def state_json(self) -> dict[str, Any]:
+        return self.state.to_json()
 
     def pending_swings(self) -> list[PendingSwing]:
         pending = self._zigzag.pending()
@@ -205,76 +226,3 @@ class _Frame:
                 "inducement": f"IDM {found.inducement.kind[0]}",
             },
         )
-
-
-class SmcV1Structure:
-    """Feed closed bars of each of ``feeds`` in order."""
-
-    def __init__(
-        self,
-        *,
-        timeframe: str,
-        start_utc_ms: int,
-        state: dict[str, State] | None = None,
-    ) -> None:
-        self.timeframe = timeframe
-        self.start_utc_ms = start_utc_ms
-        # The session's own first, then the others from small to large.
-        names = [timeframe, *sorted(set(ALSO_SHOWN) - {timeframe}, key=_minutes)]
-        saved = state or {}
-        if state is not None:
-            # A session continues with the timeframes it was saved with.
-            names = [name for name in names if name in saved]
-        self._frames = {
-            name: _Frame(timeframe=name, start_utc_ms=start_utc_ms, state=saved.get(name))
-            for name in names
-        }
-
-    @classmethod
-    def create(cls, settings: RunnerSettings, state: dict[str, Any] | None) -> SmcV1Structure:
-        return cls(
-            timeframe=settings.anchor_timeframe,
-            start_utc_ms=settings.start_utc_ms,
-            state=_saved(settings.anchor_timeframe, state),
-        )
-
-    @property
-    def state(self) -> State:
-        """The state of the session's own timeframe."""
-        return self._frames[self.timeframe].state
-
-    # ------------------------------------------------------------------- runner
-
-    @property
-    def feeds(self) -> tuple[str, ...]:
-        return tuple(self._frames)
-
-    def on_bar(self, timeframe: str, bar: Bar) -> list[StrategyEvent]:
-        frame = self._frames.get(timeframe)
-        if frame is None:
-            raise ValueError(f"not a timeframe of this session: {timeframe}")
-        return frame.on_bar(bar)
-
-    def warming_up(self) -> bool:
-        """True until the first swing of the session's own timeframe is final: before
-        that there is no structure."""
-        return self._frames[self.timeframe].warming_up()
-
-    def waiting_setups(self) -> list[dict[str, Any]]:
-        return []  # this version has no setups
-
-    def pending_swings(self) -> list[PendingSwing]:
-        return [swing for frame in self._frames.values() for swing in frame.pending_swings()]
-
-    def state_json(self) -> dict[str, Any]:
-        return {"frames": {name: frame.state.to_json() for name, frame in self._frames.items()}}
-
-
-def _saved(timeframe: str, state: dict[str, Any] | None) -> dict[str, State] | None:
-    if state is None:
-        return None
-    if "frames" not in state:
-        # Saved when only the session's own timeframe was worked out. It stays so: the
-        # others would start in the middle of the session, with a different structure.
-        return {timeframe: State.from_json(state)}
-    return {name: State.from_json(frame) for name, frame in state["frames"].items()}

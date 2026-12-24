@@ -75,8 +75,11 @@ class StrategyDescriptor:
     #: Closed bars of each timeframe the strategy reads before the start date.
     warmup_bars: int = DEFAULT_WARMUP_BARS
     #: Trading hours of history read before the start at least, however small the
-    #: session's timeframe: for a strategy that also reads larger timeframes than it.
+    #: session's timeframe: for a strategy that also describes larger timeframes than it.
     warmup_hours_at_least: int = 0
+    #: True when the rules need one timeframe only and mean the same on every one, so a
+    #: chart of another timeframe than the session's can show its own structure.
+    any_timeframe: bool = False
     #: False for a version that only describes structure: an automatic backtest of it
     #: places no order.
     gives_signals: bool = True
@@ -249,9 +252,9 @@ _STRATEGIES: tuple[StrategyDescriptor, ...] = (
             RuleSection(
                 "多個時間框架",
                 (
-                    f"{'、'.join(smc_v1_v0_1_0.ALSO_SHOWN)} 和建立回測時選的時間框架，"
-                    "各自用同一套規則獨立計算，互不影響。",
-                    "圖表切到哪個時間框架，就顯示那個時間框架自己的結構。",
+                    "1m 到 1W 每個時間框架都有自己的結構，各自用同一套規則獨立計算，互不影響。",
+                    "圖表切到哪個時間框架，就顯示那個時間框架自己的結構，"
+                    "和建立回測時選哪一個無關。",
                     "每個時間框架只在自己的 K 線收線時更新，還在形成中的 K 線不使用。",
                 ),
             ),
@@ -275,6 +278,7 @@ _STRATEGIES: tuple[StrategyDescriptor, ...] = (
         timeframe_count=1,
         warmup_bars=smc_v1_v0_1_0.WARMUP_BARS,
         warmup_hours_at_least=smc_v1_v0_1_0.WARMUP_HOURS_AT_LEAST,
+        any_timeframe=True,
         gives_signals=False,
     ),
 )
