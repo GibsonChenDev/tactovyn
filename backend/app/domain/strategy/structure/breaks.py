@@ -50,6 +50,18 @@ turns them down, and nothing about them is reported.
 * The first swing of the other side after it counts wherever it is: the pullback. After
   that, only one beyond the pullback's own end does.
 * When the trend turns, the same goes for the new trend, from the level that turned it.
+
+A fourth, ``new_trend``, is the client's rule for the time right after a turn. It needs the
+two before it.
+
+* The furthest wick between the swing whose break turns the trend and the bar that breaks it,
+  neither of the two included, becomes the level against the new trend at once: the high of
+  the bounce when the trend turns down. ``points`` tells of it.
+* It stays that level until the first break of structure of the new trend. Swings against
+  the trend that do not reach beyond it are inner ones, the first pullback too. Going beyond
+  it is the first break against the trend, with all that ``sweep_first`` says of one.
+* When that break of structure comes without price having been beyond it, the furthest wick
+  of the pullback before is the next level against the trend, and ``points`` tells of it.
 """
 
 from __future__ import annotations
@@ -62,6 +74,7 @@ from app.domain.strategy.events import Bar, Direction, Swing, SwingKind
 
 BreakKind = Literal["BOS", "CHOCH", "LIQ_SWEEP"]
 Trend = Literal["UP", "DOWN"]
+LevelRole = Literal["NEW_TREND", "PULLBACK"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +93,16 @@ class StructureBreak:
     #: True when price went through the level before the swing was known, on an earlier
     #: bar than this one. ``price`` is then the furthest wick beyond it up to this bar.
     passed_before_known: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class LevelPoint:
+    """With ``new_trend`` only: a wick that a break made the level against the trend, without
+    waiting for the detector."""
+
+    #: NEW_TREND on a change of character, PULLBACK on the break of structure after it.
+    role: LevelRole
+    swing: Swing
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +141,8 @@ class OpenSweep:
     furthest: Swing | None
     #: The swing it ended at, once final: the level whose break turns the trend.
     end: Swing | None = None
+    #: The furthest wick back since that swing.
+    bounce: Swing | None = None
 
     def ends_at(self, swing: Swing) -> bool:
         """Whether a newly final swing settles where the move ended."""
@@ -129,10 +154,7 @@ class OpenSweep:
 
     def reach(self, bar: Bar) -> None:
         """Take in a bar of the move."""
-        kind = self.crossing.level.kind
-        wick = Swing(kind, bar.open_utc_ms, _wick(bar, kind), bar.close_utc_ms)
-        if self.furthest is None or _beyond(wick, self.furthest):
-            self.furthest = wick
+        self.furthest = _further(self.furthest, bar, self.crossing.level.kind)
 
     def swept(self, known_at_utc_ms: int) -> LiquiditySweep | None:
         if self.furthest is None:
@@ -146,6 +168,7 @@ class OpenSweep:
             "crossing": asdict(self.crossing),
             "furthest": self.furthest.as_dict() if self.furthest else None,
             "end": self.end.as_dict() if self.end else None,
+            "bounce": self.bounce.as_dict() if self.bounce else None,
         }
 
     @classmethod
@@ -166,7 +189,13 @@ class OpenSweep:
             for wick in [end, *wicks] if end else wicks:
                 if _beyond(wick, furthest or level):
                     furthest = wick
-        return cls(StructureBreak(**{**crossing, "level": level}), furthest, end)
+        bounce = Swing(**data["bounce"]) if data.get("bounce") else None
+        if "bounce" not in data and end:
+            # Saved before it was kept: as far as the latest bars go back.
+            for bar in bars:
+                if bar.open_utc_ms > end.time_utc_ms:
+                    bounce = _further(bounce, bar, _other(level.kind))
+        return cls(StructureBreak(**{**crossing, "level": level}), furthest, end, bounce)
 
 
 @dataclass(slots=True)
@@ -186,6 +215,11 @@ class BreakWatchState:
     #: With ``outer_only`` only: the trend has made a new swing of its own side, and none of
     #: the other side has counted since. The next one is the pullback, wherever it is.
     extended: bool = False
+    #: With ``new_trend`` only: the trend has turned and not gone on since. Until then the
+    #: level against it is the one the turn gave it.
+    turned: bool = False
+    #: While ``turned``: the furthest wick back since the new trend's latest swing.
+    pullback: Swing | None = None
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -196,6 +230,8 @@ class BreakWatchState:
             "low_broken": self.low_broken,
             "against": self.against.to_json() if self.against else None,
             "extended": self.extended,
+            "turned": self.turned,
+            "pullback": self.pullback.as_dict() if self.pullback else None,
         }
 
     @classmethod
@@ -221,6 +257,8 @@ class BreakWatchState:
             against=OpenSweep.from_json(against, seen) if against else None,
             untold=OpenSweep.from_json(untold, seen) if untold else None,
             extended=extended,
+            turned=data.get("turned", False),
+            pullback=Swing(**data["pullback"]) if data.get("pullback") else None,
         )
 
 
@@ -232,6 +270,16 @@ def _wick(bar: SeenWicks, kind: SwingKind) -> int:
     return bar.high if kind == "HIGH" else bar.low
 
 
+def _other(kind: SwingKind) -> SwingKind:
+    return "LOW" if kind == "HIGH" else "HIGH"
+
+
+def _further(so_far: Swing | None, bar: SeenWicks, kind: SwingKind) -> Swing:
+    """The bar's wick of that side when it is beyond ``so_far``, else ``so_far``."""
+    wick = Swing(kind, bar.open_utc_ms, _wick(bar, kind), bar.open_utc_ms)
+    return wick if so_far is None or _beyond(wick, so_far) else so_far
+
+
 class BreakWatch:
     def __init__(
         self,
@@ -239,23 +287,33 @@ class BreakWatch:
         wicks: bool = False,
         sweep_first: bool = False,
         outer_only: bool = False,
+        new_trend: bool = False,
         state: BreakWatchState | None = None,
     ) -> None:
+        if new_trend and not (sweep_first and outer_only):
+            raise ValueError("new_trend needs sweep_first and outer_only")
         self.wicks = wicks
         self.sweep_first = sweep_first
         self.outer_only = outer_only
+        self.new_trend = new_trend
         self.state = state or BreakWatchState()
         # Between ``on_swing`` and the ``on_bar`` of the same bar only: not saved.
         self._passed: dict[str, tuple[int, int | None]] = {}
         self._swept: list[LiquiditySweep] = []
+        self._points: list[LevelPoint] = []
 
     def on_swing(
-        self, swing: Swing, passed: int | None = None, passed_at: int | None = None
+        self,
+        swing: Swing,
+        passed: int | None = None,
+        passed_at: int | None = None,
+        away: Swing | None = None,
     ) -> bool:
         """A newly known swing becomes the watched level of its side. False when
         ``outer_only`` turns it down as an inner one, which changes nothing. ``passed`` is the
         furthest wick beyond it since it formed, if any, and ``passed_at`` the open time of
-        the bar with that wick; it counts only with ``wicks``."""
+        the bar with that wick; it counts only with ``wicks``. ``away`` is the furthest wick
+        of the other side since it formed; only ``new_trend`` needs it."""
         if self.is_inner(swing):
             return False
         state = self.state
@@ -268,7 +326,9 @@ class BreakWatch:
         if passed is not None and self.wicks:
             self._passed[swing.kind] = passed, passed_at
         if state.against and state.against.ends_at(swing):
-            state.against.end = swing
+            state.against.end, state.against.bounce = swing, away
+        if state.turned and state.extended:
+            state.pullback = away
         return True
 
     def _with_trend(self, kind: SwingKind) -> bool:
@@ -279,7 +339,7 @@ class BreakWatch:
         state = self.state
         if not self.outer_only or state.trend is None:
             return False
-        if state.extended and not self._with_trend(point.kind):
+        if state.extended and not state.turned and not self._with_trend(point.kind):
             return False
         level = state.high if point.kind == "HIGH" else state.low
         return level is not None and not _beyond(point, level)
@@ -299,6 +359,11 @@ class BreakWatch:
         found, self._swept = self._swept, []
         return found
 
+    def points(self) -> list[LevelPoint]:
+        """The wicks that the bar just given to ``on_bar`` made a level against the trend."""
+        found, self._points = self._points, []
+        return found
+
     def _report(self, sweep: LiquiditySweep | None) -> None:
         if sweep is not None:
             self._swept.append(sweep)
@@ -311,13 +376,22 @@ class BreakWatch:
             self._report(state.untold.swept(bar.close_utc_ms))
             state.untold = None
         open_before = state.against
-        if open_before is not None and self._still_against(bar):
-            open_before.reach(bar)
+        if open_before is not None:
+            if self._still_against(bar):
+                open_before.reach(bar)
+        elif state.pullback is not None and self._still_against(bar):
+            state.pullback = _further(state.pullback, bar, state.pullback.kind)
         found: list[StructureBreak] = []
         for sign in (1, -1) if bar.close >= bar.open else (-1, 1):
             broken = self._break(bar, sign)
             if broken is not None:
                 found.append(broken)
+                if self._points and broken.kind == "CHOCH":
+                    break  # going beyond NEW TREND takes a later bar
+        if state.against is not None and state.against.end is not None:
+            # After the breaks: the bar that turns the trend is not part of the bounce.
+            kind = _other(state.against.end.kind)
+            state.against.bounce = _further(state.against.bounce, bar, kind)
         self._passed.clear()
         return found
 
@@ -368,6 +442,14 @@ class BreakWatch:
             return None
         if kind == "BOS" and against is not None:
             self._report(against.swept(bar.close_utc_ms))
+        pulled_back = False
+        if self.new_trend:
+            turned = False
+            if kind == "CHOCH" and against is not None:
+                turned = self._set_against("NEW_TREND", against.bounce, bar)
+            elif state.turned and against is None:
+                pulled_back = self._set_against("PULLBACK", state.pullback, bar)
+            state.turned, state.pullback = turned, None
         if self.outer_only:
             # What was broken is what the next swing of this side has to be beyond. After a
             # turn, that can be another level than the latest swing.
@@ -375,10 +457,22 @@ class BreakWatch:
                 state.high = level
             else:
                 state.low = level
-            if kind == "CHOCH":
+            if kind == "CHOCH" or pulled_back:
                 state.extended = False
         state.trend, state.against = trend, None
         return broken
+
+    def _set_against(self, role: LevelRole, wick: Swing | None, bar: Bar) -> bool:
+        """Make a wick the watched level against the trend."""
+        if wick is None:
+            return False
+        level = replace(wick, confirmed_at_utc_ms=bar.close_utc_ms)
+        if level.kind == "HIGH":
+            self.state.high, self.state.high_broken = level, False
+        else:
+            self.state.low, self.state.low_broken = level, False
+        self._points.append(LevelPoint(role, level))
+        return True
 
     def _still_against(self, bar: Bar) -> bool:
         """Whether the bar's wick against the trend belongs to the move against it. Not when

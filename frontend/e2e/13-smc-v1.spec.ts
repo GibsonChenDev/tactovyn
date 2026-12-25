@@ -20,7 +20,7 @@ interface ServerEvent {
   detected_at_utc_ms: number
   direction: 'LONG' | 'SHORT' | null
   swings: { swing?: Swing; previous?: Swing; level?: Swing; inducement?: Swing }
-  details: { label?: string | null; kind?: string; inducement?: string; broke_at_utc_ms?: number }
+  details: { label?: string | null; name?: string; kind?: string; inducement?: string; broke_at_utc_ms?: number }
 }
 interface ServerStrategy {
   cursor_utc_ms: number
@@ -104,7 +104,10 @@ const breaksOf = (served: Served, timeframe = '15m') => of(served, 'STRUCTURE_BR
  * (`JOIN_SWINGS` in structureLayer.ts). */
 function expected(served: Served, timeframe: string): Marks {
   const marks: Marks = {}
+  // A NEW TREND point that was an ordinary swing before is drawn once.
+  const starts = new Set(swingsOf(served, timeframe).filter((event) => event.details.name).map((event) => event.swings.swing!.time_utc_ms))
   for (const event of swingsOf(served, timeframe)) {
+    if (!event.details.name && starts.has(event.swings.swing!.time_utc_ms)) continue
     const at = event.swings.swing!.time_utc_ms
     marks[`swing-${event.id}`] = [at, at]
   }
@@ -159,6 +162,8 @@ test('the chart draws final swings, their labels, CHoCH, BOS and liquidity sweep
     // The one reported before it: of either kind, as inner swings are left out.
     expect(event.swings.previous).toEqual(swings[index - 1].swings.swing)
   }
+  // Every change of character comes with the point the new trend starts from.
+  const starts = swings.filter((event) => event.details.name === 'NEW TREND')
   const breaks = breaksOf(served)
   const chochs = breaks.filter((event) => event.details.kind === 'CHOCH')
   const boses = breaks.filter((event) => event.details.kind === 'BOS')
@@ -168,6 +173,7 @@ test('the chart draws final swings, their labels, CHoCH, BOS and liquidity sweep
   expect(sweeps.length).toBeGreaterThan(0)
   expect(chochs.length + boses.length + sweeps.length).toBe(breaks.length)
   // With the trend: a break of structure. Against it: a change of character, which turns it.
+  expect(starts.map((event) => event.detected_at_utc_ms)).toEqual(chochs.map((event) => event.detected_at_utc_ms))
   let trend: string | null = null
   for (const event of breaks) {
     expect(event.detected_at_utc_ms).toBeGreaterThanOrEqual(event.swings.level!.confirmed_at_utc_ms)
@@ -203,8 +209,8 @@ test('the chart draws final swings, their labels, CHoCH, BOS and liquidity sweep
   // Each sweep on the chart comes with the swing it ended at, named IDM.
   const nameOf = (swing: Swing, label: unknown) =>
     sweeps.find((event) => event.swings.inducement!.time_utc_ms === swing.time_utc_ms)?.details.inducement ?? label ?? undefined
-  for (const event of swings) expect(onChart[`swing-${event.id}`].label).toBe(nameOf(event.swings.swing!, event.details.label))
-  expect(new Set(Object.entries(onChart).filter(([id, mark]) => id.startsWith('swing-') && mark.label).map(([, mark]) => mark.label))).toEqual(new Set(['HH', 'HL', 'LH', 'LL', 'IDM H', 'IDM L']))
+  for (const event of swings) expect(onChart[`swing-${event.id}`].label).toBe(event.details.name ?? nameOf(event.swings.swing!, event.details.label))
+  expect(new Set(Object.entries(onChart).filter(([id, mark]) => id.startsWith('swing-') && mark.label).map(([, mark]) => mark.label))).toEqual(new Set(['HH', 'HL', 'LH', 'LL', 'IDM H', 'IDM L', 'NEW TREND']))
   // CHoCH and Liq Sweep stand out; BOS is drawn fainter.
   for (const event of chochs) expect(onChart[`level-${event.id}`]).toEqual({ label: 'CHoCH', faded: false })
   for (const event of sweeps) expect(onChart[`level-${event.id}`]).toEqual({ label: 'Liq Sweep', faded: false })
@@ -372,7 +378,7 @@ test('marks are shown and hidden by group and one by one, during the replay, and
       for (const chart of charts.values()) chart.setBarSpace(1)
     })
   const SWINGS = ['HH', 'HL', 'LH', 'LL']
-  const BREAKS = ['BOS', 'CHoCH', 'IDM H', 'IDM L', 'Liq Sweep']
+  const BREAKS = ['BOS', 'CHoCH', 'IDM H', 'IDM L', 'Liq Sweep', 'NEW TREND']
   await zoomOut()
   await expect.poll(() => names()).toEqual([...SWINGS, ...BREAKS].sort())
   const everything = await drawn(page, 'anchor')
@@ -401,7 +407,7 @@ test('marks are shown and hidden by group and one by one, during the replay, and
   await page.getByTestId('mark-BOS').click()
   await page.getByTestId('mark-HL').click()
   await page.getByTestId('mark-LH').click()
-  await expect.poll(() => names()).toEqual(['HH', 'LL', 'CHoCH', 'IDM H', 'IDM L', 'Liq Sweep'].sort())
+  await expect.poll(() => names()).toEqual(['HH', 'LL', 'CHoCH', 'IDM H', 'IDM L', 'Liq Sweep', 'NEW TREND'].sort())
   await page.waitForTimeout(350)
   await page.screenshot({ path: `${ZIGZAG_SHOTS}/marks-menu-1440x900-dark.png` })
   // The list is a record of what happened: it keeps every row.
@@ -422,7 +428,7 @@ test('marks are shown and hidden by group and one by one, during the replay, and
   await zoomOut(again)
   await expect.poll(() => names(again)).toEqual(['HH', 'LL'])
   await again.getByTestId('marks-breaks').click()
-  await expect.poll(() => names(again)).toEqual(['HH', 'LL', 'CHoCH', 'IDM H', 'IDM L', 'Liq Sweep'].sort())
+  await expect.poll(() => names(again)).toEqual(['HH', 'LL', 'CHoCH', 'IDM H', 'IDM L', 'Liq Sweep', 'NEW TREND'].sort())
   await again.context().close()
 })
 

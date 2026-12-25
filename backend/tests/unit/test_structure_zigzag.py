@@ -178,6 +178,35 @@ def test_a_swing_is_usable_only_after_its_bar_and_the_bars_that_judged_it() -> N
     assert any(f.moves for f in found)
 
 
+def test_it_tells_how_far_the_move_away_from_a_swing_has_come() -> None:
+    bars = walk(3, 900)
+    for f in run(bars):
+        after = [
+            bar
+            for bar in bars
+            if f.swing.time_utc_ms < bar.open_utc_ms < f.swing.confirmed_at_utc_ms
+        ]
+        high = f.swing.kind == "LOW"
+        assert f.away is not None and f.away.kind == ("HIGH" if high else "LOW")
+        assert f.away.price == (
+            max(bar.high for bar in after) if high else min(bar.low for bar in after)
+        )
+
+
+def test_a_state_saved_with_a_larger_depth_goes_on_with_a_smaller_one() -> None:
+    bars = walk(8, 500)
+    first = ZigZagDetector()
+    for bar in bars[:250]:
+        first.add(bar)
+    saved = json.loads(json.dumps(first.state.to_json()))
+    second = ZigZagDetector(depth=3, backstep=2, state=ZigZagState.from_json(saved))
+    later = [f.swing for bar in bars[250:] for f in second.add(bar)]
+    assert len(second.state.window) == 7
+    # From the second swing on they are those of a detector that always had it.
+    always = [f.swing for f in run(bars, depth=3, backstep=2)]
+    assert len(later) > 10 and later[1:] == always[-len(later) + 1 :]
+
+
 def test_the_latest_point_is_shown_but_not_reported() -> None:
     bars = walk(5, 400)
     detector = ZigZagDetector()

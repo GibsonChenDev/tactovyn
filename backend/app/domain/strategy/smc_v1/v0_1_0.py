@@ -1,8 +1,8 @@
 """SMC_v1 v0.1.0 — PROVISIONAL. The structure of one timeframe, built from
 open-source rules rather than rules of our own:
 
-* ``structure.zigzag``: swing highs and lows from the ZigZag Core pivot engine (depth 5,
-  spacing 3, reversal of 1.5 average true ranges). Only final swings are reported.
+* ``structure.zigzag``: swing highs and lows from the ZigZag Core pivot engine (depth 3,
+  spacing 2, reversal of 1.5 average true ranges). Only final swings are reported.
 * Only the outer ones are used and reported: in an up trend its HH and the low of the
   pullback from it. Swings between the two are left out until price goes beyond one of them
   (the client's rule, in ``structure.breaks``).
@@ -17,6 +17,9 @@ open-source rules rather than rules of our own:
   a wick went through it in between, the break is reported on the bar that made the swing
   final. The one exception: after a first break against the trend, a wick beyond the point
   where that move began makes the point final at once, so the BOS is not late.
+* With a CHoCH, the furthest wick of the bounce before it is named NEW TREND (the client's
+  rule). Until the new trend has its first BOS, that is the level against it. If price never
+  went beyond it, that BOS names the furthest pullback before it as LH or HL.
 
 The rules need the bars of one timeframe only and mean the same on every one, so a chart
 of any timeframe can show that timeframe's own structure: a session runs its strategy on
@@ -37,6 +40,7 @@ from app.domain.strategy.runner import PendingSwing, RunnerSettings
 from app.domain.strategy.structure.breaks import (
     BreakWatch,
     BreakWatchState,
+    LevelPoint,
     LiquiditySweep,
     StructureBreak,
 )
@@ -44,8 +48,6 @@ from app.domain.strategy.structure.labels import LabelledSwing, SwingLabeler, Sw
 from app.domain.strategy.structure.true_range import TrueRangeWindow
 from app.domain.strategy.structure.zigzag import (
     DEFAULT_ATR_MULTIPLE,
-    DEFAULT_BACKSTEP,
-    DEFAULT_DEPTH,
     DEFAULT_RANGE_LENGTH,
     FinalSwing,
     ZigZagDetector,
@@ -55,8 +57,10 @@ from app.domain.strategy.structure.zigzag import (
 STRATEGY_ID: Final = "smc_v1"
 VERSION: Final = "0.1.0"
 
-DEPTH: Final = DEFAULT_DEPTH
-BACKSTEP: Final = DEFAULT_BACKSTEP
+#: Bars on each side that a high or low has to stand out from. The client's own chart names
+#: swings that the engine's 5 (with a spacing of 3) leaves out; with 3 and 2 it finds them all.
+DEPTH: Final = 3
+BACKSTEP: Final = 2
 ATR_MULTIPLE: Final = DEFAULT_ATR_MULTIPLE
 RANGE_LENGTH: Final = DEFAULT_RANGE_LENGTH
 #: Closed bars read before the start, so that the structure at the start does not depend
@@ -70,6 +74,9 @@ SWEEP_FIRST: Final = True
 #: Swings between the trend's furthest one and the end of the pullback from it are not
 #: reported and not used, so a break of structure goes beyond the HH or LL (the client's rule).
 OUTER_ONLY: Final = True
+#: The high of the bounce before a CHoCH down (mirrored: the low before one up) is the level
+#: against the new trend until its first break of structure (the client's rule).
+NEW_TREND: Final = True
 #: History before the start that a backtest on a small timeframe still gets, so that charts
 #: of larger ones have structure from the first screen: 100 bars of 4H. On real data a run
 #: started later usually agreed with a longer one after about 50 bars.
@@ -118,6 +125,7 @@ class SmcV1Structure:
             wicks=BREAK_BY_WICK,
             sweep_first=SWEEP_FIRST,
             outer_only=OUTER_ONLY,
+            new_trend=NEW_TREND,
             state=self.state.breaks,
         )
 
@@ -155,6 +163,7 @@ class SmcV1Structure:
                 events.extend(self._on_swing(found))
         events.extend(self._break_event(found) for found in self._breaks.on_bar(bar))
         events.extend(self._sweep_event(found, bar) for found in self._breaks.swept())
+        events.extend(self._point_event(found) for found in self._breaks.points())
         return events
 
     def warming_up(self) -> bool:
@@ -177,15 +186,36 @@ class SmcV1Structure:
 
     def _on_swing(self, found: FinalSwing) -> list[StrategyEvent]:
         """Nothing for an inner swing: it is not part of the structure."""
-        if not self._breaks.on_swing(found.swing, found.passed, found.passed_at_utc_ms):
+        if not self._breaks.on_swing(found.swing, found.passed, found.passed_at_utc_ms, found.away):
             return []
-        previous = self._labels.latest()
-        return [self._swing_event(found, self._labels.add(found.swing), previous)]
+        return [
+            self._swing_event(
+                found.swing,
+                "ZIGZAG_HIGH_FINAL" if found.swing.kind == "HIGH" else "ZIGZAG_LOW_FINAL",
+                {
+                    "first_shown_at_utc_ms": found.first_shown_at_utc_ms,
+                    "moves": found.moves,
+                    "bars_to_final": found.bars_to_final,
+                    "snapped": found.snapped,
+                },
+            )
+        ]
+
+    def _point_event(self, found: LevelPoint) -> StrategyEvent:
+        """A swing that a break settled, without waiting for the detector. The detector's own
+        swing at that place, if any, is an inner one by then and not reported again. Rarely it
+        was reported before: a new low of the old trend can be the low the new one starts from.
+        So a NEW TREND point has an id of its own."""
+        if found.role == "PULLBACK":
+            return self._swing_event(found.swing, "PULLBACK_BEFORE_BOS", {})
+        event = self._swing_event(found.swing, "BOUNCE_BEFORE_CHOCH", {"name": "NEW TREND"})
+        return replace(event, event_id=event.event_id.replace("SW-", "NT-", 1))
 
     def _swing_event(
-        self, found: FinalSwing, labelled: LabelledSwing, previous: Swing | None
+        self, swing: Swing, reason_code: str, details: dict[str, Any]
     ) -> StrategyEvent:
-        swing = found.swing
+        previous = self._labels.latest()
+        labelled: LabelledSwing = self._labels.add(swing)
         swings = {"swing": swing.as_dict()}
         if previous is not None:
             swings["previous"] = previous.as_dict()
@@ -197,16 +227,13 @@ class SmcV1Structure:
             timeframe=self.timeframe,
             event_time_utc_ms=swing.time_utc_ms,
             detected_at_utc_ms=swing.confirmed_at_utc_ms,
-            reason_code="ZIGZAG_HIGH_FINAL" if swing.kind == "HIGH" else "ZIGZAG_LOW_FINAL",
+            reason_code=reason_code,
             referenced_swings=swings,
             price_levels={"level": swing.price},
             details={
                 "warmup": swing.confirmed_at_utc_ms <= self.start_utc_ms,
                 "label": labelled.label,
-                "first_shown_at_utc_ms": found.first_shown_at_utc_ms,
-                "moves": found.moves,
-                "bars_to_final": found.bars_to_final,
-                "snapped": found.snapped,
+                **details,
             },
         )
 

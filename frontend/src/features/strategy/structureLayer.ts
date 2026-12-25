@@ -8,8 +8,13 @@ export interface SwingMark {
   kind: 'HIGH' | 'LOW'
   timestamp: number
   price: number
-  /** How the swing stands against the one before it (HH, LH, HL, LL), or IDM H / IDM L once the strategy says a liquidity sweep ended there. */
+  /**
+   * How the swing stands against the one before it (HH, LH, HL, LL), IDM H / IDM L once the
+   * strategy says a liquidity sweep ended there, or NEW TREND where a new trend starts from.
+   */
   label?: string
+  /** The new trend's own level stands out from the swings around it. */
+  strong?: boolean
 }
 
 /** The move from one swing to the next one of the other kind. */
@@ -81,6 +86,9 @@ export const DIRECTION_LABEL = { LONG: '多', SHORT: '空' } as const
 
 const SETUP_LABEL = { LONG: '跌破前低 · 多方候選', SHORT: '突破前高 · 空方候選' } as const
 
+/** The name the strategy gives the point a new trend starts from: the end of the bounce before a CHoCH. */
+export const NEW_TREND_LABEL = 'NEW TREND'
+
 /** Text on the line of a broken structure level, by the kind of break the strategy reports. */
 export const BREAK_LABEL: Record<string, string> = { CHOCH: 'CHoCH', BOS: 'BOS', LIQ_SWEEP: 'Liq Sweep' }
 
@@ -106,8 +114,8 @@ export function brokeAt(event: StrategyEvent): number {
  * Only what touches `range` is returned, so a chart draws all of the structure in the stretch
  * it shows, old or new, and none of the thousands of marks a long backtest has elsewhere.
  *
- * `marks` says which kinds the user wants to see. With IDM hidden, the swing a sweep ended at
- * goes by its ordinary name, as any other swing.
+ * `marks` says which kinds the user wants to see. With IDM or NEW TREND hidden, the swing
+ * there goes by its ordinary name, as any other swing.
  */
 export function buildStructureLayer(
   state: StructureSource | undefined,
@@ -128,6 +136,15 @@ export function buildStructureLayer(
   // before the swing there is final, and then has a mark of its own until the swing arrives.
   const inducements = new Map<string, SwingMark>()
   const pointKey = (kind: string, timestamp: number) => `${kind}-${timestamp}`
+  // The point a new trend starts from is a swing of its own. Now and then the same point was
+  // reported as an ordinary one before: of the two, only the one with the name to be seen is drawn.
+  const showNewTrends = isMarkShown(marks, 'NEW_TREND')
+  const isNewTrend = (event: StrategyEvent) => event.details.name === NEW_TREND_LABEL
+  const preferred = new Set<string>()
+  for (const event of state.events) {
+    const swing = event.type === 'SWING_CONFIRMED' && event.timeframe === viewing ? event.swings.swing : undefined
+    if (swing && isNewTrend(event) === showNewTrends) preferred.add(pointKey(swing.kind, swing.time_utc_ms))
+  }
   const signalled = new Set<string>()
   const ended = new Set<string>()
   for (const event of state.events) {
@@ -177,18 +194,20 @@ export function buildStructureLayer(
     if (event.timeframe !== viewing) continue
     if (event.type === 'SWING_CONFIRMED') {
       const swing = event.swings.swing
-      if (swing) {
-        const key = pointKey(swing.kind, swing.time_utc_ms)
-        const inducement = inducements.get(key)?.label
-        const label = inducement ?? event.details.label
+      const key = swing && pointKey(swing.kind, swing.time_utc_ms)
+      if (swing && key && (isNewTrend(event) === showNewTrends || !preferred.has(key))) {
+        const strong = isNewTrend(event) && showNewTrends
+        const special = strong ? NEW_TREND_LABEL : inducements.get(key)?.label
+        const label = special ?? event.details.label
         inducements.delete(key)
-        if (inducement !== undefined || showSwing(label)) {
+        if (special !== undefined || showSwing(label)) {
           swings.push({
             id: `swing-${event.id}`,
             kind: swing.kind,
             timestamp: swing.time_utc_ms,
             price: Number(swing.price),
             ...(typeof label === 'string' ? { label } : {}),
+            ...(strong ? { strong } : {}),
           })
         }
       }

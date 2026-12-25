@@ -4,6 +4,7 @@ and that it can stop and continue."""
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import pytest
 
@@ -20,7 +21,8 @@ from app.domain.strategy.smc_v1.v0_1_0 import (
     SmcV1Structure,
 )
 from app.domain.strategy.structure.zigzag import ZigZagDetector
-from tests.unit.bars import M5, walk
+from tests.unit.bars import M5, to_bars, walk
+from tests.unit.chart_2026_12_25 import BEFORE, CHART
 
 BARS = walk(21, 1200)
 START = 300 * M5
@@ -137,27 +139,30 @@ def test_a_break_of_structure_goes_beyond_every_swing_of_the_trend() -> None:
 
 def test_only_the_outer_swings_of_the_trend_are_reported() -> None:
     """A reported swing is beyond the last level of its side, or the first one against the
-    trend after a new swing with it. The detector finds many more."""
+    trend after a new swing with it, or settled by a break. The detector finds many more."""
     left_out = turns = 0
     for seed in (21, 22, 23, 24):
         bars = walk(seed, 1200)
         strategy = SmcV1Structure(timeframe="5m", start_utc_ms=START)
         reported = [event for bar in bars for event in strategy.on_bar("5m", bar)]
         level: dict[str, int] = {}
-        with_trend, pullback_next = None, False
+        with_trend, pullback_next, turned = None, False, False
         for event in reported:
             price = event.price_levels["level"]
             if event.type == "SWING_CONFIRMED":
                 kind = event.referenced_swings["swing"]["kind"]
                 sign = 1 if kind == "HIGH" else -1
-                if with_trend is not None and kind in level:
-                    pullback = kind != with_trend and pullback_next
+                if event.reason_code in ("BOUNCE_BEFORE_CHOCH", "PULLBACK_BEFORE_BOS"):
+                    assert kind != with_trend
+                elif with_trend is not None and kind in level:
+                    pullback = kind != with_trend and pullback_next and not turned
                     assert pullback or (price - level[kind]) * sign > 0
                 level[kind], pullback_next = price, kind == with_trend
             elif event.details["kind"] in ("BOS", "CHOCH"):
                 if event.details["kind"] == "CHOCH":
                     pullback_next = False
                     turns += 1
+                turned = event.details["kind"] == "CHOCH"
                 with_trend = "HIGH" if event.direction == "LONG" else "LOW"
                 level[with_trend] = price
         detector = ZigZagDetector(
@@ -237,6 +242,88 @@ def test_a_wick_beyond_the_high_a_pullback_began_at_ends_it_at_once() -> None:
     # The low becomes a swing later, at the same place and under its ordinary name.
     low = next(e for _, e in told if e.type == "SWING_CONFIRMED" and e.price_levels["level"] == 88)
     assert low.detected_at_utc_ms > on.close_utc_ms and low.details["label"] == "LL"
+
+
+def test_the_client_s_chart_is_marked_as_the_client_drew_it() -> None:
+    bars = to_bars(BEFORE + CHART)
+    first = len(BEFORE)
+    strategy = SmcV1Structure(timeframe="1H", start_utc_ms=0)
+    by_close = {bar.close_utc_ms: at - first for at, bar in enumerate(bars)}
+    marks: list[tuple[str, int, int]] = []  # what, on which bar of the chart, known on which
+    for event in (event for bar in bars for event in strategy.on_bar("1H", bar)):
+        known = by_close[event.detected_at_utc_ms]
+        at = event.event_time_utc_ms // M5 - first
+        if event.type == "SWING_CONFIRMED":
+            marks.append((event.details.get("name") or event.details["label"], at, known))
+        else:
+            level = event.referenced_swings["level"]["time_utc_ms"] // M5 - first
+            marks.append((f"{event.details['kind']} of {level}", at, known))
+            if "inducement" in event.referenced_swings:
+                end = event.referenced_swings["inducement"]["time_utc_ms"] // M5 - first
+                marks.append((event.details["inducement"], end, known))
+    assert [mark for mark in marks if mark[2] >= 20] == [
+        ("HL", 15, 23),
+        ("HH", 20, 28),
+        # Below the low of 15 and then above the high of 20.
+        ("BOS of 20", 30, 30),
+        ("LIQ_SWEEP of 15", 25, 30),
+        ("IDM L", 25, 30),
+        ("LL", 25, 33),
+        ("HH", 30, 35),
+        # The first time below the low of 25 says nothing, the second time is the CHoCH.
+        ("LL", 32, 39),
+        ("CHOCH of 32", 43, 43),
+        ("NEW TREND", 36, 43),
+        # Above the NEW TREND and then below the low.
+        ("LL", 43, 48),
+        ("HH", 51, 57),
+        ("BOS of 43", 66, 66),
+        ("LIQ_SWEEP of 36", 45, 66),
+        ("IDM H", 51, 66),
+        ("LL", 68, 81),
+        ("BOS of 68", 85, 85),
+    ]
+
+
+def test_a_new_trend_starts_from_the_bounce_before_the_change_of_character() -> None:
+    """It is the level against the new trend until that has a break of structure. That one
+    comes with a sweep of it, or names the pullback that stayed inside. The swing that was
+    broken and the bar that broke it are not part of the bounce."""
+    at = {bar.open_utc_ms: number for number, bar in enumerate(BARS)}
+    bounces = pullbacks = swept = 0
+    for seed in range(21, 27):
+        bars = walk(seed, 1200)
+        strategy = SmcV1Structure(timeframe="5m", start_utc_ms=START)
+        start: dict[str, Any] | None = None
+        for bar in bars:
+            events = strategy.on_bar("5m", bar)
+            kinds = {e.details["kind"]: e for e in events if "kind" in e.details}
+            points = {e.reason_code: e.referenced_swings.get("swing") for e in events}
+            if "LIQ_SWEEP" in kinds and start is not None:
+                # Only the level the turn gave can be swept by the first break after it.
+                assert kinds["LIQ_SWEEP"].referenced_swings["level"] == start
+                assert "PULLBACK_BEFORE_BOS" not in points
+                swept += 1
+            elif "BOS" in kinds and start is not None:
+                pullback = points["PULLBACK_BEFORE_BOS"]
+                assert pullback is not None and pullback["kind"] == start["kind"]
+                sign = 1 if start["kind"] == "HIGH" else -1
+                assert (pullback["price"] - start["price"]) * sign <= 0
+                pullbacks += 1
+            if "BOS" in kinds:
+                start = None
+            if "CHOCH" in kinds:
+                start = points["BOUNCE_BEFORE_CHOCH"]
+                assert start is not None
+                sign = 1 if start["kind"] == "HIGH" else -1
+                assert kinds["CHOCH"].direction == ("SHORT" if sign == 1 else "LONG")
+                broken = kinds["CHOCH"].referenced_swings["level"]
+                between = bars[at[broken["time_utc_ms"]] + 1 : at[bar.open_utc_ms]]
+                assert start["price"] * sign == max(
+                    b.high if sign == 1 else -b.low for b in between
+                )
+                bounces += 1
+    assert min(bounces, pullbacks, swept) > 10
 
 
 def test_events_before_the_start_are_marked_as_warm_up() -> None:

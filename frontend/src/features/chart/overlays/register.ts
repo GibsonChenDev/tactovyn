@@ -167,6 +167,8 @@ export interface SwingExtendData {
   kind: 'HIGH' | 'LOW'
   /** HH, LH, HL or LL, written beyond the ring. */
   label?: string
+  /** In the accent colour, and far enough out to leave room for the label of a line from here. */
+  strong?: boolean
 }
 
 export interface SwingLegExtendData {
@@ -880,11 +882,13 @@ export function registerOverlays(): void {
       const p = palette()
       const high = overlay.extendData.kind === 'HIGH'
       const y = point.y + (high ? -7 : 7)
+      const strong = overlay.extendData.strong === true
+      const gap = strong ? 11 : 5
       const figures: OverlayFigure[] = [
         {
           type: 'circle',
           attrs: { x: point.x, y, r: 2.5 },
-          styles: { style: 'stroke', borderColor: withAlpha(p.text, 0.62), borderSize: 1.2, color: 'transparent' },
+          styles: { style: 'stroke', borderColor: strong ? p.accent : withAlpha(p.text, 0.62), borderSize: 1.2, color: 'transparent' },
           ignoreEvent: true,
         },
       ]
@@ -892,8 +896,8 @@ export function registerOverlays(): void {
       if (label) {
         figures.push({
           type: 'text',
-          attrs: { x: point.x, y: y + (high ? -5 : 5), text: label, align: 'center', baseline: high ? 'bottom' : 'top' },
-          styles: { ...labelStyle(withAlpha(p.text, 0.86)), size: 10, weight: 600 },
+          attrs: { x: point.x, y: y + (high ? -gap : gap), text: label, align: 'center', baseline: high ? 'bottom' : 'top' },
+          styles: { ...labelStyle(strong ? p.accent : withAlpha(p.text, 0.86)), size: 10, weight: 600 },
           ignoreEvent: true,
         })
       }

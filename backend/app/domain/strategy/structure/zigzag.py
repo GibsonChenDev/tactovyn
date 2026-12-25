@@ -96,6 +96,9 @@ class FinalSwing:
     passed: int | None = None
     #: Open time of the bar with that wick.
     passed_at_utc_ms: int | None = None
+    #: The furthest wick of the other side among those same bars: how far the move away from
+    #: the swing has come. Not a final swing itself.
+    away: Swing | None = None
 
 
 @dataclass(slots=True)
@@ -188,7 +191,8 @@ class ZigZagDetector:
         state.leg.append(seen)
         size = 2 * self.depth + 1
         if len(state.window) > size:
-            del state.window[0]
+            # More than one only right after a state saved with a larger ``depth``.
+            del state.window[:-size]
         if len(state.window) < size:
             return []
         centre = state.window[self.depth]
@@ -322,6 +326,9 @@ class ZigZagDetector:
         ]
         furthest, furthest_at = max(beyond, key=lambda w: w[0] * sign, default=(price, 0))
         passed = (furthest - price) * sign > 0
+        far = max(
+            state.leg, key=lambda seen: -sign * (seen.low if sign > 0 else seen.high), default=None
+        )
         found = FinalSwing(
             swing=swing,
             previous=state.final,
@@ -331,6 +338,9 @@ class ZigZagDetector:
             snapped=number != point.number,
             passed=furthest if passed else None,
             passed_at_utc_ms=furthest_at if passed else None,
+            away=None
+            if far is None
+            else Swing(after.kind, far.open_utc_ms, far.low if sign > 0 else far.high, known_at),
         )
         state.final = swing
         return found

@@ -337,6 +337,32 @@ describe('swing labels and broken structure levels', () => {
     expect(broken(after).map((row) => [row.kind, row.atUtcMs])).toEqual([['Liq Sweep', 20 * H], ['BOS', 30 * H]])
   })
 
+  it('names the point a new trend starts from, once', () => {
+    const bounce = swing('HIGH', 15 * H, '1.08900')
+    const start = event({
+      id: 'NT-1H-H-15',
+      type: 'SWING_CONFIRMED',
+      detected_at_utc_ms: 20 * H,
+      swings: { swing: bounce, previous: higherLow, compared_to: firstHigh },
+      details: { label: 'LH', name: 'NEW TREND' },
+    })
+    const layerOf = (events: StrategyEvent[], hidden: MarkChoice['hidden'] = []) =>
+      buildStructureLayer(state(events, single), '1H', EVERYTHING, { marks: { groupsOff: [], hidden } }).swings.slice(3)
+    const turned = [...STRUCTURE, start]
+    expect(layerOf(turned)).toEqual([
+      { id: 'swing-NT-1H-H-15', kind: 'HIGH', timestamp: 15 * H, price: 1.089, label: 'NEW TREND', strong: true },
+    ])
+    // Switched off, it is an ordinary swing.
+    expect(layerOf(turned, ['NEW_TREND']).map((s) => [s.label, s.strong])).toEqual([['LH', undefined]])
+    expect(layerOf(turned, ['NEW_TREND', 'LH'])).toEqual([])
+    expect(layerOf(turned, ['LH']).map((s) => s.label)).toEqual(['NEW TREND'])
+    // The same point, reported as an ordinary swing before the trend turned.
+    const known = event({ id: 'SW-1H-H-15', type: 'SWING_CONFIRMED', detected_at_utc_ms: 18 * H, swings: { swing: bounce }, details: { label: 'HH' } })
+    const twice = [...STRUCTURE.slice(0, 3), known, ...turned.slice(3)]
+    expect(layerOf(twice).map((s) => [s.id, s.label])).toEqual([['swing-NT-1H-H-15', 'NEW TREND']])
+    expect(layerOf(twice, ['NEW_TREND']).map((s) => [s.id, s.label])).toEqual([['swing-SW-1H-H-15', 'HH']])
+  })
+
   it('draws all of the structure that touches the stretch on screen, however old, and nothing else', () => {
     // 5,000 swings a bar apart, each joined to the one before and each breaking the one two before.
     const many = Array.from({ length: 5000 }, (_, at) => {

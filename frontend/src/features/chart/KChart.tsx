@@ -622,7 +622,7 @@ export function KChart(props: KChartProps) {
       draw(leg.id, OVERLAY.swingLeg, points, { pending: leg.pending } satisfies SwingLegExtendData, 1)
     }
     for (const swing of structureLayer.swings) {
-      draw(swing.id, OVERLAY.swing, [{ timestamp: swing.timestamp, value: swing.price }], { kind: swing.kind, label: swing.label } satisfies SwingExtendData, 1)
+      draw(swing.id, OVERLAY.swing, [{ timestamp: swing.timestamp, value: swing.price }], { kind: swing.kind, label: swing.label, strong: swing.strong } satisfies SwingExtendData, 1)
     }
     for (const level of structureLayer.levels) {
       const points = [
