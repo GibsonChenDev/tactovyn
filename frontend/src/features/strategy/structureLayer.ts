@@ -38,11 +38,16 @@ export interface LevelLine {
   toTimestamp: number
   price: number
   label: string
-  /** Where the label has free room: under a broken low, over a broken high. */
+  /**
+   * Where the label has free room: under a broken low, over a broken high. An invalid break's is
+   * on the other side: the level is still there, and the next break of it ends close by.
+   */
   labelSide: 'above' | 'below'
   direction: 'LONG' | 'SHORT'
   /** The setup this level belongs to is no longer waiting and gave no signal. */
   faded: boolean
+  /** Price went beyond the level and did not hold: drawn as something that did not happen. */
+  failed?: boolean
 }
 
 /** A stretch of prices the strategy marks, e.g. an order block. */
@@ -105,7 +110,7 @@ const SETUP_LABEL = { LONG: '跌破前低 · 多方候選', SHORT: '突破前高
 export const NEW_TREND_LABEL = 'NEW TREND'
 
 /** Text on the line of a broken structure level, by the kind of break the strategy reports. */
-export const BREAK_LABEL: Record<string, string> = { CHOCH: 'CHoCH', BOS: 'BOS', LIQ_SWEEP: 'Liq Sweep' }
+export const BREAK_LABEL: Record<string, string> = { CHOCH: 'CHoCH', BOS: 'BOS', INVALID_BOS: 'INVALID BOS', LIQ_SWEEP: 'Liq Sweep' }
 
 /** The kind of a STRUCTURE_BREAK event as shown to the user. */
 export function breakLabel(event: StrategyEvent): string {
@@ -114,8 +119,9 @@ export function breakLabel(event: StrategyEvent): string {
 }
 
 /**
- * When the bar that went through a level closed. Mostly the moment the break was known; a
- * liquidity sweep is known only later, when the trend went on, and says when it happened.
+ * When the bar that went through a level closed. Mostly the moment the break was known. A
+ * liquidity sweep is known only later, when the trend went on, and so is what a wick beyond a
+ * level was, a BOS or an invalid one: these say when it happened.
  */
 export function brokeAt(event: StrategyEvent): number {
   const at = event.details.broke_at_utc_ms
@@ -269,6 +275,7 @@ export function buildStructureLayer(
     } else if (event.type === 'STRUCTURE_BREAK') {
       // A level of the structure itself: from the swing that made it to the bar that closed through it.
       const broken = event.swings.level
+      const failed = event.details.kind === 'INVALID_BOS'
       if (broken && event.direction && isMarkShown(marks, event.details.kind)) {
         levels.push({
           id: `level-${event.id}`,
@@ -276,10 +283,11 @@ export function buildStructureLayer(
           toTimestamp: brokeAt(event),
           price: Number(broken.price),
           label: breakLabel(event),
-          labelSide: broken.kind === 'LOW' ? 'below' : 'above',
+          labelSide: (broken.kind === 'LOW') === failed ? 'above' : 'below',
           direction: event.direction,
           // A break with the trend is context; the change of character is what stands out.
           faded: event.details.kind === 'BOS',
+          ...(failed ? { failed } : {}),
         })
       }
     }

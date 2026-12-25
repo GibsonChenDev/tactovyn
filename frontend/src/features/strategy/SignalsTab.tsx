@@ -76,6 +76,7 @@ interface StructureBreaksProps {
 /** What a break says about the trend. */
 function meaning(row: BreakRow): string {
   if (row.kind === 'CHoCH') return row.direction === 'LONG' ? '，轉強' : '，轉弱'
+  if (row.kind === 'INVALID BOS') return row.direction === 'LONG' ? '，又跌回，不算 BOS' : '，又漲回，不算 BOS'
   return row.kind === 'Liq Sweep' ? '，流動性掃蕩，趨勢不變' : '，趨勢延續'
 }
 
@@ -235,7 +236,7 @@ function Reported({ state, source, timeframe, since, older, intents, orders, com
       <p className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-3 py-1.5 text-[11px] text-muted" data-testid="strategy-status">
         {isSingleTimeframe(state) ? (
           <span data-testid="strategy-swing-count">
-            時間框架 {timeframe} · {since === undefined ? null : `${formatDateTime(since)} 起`}已定案 {swingCount} 個波段高低點 · {['CHoCH', 'BOS', 'Liq Sweep'].map((kind) => `${kind} ${breaks.filter((row) => row.kind === kind).length} 次`).join(' · ')}
+            時間框架 {timeframe} · {since === undefined ? null : `${formatDateTime(since)} 起`}已定案 {swingCount} 個波段高低點 · {['CHoCH', 'BOS', 'INVALID BOS', 'Liq Sweep'].map((kind) => `${kind} ${breaks.filter((row) => row.kind === kind).length} 次`).join(' · ')}
           </span>
         ) : (
           <span>

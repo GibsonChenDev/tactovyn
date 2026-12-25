@@ -796,3 +796,194 @@ def test_a_trend_not_seen_from_its_beginning_has_no_start() -> None:
     assert kinds(again, bar(70, 85)) == [] and state.start is None
     with pytest.raises(ValueError):
         BreakWatch(wicks=True, sweep_first=True, outer_only=True, past_start=True)
+
+
+def tested(state: BreakWatchState | None = None) -> BreakWatch:
+    """All the rules, with a wick beyond the level on trial."""
+    return BreakWatch(
+        wicks=True,
+        sweep_first=True,
+        outer_only=True,
+        new_trend=True,
+        past_start=True,
+        wick_test=True,
+        state=state,
+    )
+
+
+def pierced() -> BreakWatch:
+    """An up trend with its high at 150, a pullback below the low before it, and a bar that went
+    above the high and closed under it: its wick, 155, is on trial."""
+    watch = tested()
+    watch.on_swing(low(100, 0))
+    watch.on_swing(high(120, 5))
+    assert kinds(watch, bar(8, 125)) == [("BOS", "LONG")]
+    watch.on_swing(high(150, 10))
+    watch.on_swing(low(130, 15))
+    assert kinds(watch, bar(20, 128, low=126)) == []  # the first break against the trend
+    assert kinds(watch, bar(30, 145, open_=140, high=155)) == []
+    assert watch.state.trial is not None and watch.swept() == []
+    return watch
+
+
+def test_a_bar_that_closes_beyond_the_level_is_a_break_of_structure_at_once() -> None:
+    watch = pierced()
+    for close, told in ((150, []), (151, [("BOS", "LONG")])):
+        fresh = tested()
+        fresh.on_swing(low(100, 0))
+        fresh.on_swing(high(150, 10))
+        assert kinds(fresh, bar(20, close, open_=140, high=155)) == told
+    # One that opened there and fell back is no such bar.
+    assert watch.state.trend == "UP" and watch.state.high_broken
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        bar(31, 149, open_=146, high=156),  # above the wick; a rising bar may close back below
+        bar(31, 150, open_=152, high=156),  # above it, and not back below the level
+        bar(31, 151, open_=146, high=152),  # short of the wick, and closes above the level
+    ],
+)
+def test_a_wick_becomes_a_break_of_structure(after: Bar) -> None:
+    watch = pierced()
+    if after.close == 149:
+        # It has not made up its mind: the close is under the level, and it did not fall.
+        assert watch.on_bar(after) == [] and watch.state.trial is not None
+        assert watch.state.trial.furthest.price == 156
+        after = bar(32, 154, open_=149, high=155)
+    (found,) = watch.on_bar(after)
+    assert (found.kind, found.direction, found.level.price) == ("BOS", "LONG", 150)
+    # It is at the bar with the wick, and known on this one, with the sweep before it.
+    assert (found.bar_open_utc_ms, found.broke_at_utc_ms) == (30, 31)
+    assert found.known_at_utc_ms == after.close_utc_ms and found.price == 155
+    (sweep,) = watch.swept()
+    assert (sweep.crossing.level.price, sweep.inducement.price) == (130, 126)
+    assert sweep.inducement.confirmed_at_utc_ms == after.close_utc_ms
+    assert watch.state.trial is None and watch.state.against is None
+
+
+@pytest.mark.parametrize(
+    "after",
+    [bar(31, 149, open_=151, high=152), bar(31, 140, open_=149, high=158)],
+    ids=["back below the level", "back below it, after going above the wick"],
+)
+def test_a_wick_that_price_falls_back_from_is_an_invalid_break_of_structure(after: Bar) -> None:
+    watch = pierced()
+    (found,) = watch.on_bar(after)
+    assert (found.kind, found.direction, found.level.price) == ("INVALID_BOS", "LONG", 150)
+    assert (found.bar_open_utc_ms, found.broke_at_utc_ms) == (30, 31)
+    assert (found.price, found.furthest) == (155, max(155, after.high))
+    # The trend has not gone on: there is no sweep, and the break against it still counts.
+    assert watch.swept() == [] and watch.points() == []
+    assert watch.state.against is not None and not watch.state.high_broken
+    # The next wick has to go beyond the one that failed. A close beyond the level does not.
+    furthest = found.furthest
+    assert furthest is not None
+    assert kinds(watch, bar(40, 145, high=furthest)) == [] and watch.state.trial is None
+    again = tested(BreakWatchState.from_json(json.loads(json.dumps(watch.state.to_json()))))
+    assert kinds(watch, bar(41, 145, high=furthest + 1)) == [] and watch.state.trial is not None
+    assert kinds(again, bar(41, 151)) == [("BOS", "LONG")]
+    assert [s.inducement.price for s in again.swept()] == [126]
+
+
+def test_the_wick_that_failed_is_the_level_once_it_is_a_swing() -> None:
+    watch = pierced()
+    assert kinds(watch, bar(31, 140, open_=151)) == [("INVALID_BOS", "LONG")]
+    assert watch.on_swing(high(155, 30)) and watch.state.failed is None
+    assert kinds(watch, bar(40, 152)) == []
+    assert kinds(watch, bar(41, 156)) == [("BOS", "LONG")]
+
+
+def test_a_wick_on_trial_round_trips_and_older_states_still_load() -> None:
+    watch = pierced()
+    saved = json.loads(json.dumps(watch.state.to_json()))
+    state = BreakWatchState.from_json(saved)
+    assert state == watch.state and state.trial is not None
+    assert kinds(tested(state), bar(31, 156)) == [("BOS", "LONG")]
+    for key in ("trial", "failed", "failed_start"):
+        del saved[key]
+    old = BreakWatchState.from_json(saved)
+    assert old.trial is None and old.failed is None and old.failed_start is None
+
+
+def test_a_wick_from_before_the_level_was_known_can_be_settled_on_that_bar() -> None:
+    for close, told in ((140, "INVALID_BOS"), (150, None)):
+        watch = tested()
+        watch.on_swing(low(100, 0))
+        watch.on_swing(high(150, 10), passed=155, passed_at=12)
+        # The bar itself is not beyond the level: it fell to 140, or came up to the level.
+        found = watch.on_bar(bar(20, close, open_=150 if close == 140 else 145))
+        assert [b.kind for b in found] == ([told] if told else [])
+        if found:
+            assert found[0].passed_before_known and found[0].furthest == 155
+        else:
+            assert watch.state.trial is not None
+    # When it is, the next wick still has to go beyond the furthest one.
+    watch = tested()
+    watch.on_swing(low(100, 0))
+    watch.on_swing(high(150, 10), passed=155, passed_at=12)
+    assert kinds(watch, bar(20, 145, open_=140, high=151)) == []
+    assert kinds(watch, bar(21, 150, high=154)) == []
+    assert kinds(watch, bar(22, 150, high=156)) == [("BOS", "LONG")]
+
+
+def test_a_turn_of_the_trend_ends_the_trial() -> None:
+    watch = tested(rising_again().state)
+    assert watch.on_swing(high(181, 64))
+    assert kinds(watch, bar(68, 178, open_=175, high=185)) == []
+    trial = watch.state.trial
+    assert trial is not None and trial.broken.level.price == 181
+    # A rising bar that is back below the high, and below where the trend began.
+    assert kinds(watch, bar(69, 179, open_=178, low=85)) == [
+        ("INVALID_BOS", "LONG"),
+        ("CHOCH", "SHORT"),
+    ]
+    assert watch.state.trial is None
+
+
+def fallen_and_tested() -> BreakWatch:
+    """A trend that turned down from a high at 181, and a wick up to 184 on trial."""
+    watch = tested(rising_again().state)
+    watch.on_bar(bar(70, 110))
+    assert kinds(watch, bar(72, 89)) == [("CHOCH", "SHORT")]
+    watch.points()
+    assert kinds(watch, bar(80, 175, open_=170, high=184)) == []
+    assert watch.state.turned and watch.state.trial is not None
+    assert watch.state.trial.broken.past_start
+    return watch
+
+
+def test_a_wick_that_would_take_the_turn_back_is_on_trial_too() -> None:
+    watch = fallen_and_tested()
+    (found,) = watch.on_bar(bar(81, 183, open_=176))
+    assert (found.kind, found.level.price, found.past_start) == ("BOS", 181, True)
+    (sweep,) = watch.swept()
+    assert (sweep.crossing.level.price, sweep.inducement.price) == (165, 89)
+    assert not watch.state.turned
+
+
+def test_when_it_fails_the_turn_stands_and_a_close_beyond_the_high_still_takes_it_back() -> None:
+    watch = fallen_and_tested()
+    (found,) = watch.on_bar(bar(81, 170, open_=176))
+    assert (found.kind, found.furthest, found.past_start) == ("INVALID_BOS", 184, True)
+    assert watch.swept() == [] and watch.state.turned
+    assert kinds(watch, bar(82, 175, high=184)) == [] and watch.state.trial is None
+    saved = json.dumps(watch.state.to_json())
+    assert kinds(watch, bar(83, 182)) == [("BOS", "LONG")] and not watch.state.turned
+    # Once the detector has a swing at that wick, that is the high to go beyond.
+    watch = tested(BreakWatchState.from_json(json.loads(saved)))
+    assert watch.on_swing(high(184, 80), away=low(165, 81))
+    assert kinds(watch, bar(83, 182)) == []
+    assert kinds(watch, bar(84, 185)) == [("BOS", "LONG")]
+    # When the new trend goes on instead, that is where it began.
+    watch = tested(BreakWatchState.from_json(json.loads(saved)))
+    watch.on_swing(low(89, 72), away=high(184, 80))
+    assert ("BOS", "SHORT") in kinds(watch, bar(83, 88))
+    assert watch.state.start == Swing("HIGH", 80, 184, 84)
+    assert watch.state.failed_start is None
+
+
+def test_a_wick_test_needs_wicks() -> None:
+    with pytest.raises(ValueError):
+        BreakWatch(wick_test=True)

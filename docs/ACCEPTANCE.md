@@ -1093,3 +1093,35 @@ Liq Sweep 與 IDM 全部和 BOS 同一根。每一個順勢的 BOS 都超過那�
 | `uv run pytest`（後端全部）、`ruff check`、`ruff format --check`、`mypy app` | 通過，608 項 |
 | `npx vitest run`、`npx tsc -b`、`npx oxlint` | 通過，190 項 |
 | `npx playwright test`（全部規格檔） | 通過，124 項 |
+
+## SMC_v1：INVALID BOS（2026-12-25）
+
+決策：X174。程式：`backend/app/domain/strategy/structure/breaks.py`（`wick_test`、`Trial`）、`smc_v1/v0_1_0.py`、`frontend/src/features/strategy/structureLayer.ts`、`marks.ts`、`frontend/src/features/chart/overlays/register.ts`（`structureLevel`）。
+
+需求方 2026-12-25 的圖（`tests/unit/chart_2026_12_25.py`）標示不變，只有第 66 根的 BOS 是影線跌破、第 67 根收盤跌破才成立，所以 BOS、Liq Sweep、IDM H 與 OB 晚一根出現。
+
+| 檢查（Exness 黃金與比特幣 2023 到 2025，15m、30m、1H、4H，318,409 根 K 線） | 結果 |
+| --- | --- |
+| 每一次順勢突破，和照規則事後重算的比（是 BOS 還是 INVALID BOS、在哪一根決定） | 相同；另外 6 次還沒有結果趨勢就先翻轉，照規則標 INVALID BOS；83 次是高低點定案前就被穿過，沒有逐一重算 |
+| 收盤就在外面，當根標 BOS | 4,178 次 |
+| 只有影線穿過 | 3,726 次：1,223 次變成 BOS，2,503 次是 INVALID BOS |
+| 只看 1H | 黃金：影線穿過 228 次，INVALID BOS 134 次；比特幣：291 次，INVALID BOS 194 次 |
+| 多久有結果 | 約 77% 在下一根，99% 在三根內，最久 6 根 |
+| 每個 Liq Sweep 都和一個 BOS 同時出現；兩個 BOS 之間最多一個 CHoCH | 符合 |
+| 每個 IDM 都有 OB；OB 結束的 K 線與原因，和事後重算的比 | 相同（2,097 個） |
+| 事件的識別碼不重複 | 符合 |
+| 漲跌顛倒的行情，標示也剛好顛倒 | 相同 |
+| 中途存檔再繼續，和一次算完比 | 相同 |
+| 加入這個規則之前存的進度接著算 | 可以，沒有錯誤（單元測試） |
+
+已知限制：
+
+1. BOS 變少，Liq Sweep、IDM 與 OB 也跟著變少（Liq Sweep 從 2,594 次變成 2,099 次），從突破到標出來的中位數從 21 根變成 28 根。
+2. 高低點定案前就被穿過的，判斷從定案的那一根開始；定案之前的 K 線只看影線，不看收盤。1H 與 4H 的 16 次 INVALID BOS 都查過，定案之前沒有收盤站上去的。
+3. INVALID BOS 只是標示，沒有統計勝率，也不是訊號。
+
+| 檢查 | 結果 |
+| --- | --- |
+| `uv run pytest`（後端全部）、`ruff check`、`ruff format --check`、`mypy app` | 通過，622 項 |
+| `npx vitest run`、`npx tsc -b`、`npx oxlint` | 通過，191 項 |
+| `npx playwright test`（全部規格檔） | 通過，124 項 |

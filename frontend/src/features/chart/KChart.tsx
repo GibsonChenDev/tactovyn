@@ -637,7 +637,7 @@ export function KChart(props: KChartProps) {
         { timestamp: level.fromTimestamp, value: level.price },
         { timestamp: barOf(level.toTimestamp), value: level.price },
       ]
-      draw(level.id, OVERLAY.structureLevel, points, { label: level.label, labelSide: level.labelSide, faded: level.faded } satisfies StructureLevelExtendData, 2)
+      draw(level.id, OVERLAY.structureLevel, points, { label: level.label, labelSide: level.labelSide, faded: level.faded, failed: level.failed } satisfies StructureLevelExtendData, 2)
     }
     for (const signal of structureLayer.signals) {
       const point = { timestamp: barOf(signal.timestamp), value: signal.price }

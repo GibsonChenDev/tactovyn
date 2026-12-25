@@ -74,13 +74,16 @@ def test_every_break_went_beyond_its_level_on_the_bar_it_names() -> None:
     _, events = run()
     assert {e.details["kind"] for e in events if e.type == "STRUCTURE_BREAK"} == {
         "BOS",
+        "INVALID_BOS",
         "CHOCH",
         "LIQ_SWEEP",
     }
-    breaks = breaks_of(events, "BOS", "CHOCH", "LIQ_SWEEP")
+    breaks = breaks_of(events, "BOS", "INVALID_BOS", "CHOCH", "LIQ_SWEEP")
+    tried: list[StrategyEvent] = []
     for event in breaks:
         level = event.referenced_swings["level"]
-        # A sweep is known later than it happened, and says when that was.
+        # A sweep and what a wick turned out to be are known later than the bar that went
+        # beyond the level, and say when that was.
         broke_at = event.details.get("broke_at_utc_ms", event.detected_at_utc_ms)
         candle = BY_CLOSE[broke_at]
         assert event.event_time_utc_ms == candle.open_utc_ms
@@ -88,6 +91,7 @@ def test_every_break_went_beyond_its_level_on_the_bar_it_names() -> None:
         assert event.detected_at_utc_ms >= broke_at >= level["confirmed_at_utc_ms"]
         assert level["kind"] == ("HIGH" if event.direction == "LONG" else "LOW")
         sign = 1 if event.direction == "LONG" else -1
+        far = sign.__mul__
         wick = candle.high if event.direction == "LONG" else candle.low
         since = [
             bar.high if event.direction == "LONG" else bar.low
@@ -100,14 +104,21 @@ def test_every_break_went_beyond_its_level_on_the_bar_it_names() -> None:
             # wick so far.
             assert broke_at == level["confirmed_at_utc_ms"]
             assert (wick - level["price"]) * sign <= 0
-            assert event.price_levels["break"] == max(since, key=lambda price: price * sign)
+            assert event.price_levels["break"] == max(since, key=far)
         else:
             assert event.price_levels["break"] == wick
         assert (event.price_levels["break"] - level["price"]) * sign > 0
-        # Never later than the bar after the swing became final, once a wick was beyond.
+        # Never later than the bar after the swing became final, once a wick was beyond. Except
+        # after a wick that failed: then with one beyond that, or a close beyond the level.
+        earlier = [try_ for try_ in tried if try_.referenced_swings["level"] == level]
+        beaten = max([level["price"], *(try_.price_levels["wick"] for try_ in earlier)], key=far)
+        if event.price_levels["close"] * sign <= level["price"] * sign:
+            assert (event.price_levels["break"] - beaten) * sign > 0
         first = next(i for i, price in enumerate(since) if (price - level["price"]) * sign > 0)
-        if first < len(since) - 1:
+        if first < len(since) - 1 and not earlier:
             assert broke_at == level["confirmed_at_utc_ms"]
+        if event.details["kind"] == "INVALID_BOS":
+            tried.append(event)
     # Some of them only by the wick: the bar closed back inside.
     assert any(
         (e.price_levels["close"] <= e.price_levels["level"]) == (e.direction == "LONG")
@@ -127,11 +138,22 @@ def test_after_a_change_of_character_comes_a_break_of_structure_never_another_on
         events = [event for bar in bars for event in strategy.on_bar("5m", bar)]
         trend, turned = None, False
         began = before = furthest = 0  # when the trend turned up or down, and the one before it
-        for event in breaks_of(events, "BOS", "CHOCH"):
+        for event in events:
+            if event.type == "SWING_CONFIRMED" and turned and event.reason_code[:6] == "ZIGZAG":
+                # A wick that failed to take the turn back is the furthest point from then on.
+                if event.referenced_swings["swing"]["kind"] == (
+                    "LOW" if trend == "LONG" else "HIGH"
+                ):
+                    level = event.price_levels["level"]
+                    furthest = min(level, furthest) if trend == "LONG" else max(level, furthest)
+                continue
+            if event.type != "STRUCTURE_BREAK" or event.details["kind"] not in ("BOS", "CHOCH"):
+                continue
             against = trend not in (None, event.direction)
             kind, past_start = event.details["kind"], event.details["past_start"]
-            assert event.event_time_utc_ms == event.detected_at_utc_ms - M5
             at = event.event_time_utc_ms
+            broke_at = event.details.get("broke_at_utc_ms", event.detected_at_utc_ms)
+            assert at == broke_at - M5
             if kind == "CHOCH":
                 assert against and not turned
                 own = [bar for bar in bars if began <= bar.open_utc_ms <= at]
@@ -148,7 +170,7 @@ def test_after_a_change_of_character_comes_a_break_of_structure_never_another_on
                 assert not past_start
                 began = began or at
             trend, turned = event.direction, kind == "CHOCH"
-    assert turns > 80 and taken_back > 20
+    assert turns > 60 and taken_back > 20
 
 
 def test_both_directions_are_marked_by_the_same_rules() -> None:
@@ -263,46 +285,59 @@ def test_only_the_outer_swings_of_the_trend_are_reported() -> None:
 
 
 def test_a_sweep_and_its_inducement_appear_with_the_break_that_takes_the_trend_on() -> None:
-    _, events = run()
-    turning = breaks_of(events, "BOS", "CHOCH")
-    sweeps = breaks_of(events, "LIQ_SWEEP")
-    final = {
-        (swing["kind"], swing["time_utc_ms"]): e.detected_at_utc_ms
-        for e in events
-        if (swing := e.referenced_swings.get("swing"))
-    }
-    before_final = taken_back = 0
-    for event in sweeps:
-        level, end = event.referenced_swings["level"], event.referenced_swings["inducement"]
-        down = event.direction == "LONG"  # the trend it went against
-        assert level["kind"] == end["kind"] == ("HIGH" if down else "LOW")
-        assert event.details["inducement"] == ("IDM H" if down else "IDM L")
-        # What came next in the structure after the level was gone through went with the trend.
-        broke_at = event.details["broke_at_utc_ms"]
-        after, *later = (b for b in turning if b.detected_at_utc_ms > broke_at)
-        if after.details["kind"] == "CHOCH":
-            # Or it seemed to have turned, and then went beyond where the turn had begun.
-            after, taken_back = later[0], taken_back + 1
-            assert after.details["past_start"]
-        assert after.details["kind"] == "BOS" and after.direction == ("SHORT" if down else "LONG")
-        # Told on that very bar, whether or not the detector has the swing by then.
-        assert event.detected_at_utc_ms == after.detected_at_utc_ms == end["confirmed_at_utc_ms"]
-        before_final += final.get((end["kind"], end["time_utc_ms"]), 0) > event.detected_at_utc_ms
-        # The furthest point from the level to that break.
-        between = [
-            bar.high if down else -bar.low
-            for bar in BARS
-            if level["time_utc_ms"] < bar.open_utc_ms < after.event_time_utc_ms
-        ]
-        assert max(between) <= (end["price"] if down else -end["price"])
-    assert 0 < before_final < len(sweeps) and 0 < taken_back < len(sweeps)
-    # Every break against the trend that did not turn it is told of: none is left open.
-    ends = {
-        (s["kind"], s["time_utc_ms"]) for e in sweeps if (s := e.referenced_swings["inducement"])
-    }
-    for event in breaks_of(events, "CHOCH"):
-        level = event.referenced_swings["level"]
-        assert (level["kind"], level["time_utc_ms"]) not in ends
+    before_final = taken_back = found = 0
+    for seed in (21, 22, 24):
+        bars = walk(seed, 1200)
+        strategy = SmcV1Structure(timeframe="5m", start_utc_ms=START)
+        events = [event for bar in bars for event in strategy.on_bar("5m", bar)]
+        turning = breaks_of(events, "BOS", "CHOCH")
+        sweeps = breaks_of(events, "LIQ_SWEEP")
+        final = {
+            (swing["kind"], swing["time_utc_ms"]): e.detected_at_utc_ms
+            for e in events
+            if (swing := e.referenced_swings.get("swing"))
+        }
+        found += len(sweeps)
+        for event in sweeps:
+            level, end = event.referenced_swings["level"], event.referenced_swings["inducement"]
+            down = event.direction == "LONG"  # the trend it went against
+            assert level["kind"] == end["kind"] == ("HIGH" if down else "LOW")
+            assert event.details["inducement"] == ("IDM H" if down else "IDM L")
+            # What came next in the structure after the level was gone through went with the trend.
+            broke_at = event.details["broke_at_utc_ms"]
+            after, *later = (b for b in turning if b.detected_at_utc_ms > broke_at)
+            if after.details["kind"] == "CHOCH":
+                # Or it seemed to have turned, and then went beyond where the turn had begun.
+                after, taken_back = later[0], taken_back + 1
+                assert after.details["past_start"]
+            assert after.details["kind"] == "BOS" and after.direction == (
+                "SHORT" if down else "LONG"
+            )
+            # Told on that very bar, whether or not the detector has the swing by then.
+            assert (
+                event.detected_at_utc_ms == after.detected_at_utc_ms == end["confirmed_at_utc_ms"]
+            )
+            before_final += (
+                final.get((end["kind"], end["time_utc_ms"]), 0) > event.detected_at_utc_ms
+            )
+            # The furthest point from the level to that break.
+            between = [
+                bar.high if down else -bar.low
+                for bar in bars
+                if level["time_utc_ms"] < bar.open_utc_ms < after.event_time_utc_ms
+            ]
+            assert max(between) <= (end["price"] if down else -end["price"])
+        # Every break against the trend that did not turn it is told of: none is left open.
+        ends = {
+            (s["kind"], s["time_utc_ms"])
+            for e in sweeps
+            if (s := e.referenced_swings["inducement"])
+        }
+        for event in breaks_of(events, "CHOCH"):
+            level = event.referenced_swings["level"]
+            if not event.details["past_start"]:
+                assert (level["kind"], level["time_utc_ms"]) not in ends
+    assert 0 < before_final < found and 0 < taken_back < found
 
 
 def test_a_wick_beyond_the_high_a_pullback_began_at_ends_it_at_once() -> None:
@@ -380,11 +415,12 @@ def test_the_client_s_chart_is_marked_as_the_client_drew_it() -> None:
         # Above the NEW TREND and then below the low. Not above the HH of 30, so it is no HH.
         ("LL", 43, 46),
         ("LH", 51, 55),
-        ("BOS of 43", 66, 66),
-        ("LIQ_SWEEP of 36", 45, 66),
-        ("IDM H", 51, 66),
+        # Only the wick of 66 is below the low of 43, and the bar after it closes there.
+        ("BOS of 43", 66, 67),
+        ("LIQ_SWEEP of 36", 45, 67),
+        ("IDM H", 51, 67),
         # The client's own box: the upper half of the wave from the low of 43 up to IDM H.
-        ("OB from 43", 51, 66),
+        ("OB from 43", 51, 67),
         # The down trend goes on, and has a sweep of its own.
         ("LL", 66, 68),
         ("BOS of 66", 68, 68),

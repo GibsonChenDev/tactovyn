@@ -180,6 +180,8 @@ export interface StructureLevelExtendData {
   label: string
   labelSide: 'above' | 'below'
   faded: boolean
+  /** Not a break after all: grey, and with a cross where a break has its dot. */
+  failed?: boolean
 }
 
 export interface StructureZoneExtendData {
@@ -954,7 +956,9 @@ export function registerOverlays(): void {
       const [from, to] = coordinates
       if (!from || !to) return []
       const p = palette()
-      const color = withAlpha(p.accent, overlay.extendData.faded ? 0.4 : 0.95)
+      const { faded, failed } = overlay.extendData
+      const color = failed ? withAlpha(p.muted, 0.95) : withAlpha(p.accent, faded ? 0.4 : 0.95)
+      const cross = [-1, 1].map((slope) => ({ coordinates: [-3.5, 3.5].map((d) => ({ x: to.x + d, y: from.y + d * slope })) }))
       const figures: OverlayFigure[] = [
         {
           type: 'line',
@@ -962,15 +966,11 @@ export function registerOverlays(): void {
           styles: { style: 'dashed', dashedValue: [5, 3], size: 1, color },
           ignoreEvent: true,
         },
-        {
-          type: 'circle',
-          attrs: { x: to.x, y: from.y, r: 2 },
-          styles: { style: 'fill', color },
-          ignoreEvent: true,
-        },
+        failed
+          ? { type: 'line', attrs: cross, styles: { style: 'solid', size: 1.5, color }, ignoreEvent: true }
+          : { type: 'circle', attrs: { x: to.x, y: from.y, r: 2 }, styles: { style: 'fill', color }, ignoreEvent: true },
       ]
-      // The label runs along the line on the side the bars are not: under a broken low,
-      // over a broken high.
+      // The label runs along the line on the side the layer says there is room on.
       const below = overlay.extendData.labelSide === 'below'
       figures.push({
         type: 'text',

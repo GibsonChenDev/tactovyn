@@ -178,14 +178,14 @@ _STRATEGIES: tuple[StrategyDescriptor, ...] = (
         summary=(
             "在每個時間框架上各自用 ZigZag 找出波段高點與波段低點，"
             "標出 HH、HL、LH、LL（中間的小波段不標），"
-            "再標出 BOS（順著趨勢突破 HH 或跌破 LL）、CHoCH（趨勢翻轉），"
-            "以及 Liq Sweep 與 IDM（逆勢突破一次之後又順勢 BOS），影線穿過就算。"
+            "再標出 BOS（順著趨勢突破 HH 或跌破 LL）、INVALID BOS（影線穿過又跌回來）、"
+            "CHoCH（趨勢翻轉），以及 Liq Sweep 與 IDM（逆勢突破一次之後又順勢 BOS）。"
             "CHoCH 之前的反彈高點（或拉回低點）標 NEW TREND，"
             "每個 IDM 出現時框出訂單塊 OB。"
             "找點與突破的規則都改寫自開源程式，適用期貨、虛擬貨幣、貴金屬與外匯。"
             "這一版只描述結構，不產生訊號，也不會下單。"
         ),
-        rules_ref="docs/DECISIONS.md X131–X140, X160, X164, X165, X167, X169–X173 (v0.1.0)",
+        rules_ref="docs/DECISIONS.md X131–X140, X160, X164, X165, X167, X169–X174 (v0.1.0)",
         original_text=(
             "請先參考不同的開源程式碼，不要從頭到尾自己實作。",
             "在不同的框架可以標示 HH 以及 HL 以及 LH 和 LL，且用線連起來。",
@@ -228,14 +228,23 @@ _STRATEGIES: tuple[StrategyDescriptor, ...] = (
                 ),
             ),
             RuleSection(
-                "BOS、Liq Sweep、IDM 與 CHoCH",
+                "BOS、INVALID BOS、Liq Sweep、IDM 與 CHoCH",
                 (
                     "順著趨勢看的價位是這段趨勢走得最遠的點：上升趨勢的 HH，下降趨勢的 LL。",
                     "逆著趨勢看的價位是最近一個標出的低點（下降趨勢是高點）。",
                     "K 線的最高價高於那個高點是向上突破，最低價低於那個低點是向下突破。"
-                    "影線穿過就算，不需要收盤在外面；剛好碰到不算。",
+                    "影線穿過就算穿過，剛好碰到不算。順著趨勢的還要看收盤，見下面兩條。",
                     "高低點定案前就已經被穿過的，在定案的那一根 K 線標出。",
-                    "順著趨勢突破 HH（或跌破 LL）是 BOS；整段行情的第一次突破也是 BOS。",
+                    "順著趨勢突破 HH（或跌破 LL）是 BOS；整段行情的第一次突破也是 BOS。"
+                    "收盤就在 HH 上面的，那一根馬上標 BOS。",
+                    "只有影線穿過 HH、收盤沒有站上去的，先不標，看後面的 K 線先發生哪一個："
+                    "收盤站上 HH，或影線超過那根影線的最高點，就是 BOS；"
+                    "收跌的 K 線收盤跌回 HH 下面，就是 INVALID BOS。跌破 LL 鏡像。"
+                    "兩種都標在穿過的那一根。",
+                    "INVALID BOS 不算突破，趨勢沒有往前走，不會有 Liq Sweep、IDM 與 OB。"
+                    "之後收盤站上 HH，或影線超過前面失敗的那根影線，才再看一次；"
+                    "那根影線定案成新的 HH 之後，就改看新的 HH。"
+                    "還沒看出結果趨勢就先翻轉的，也標 INVALID BOS。",
                     "第一次和趨勢相反的突破先不標，趨勢不變；"
                     "這一波走到的高點定案時照常標 HH（低點標 LL）。",
                     "之後又順著原趨勢 BOS，就在 BOS 的那一根 K 線同時標出 Liq Sweep 與 IDM："
@@ -243,8 +252,8 @@ _STRATEGIES: tuple[StrategyDescriptor, ...] = (
                     "兩個 LL 之間最高的那根影線標 IDM H，取代它的 HH。"
                     "上升趨勢鏡像，兩個 HH 之間最低的影線標 IDM L。"
                     "不必等那個高低點定案：價格已經回到另一邊的新極值，它不會再變。",
-                    "這種情況下，影線一穿過這一波開始的那個 LL（或 HH）就算 BOS，"
-                    "那個 LL（或 HH）也在同一根 K 線定案，不等之後的 K 線。",
+                    "這種情況下，影線一穿過這一波開始的那個 LL（或 HH），"
+                    "那個 LL（或 HH）就在同一根 K 線定案，不等之後的 K 線。",
                     "沒有 BOS，反而穿過那個 HH（或 LL），就是 CHoCH，趨勢跟著翻轉，"
                     "不會有 Liq Sweep 與 IDM。",
                     "向下的 CHoCH 出現時，被跌破的 LL 和跌破它的 K 線之間最高的影線標 NEW TREND，"
@@ -252,8 +261,9 @@ _STRATEGIES: tuple[StrategyDescriptor, ...] = (
                     "先突破它、再跌破 LL，就在 BOS 的那一根標出 Liq Sweep 與 IDM H；"
                     "只突破它不算翻轉回去。",
                     "CHoCH 之後到第一個 BOS 之前，只看最前面的 HH（向上翻轉看最前面的 LL），"
-                    "中間不會再有第二個 CHoCH 與 NEW TREND。影線突破那個 HH，代表上漲沒有結束："
-                    "標 BOS，並把一開始被跌破的 HL 標 Liq Sweep，中間最低的影線標 IDM L。",
+                    "中間不會再有第二個 CHoCH 與 NEW TREND。突破那個 HH 成立 BOS，"
+                    "代表上漲沒有結束，並把一開始被跌破的 HL 標 Liq Sweep，"
+                    "中間最低的影線標 IDM L。",
                     "一段趨勢的起點是前一段趨勢走得最遠的影線。"
                     "已經有過 BOS 的趨勢，逆勢的影線穿過起點時，"
                     "整段走勢都被收回去了，不等第二次突破就是 CHoCH："
@@ -308,7 +318,11 @@ _STRATEGIES: tuple[StrategyDescriptor, ...] = (
             StrategyParameter("最小間距", f"{smc_v1_v0_1_0.BACKSTEP} 根 K 線", "此版本固定。"),
             StrategyParameter("反轉幅度", "1.5 倍 ATR", "此版本固定。"),
             StrategyParameter("ATR 長度", "14 根 K 線", "此版本固定，取真實波幅的簡單平均。"),
-            StrategyParameter("突破判定", "影線", "此版本固定，影線穿過就算，不必收盤突破。"),
+            StrategyParameter(
+                "突破判定",
+                "影線；BOS 看收盤",
+                "此版本固定。只有影線穿過的 BOS，等後面的 K 線確認。",
+            ),
             StrategyParameter(
                 "暖機 K 線",
                 f"最多 {smc_v1_v0_1_0.WARMUP_BARS} 根",

@@ -8,7 +8,7 @@ import { create } from 'zustand'
 import { useWorkspace } from '@/features/workspace/workspaceStore'
 import { readPref, savePref } from '@/shared/lib/prefs'
 
-export type MarkId = 'HH' | 'HL' | 'LH' | 'LL' | 'BOS' | 'LIQ_SWEEP' | 'IDM' | 'CHOCH' | 'NEW_TREND' | 'OB'
+export type MarkId = 'HH' | 'HL' | 'LH' | 'LL' | 'BOS' | 'INVALID_BOS' | 'LIQ_SWEEP' | 'IDM' | 'CHOCH' | 'NEW_TREND' | 'OB'
 export type MarkGroupId = 'swings' | 'breaks' | 'blocks'
 
 export interface MarkGroup {
@@ -34,6 +34,7 @@ export const MARK_GROUPS: MarkGroup[] = [
     label: 'BOS／CHoCH',
     marks: [
       { id: 'BOS', label: 'BOS' },
+      { id: 'INVALID_BOS', label: 'INVALID BOS' },
       { id: 'LIQ_SWEEP', label: 'Liq Sweep' },
       { id: 'IDM', label: 'IDM' },
       { id: 'CHOCH', label: 'CHoCH' },

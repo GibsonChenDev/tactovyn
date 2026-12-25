@@ -45,16 +45,16 @@ async function advance(page: Page, session: CreatedSession, unit: string, count:
 }
 
 /** The strategy overlays a chart is drawing, read from the chart itself: id to the data it was drawn with. */
-async function drawn(page: Page, chartId: 'anchor' | 'confirm'): Promise<Record<string, { label?: string; faded?: boolean }>> {
+async function drawn(page: Page, chartId: 'anchor' | 'confirm'): Promise<Record<string, { label?: string; faded?: boolean; failed?: boolean }>> {
   return page.evaluate((id) => {
     const charts = (
-      window as unknown as { __tactovynCharts: Map<string, { getOverlays: (f: { groupId: string }) => { id: string; extendData?: { label?: string; faded?: boolean } }[] }> }
+      window as unknown as { __tactovynCharts: Map<string, { getOverlays: (f: { groupId: string }) => { id: string; extendData?: { label?: string; faded?: boolean; failed?: boolean } }[] }> }
     ).__tactovynCharts
     return Object.fromEntries(
       charts
         .get(id)!
         .getOverlays({ groupId: 'structure' })
-        .map((overlay) => [overlay.id, { label: overlay.extendData?.label, faded: overlay.extendData?.faded }]),
+        .map((overlay) => [overlay.id, { label: overlay.extendData?.label, faded: overlay.extendData?.faded, failed: overlay.extendData?.failed }]),
     )
   }, chartId)
 }
@@ -94,6 +94,7 @@ async function shown(page: Page, chartId: 'anchor' | 'confirm') {
 type Served = Pick<ServerStrategy, 'events'>
 
 /** When the bar that went through a level closed; a sweep is known only later. */
+const KIND_LABEL: Record<string, string> = { CHOCH: 'CHoCH', BOS: 'BOS', INVALID_BOS: 'INVALID BOS', LIQ_SWEEP: 'Liq Sweep' }
 const brokeAt = (event: ServerEvent) => event.details.broke_at_utc_ms ?? event.detected_at_utc_ms
 
 const of = (served: Served, type: string, timeframe: string) =>
@@ -178,11 +179,13 @@ test('the chart draws final swings, their labels, CHoCH, BOS and liquidity sweep
   const breaks = breaksOf(served)
   const chochs = breaks.filter((event) => event.details.kind === 'CHOCH')
   const boses = breaks.filter((event) => event.details.kind === 'BOS')
+  const invalid = breaks.filter((event) => event.details.kind === 'INVALID_BOS')
   const sweeps = breaks.filter((event) => event.details.kind === 'LIQ_SWEEP')
   expect(chochs.length).toBeGreaterThan(0)
   expect(boses.length).toBeGreaterThan(0)
   expect(sweeps.length).toBeGreaterThan(0)
-  expect(chochs.length + boses.length + sweeps.length).toBe(breaks.length)
+  expect(invalid.length).toBeGreaterThan(0)
+  expect(chochs.length + boses.length + invalid.length + sweeps.length).toBe(breaks.length)
   // With the trend: a break of structure. Against it: a change of character, which turns it, and
   // after that the new trend goes on, or price goes beyond the end of the old one: that has gone on.
   expect(starts.map((event) => event.detected_at_utc_ms)).toEqual(chochs.map((event) => event.detected_at_utc_ms))
@@ -199,6 +202,13 @@ test('the chart draws final swings, their labels, CHoCH, BOS and liquidity sweep
       continue
     }
     expect(event.swings.inducement).toBeUndefined()
+    if (event.details.kind === 'INVALID_BOS') {
+      // Its bar closed back at the level or short of it, and a later one settled it. The trend stays.
+      const [close, level] = [Number(event.levels.close), Number(event.levels.level)]
+      expect(event.direction === 'LONG' ? close <= level : close >= level).toBe(true)
+      expect(event.detected_at_utc_ms).toBeGreaterThanOrEqual(brokeAt(event))
+      continue
+    }
     const against = trend !== null && trend !== event.direction
     expect(event.details.kind).toBe(against && !turned ? 'CHOCH' : 'BOS')
     if (event.details.kind === 'BOS') expect(event.details.past_start).toBe(against)
@@ -246,6 +256,7 @@ test('the chart draws final swings, their labels, CHoCH, BOS and liquidity sweep
   for (const event of chochs) expect(onChart[`level-${event.id}`]).toEqual({ label: 'CHoCH', faded: false })
   for (const event of sweeps) expect(onChart[`level-${event.id}`]).toEqual({ label: 'Liq Sweep', faded: false })
   for (const event of boses) expect(onChart[`level-${event.id}`]).toEqual({ label: 'BOS', faded: true })
+  for (const event of invalid) expect(onChart[`level-${event.id}`]).toEqual({ label: 'INVALID BOS', faded: false, failed: true })
   // An order block that ended stays, fainter.
   const over = new Set(blockEnds.map(zoneOf))
   expect(over.size).toBeGreaterThan(0)
@@ -253,13 +264,14 @@ test('the chart draws final swings, their labels, CHoCH, BOS and liquidity sweep
 
   await page.getByTestId('tab-signals').click()
   await expect(page.getByTestId('strategy-swing-count')).toHaveText(
-    `時間框架 15m · 已定案 ${swings.length} 個波段高低點 · CHoCH ${chochs.length} 次 · BOS ${boses.length} 次 · Liq Sweep ${sweeps.length} 次`,
+    `時間框架 15m · 已定案 ${swings.length} 個波段高低點 · CHoCH ${chochs.length} 次 · BOS ${boses.length} 次 · INVALID BOS ${invalid.length} 次 · Liq Sweep ${sweeps.length} 次`,
   )
   await expect(page.getByTestId('break-row')).toHaveCount(breaks.length)
   await expect(page.locator('[data-testid="break-row"][data-kind="CHoCH"]')).toHaveCount(chochs.length)
+  await expect(page.locator('[data-testid="break-row"][data-kind="INVALID BOS"]')).toHaveCount(invalid.length)
   await expect(page.locator('[data-testid="break-row"][data-kind="Liq Sweep"]')).toHaveCount(sweeps.length)
   const newest = [...breaks].sort((a, b) => brokeAt(a) - brokeAt(b)).at(-1)!
-  await expect(page.getByTestId('break-row').first()).toHaveAttribute('data-kind', { CHOCH: 'CHoCH', BOS: 'BOS', LIQ_SWEEP: 'Liq Sweep' }[String(newest.details.kind)]!)
+  await expect(page.getByTestId('break-row').first()).toHaveAttribute('data-kind', KIND_LABEL[String(newest.details.kind)]!)
   await expect(page.getByTestId('count-signals')).toHaveText('0')
   await expectNoPageOverflow(page)
   await zoom(normal)
@@ -301,7 +313,7 @@ test('every timeframe shows its own structure, and the list follows the chart be
     // The list starts with the newest and goes back to the first bar when asked to.
     await expect(status).toContainText(`時間框架 ${timeframe} · `)
     const newest = breaksOf(served, timeframe).sort((a, b) => brokeAt(a) - brokeAt(b)).at(-1)!
-    await expect(page.getByTestId('break-row').first()).toHaveAttribute('data-kind', { CHOCH: 'CHoCH', BOS: 'BOS', LIQ_SWEEP: 'Liq Sweep' }[String(newest.details.kind)]!)
+    await expect(page.getByTestId('break-row').first()).toHaveAttribute('data-kind', KIND_LABEL[String(newest.details.kind)]!)
     await expect(async () => {
       if (await older.isEnabled({ timeout: 200 }).catch(() => false)) await older.click()
       await expect(older).toHaveCount(0, { timeout: 200 })
@@ -411,7 +423,7 @@ test('marks are shown and hidden by group and one by one, during the replay, and
       for (const chart of charts.values()) chart.setBarSpace(1)
     })
   const SWINGS = ['HH', 'HL', 'LH', 'LL']
-  const BREAKS = ['BOS', 'CHoCH', 'IDM H', 'IDM L', 'Liq Sweep', 'NEW TREND']
+  const BREAKS = ['BOS', 'CHoCH', 'IDM H', 'IDM L', 'INVALID BOS', 'Liq Sweep', 'NEW TREND']
   await zoomOut()
   await expect.poll(() => names()).toEqual([...SWINGS, ...BREAKS, 'OB'].sort())
   const everything = await drawn(page, 'anchor')
@@ -447,7 +459,7 @@ test('marks are shown and hidden by group and one by one, during the replay, and
   await page.getByTestId('mark-BOS').click()
   await page.getByTestId('mark-HL').click()
   await page.getByTestId('mark-LH').click()
-  await expect.poll(() => names()).toEqual(['HH', 'LL', 'CHoCH', 'IDM H', 'IDM L', 'Liq Sweep', 'NEW TREND', 'OB'].sort())
+  await expect.poll(() => names()).toEqual(['HH', 'LL', 'CHoCH', 'IDM H', 'IDM L', 'INVALID BOS', 'Liq Sweep', 'NEW TREND', 'OB'].sort())
   await page.waitForTimeout(350)
   await page.screenshot({ path: `${ZIGZAG_SHOTS}/marks-menu-1440x900-dark.png` })
   // The list is a record of what happened: it keeps every row.
@@ -470,7 +482,7 @@ test('marks are shown and hidden by group and one by one, during the replay, and
   await zoomOut(again)
   await expect.poll(() => names(again)).toEqual(['HH', 'LL'])
   await again.getByTestId('marks-breaks').click()
-  await expect.poll(() => names(again)).toEqual(['HH', 'LL', 'CHoCH', 'IDM H', 'IDM L', 'Liq Sweep', 'NEW TREND'].sort())
+  await expect.poll(() => names(again)).toEqual(['HH', 'LL', 'CHoCH', 'IDM H', 'IDM L', 'INVALID BOS', 'Liq Sweep', 'NEW TREND'].sort())
   await again.context().close()
 })
 

@@ -11,16 +11,20 @@ open-source rules rather than rules of our own:
   Between a CHoCH down and the first BOS down after it, highs are named against the HH that
   the CHoCH ended instead (mirrored: lows against the LL).
 * ``structure.breaks``: a bar whose wick goes through the latest swing high or low is a
-  break. With the trend it is a break of structure (BOS). The first one against the trend
+  break. With the trend it can be a break of structure (BOS). The first one against the trend
   is not shown when it happens and turns nothing. If the trend then goes on (a BOS), it
   was a liquidity sweep, and the furthest wick of that move is the inducement, named IDM H
   or IDM L in place of its HH or LL; both appear on the bar of that BOS. Going beyond the
   swing that move ended at instead is the change of character (CHoCH). The sweep rule and
   counting wicks are the client's choices. A swing is final some bars after it formed; when
   a wick went through it in between, the break is reported on the bar that made the swing
-  final. The one exception: after a first break against the trend, a wick beyond the point
+  final. An exception: after a first break against the trend, a wick beyond the point
   where that move began makes the point final at once, so the BOS is not late. (Only of use
   when ``DEPTH`` is more than 1: with 1, the detector has already accepted the point.)
+* A bar that closes beyond the HH is a BOS at once. When only its wick is beyond, the bars after
+  it say what it was (the client's rule): a BOS once one closes above the HH or goes above the
+  wick, an INVALID BOS when a falling one closes back below the HH first. Nothing else changes
+  with an invalid one: no Liq Sweep, IDM or order block. Mirrored below the LL.
 * With a CHoCH, the furthest wick of the bounce before it is named NEW TREND (the client's
   rule). Until the new trend has its first BOS, that is the level against it. If price never
   went beyond it, that BOS names the furthest pullback before it as LH or HL.
@@ -98,6 +102,10 @@ OUTER_ONLY: Final = True
 NEW_TREND: Final = True
 #: A wick beyond the point where a whole trend began turns it without a second break.
 PAST_START: Final = True
+#: A bar that closes beyond the HH (LL) is a break of structure. With only its wick beyond, it is
+#: one once a later bar goes beyond that wick, and an invalid one when a falling (rising) bar
+#: closes back below (above) the HH (LL) first (the client's rule).
+WICK_TEST: Final = True
 #: History before the start that a backtest on a small timeframe still gets, so that charts
 #: of larger ones have structure from the first screen: 100 bars of 4H. On real data a run
 #: started later usually agreed with a longer one after about 50 bars.
@@ -154,6 +162,7 @@ class SmcV1Structure:
             outer_only=OUTER_ONLY,
             new_trend=NEW_TREND,
             past_start=PAST_START,
+            wick_test=WICK_TEST,
             state=self.state.breaks,
         )
         self._blocks = OrderBlockWatch(self.state.order_block)
@@ -219,36 +228,44 @@ class SmcV1Structure:
         """Nothing for an inner swing: it is not part of the structure. The last wave of a
         pullback can still begin at one."""
         self._blocks.on_swing(found.swing, self.state.zigzag.leg[:-1])
-        if not self._breaks.on_swing(found.swing, found.passed, found.passed_at_utc_ms, found.away):
+        breaks, swing = self._breaks, found.swing
+        known = breaks.watches(swing)  # a break made it a level, and told of it
+        start = breaks.took_over_from(swing.kind)
+        counts = breaks.on_swing(swing, found.passed, found.passed_at_utc_ms, found.away)
+        if known or not counts:
             return []
         return [
             self._swing_event(
-                found.swing,
-                "ZIGZAG_HIGH_FINAL" if found.swing.kind == "HIGH" else "ZIGZAG_LOW_FINAL",
+                swing,
+                "ZIGZAG_HIGH_FINAL" if swing.kind == "HIGH" else "ZIGZAG_LOW_FINAL",
                 {
                     "first_shown_at_utc_ms": found.first_shown_at_utc_ms,
                     "moves": found.moves,
                     "bars_to_final": found.bars_to_final,
                     "snapped": found.snapped,
                 },
+                start,
             )
         ]
 
     def _point_event(self, found: LevelPoint) -> StrategyEvent:
         """A swing that a break settled, without waiting for the detector. The detector's own
-        swing at that place, if any, is an inner one by then and not reported again. Rarely it
-        was reported before: a new low of the old trend can be the low the new one starts from.
-        So a NEW TREND point has an id of its own."""
+        swing at that place, if any, is not reported again. Rarely it was reported before: a new
+        low of the old trend can be the low the new one starts from. So a NEW TREND point has an
+        id of its own."""
+        start = self._breaks.took_over_from(found.swing.kind)
         if found.role == "PULLBACK":
-            return self._swing_event(found.swing, "PULLBACK_BEFORE_BOS", {})
-        event = self._swing_event(found.swing, "BOUNCE_BEFORE_CHOCH", {"name": "NEW TREND"})
+            return self._swing_event(found.swing, "PULLBACK_BEFORE_BOS", {}, start)
+        details = {"name": "NEW TREND"}
+        event = self._swing_event(found.swing, "BOUNCE_BEFORE_CHOCH", details, start)
         return replace(event, event_id=event.event_id.replace("SW-", "NT-", 1))
 
     def _swing_event(
-        self, swing: Swing, reason_code: str, details: dict[str, Any]
+        self, swing: Swing, reason_code: str, details: dict[str, Any], start: Swing | None
     ) -> StrategyEvent:
+        """``start``: what it is named against instead of the swing of its kind before."""
         previous = self._labels.latest(swing.time_utc_ms)
-        labelled: LabelledSwing = self._labels.add(swing, self._breaks.took_over_from(swing.kind))
+        labelled: LabelledSwing = self._labels.add(swing, start)
         swings = {"swing": swing.as_dict()}
         if previous is not None:
             swings["previous"] = previous.as_dict()
@@ -272,25 +289,37 @@ class SmcV1Structure:
 
     def _break_event(self, found: StructureBreak) -> StrategyEvent:
         level = found.level
-        prefix = {"CHOCH": "CH", "BOS": "BS", "LIQ_SWEEP": "LS"}[found.kind]
+        prefix = {"CHOCH": "CH", "BOS": "BS", "INVALID_BOS": "IB", "LIQ_SWEEP": "LS"}[found.kind]
+        event_id = f"{prefix}-{self.timeframe}-{level.kind[0]}-{level.time_utc_ms}"
+        details: dict[str, Any] = {}
+        prices = {"level": level.price, "break": found.price, "close": found.close}
+        if found.kind == "INVALID_BOS":
+            event_id += f"-{found.bar_open_utc_ms}"  # the same level can be tried again
+        if found.broke_at_utc_ms is not None:
+            details["broke_at_utc_ms"] = found.broke_at_utc_ms
+        if found.furthest is not None:
+            prices["wick"] = found.furthest
+        above = found.direction == "LONG"
+        reason = "WENT_ABOVE_SWING_HIGH" if above else "WENT_BELOW_SWING_LOW"
+        if found.kind == "INVALID_BOS":
+            reason = "FELL_BACK_BELOW_SWING_HIGH" if above else "ROSE_BACK_ABOVE_SWING_LOW"
         return StrategyEvent(
-            event_id=f"{prefix}-{self.timeframe}-{level.kind[0]}-{level.time_utc_ms}",
+            event_id=event_id,
             type="STRUCTURE_BREAK",
             timeframe=self.timeframe,
             event_time_utc_ms=found.bar_open_utc_ms,
             detected_at_utc_ms=found.known_at_utc_ms,
             direction=found.direction,
-            reason_code="WENT_ABOVE_SWING_HIGH"
-            if found.direction == "LONG"
-            else "WENT_BELOW_SWING_LOW",
+            reason_code=reason,
             referenced_swings={"level": level.as_dict()},
-            price_levels={"level": level.price, "break": found.price, "close": found.close},
+            price_levels=prices,
             details={
                 "warmup": found.known_at_utc_ms <= self.start_utc_ms,
                 "kind": found.kind,
                 "by": "WICK" if BREAK_BY_WICK else "CLOSE",
                 "passed_before_final": found.passed_before_known,
                 "past_start": found.past_start,
+                **details,
             },
         )
 

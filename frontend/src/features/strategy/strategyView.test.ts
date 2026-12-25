@@ -337,6 +337,30 @@ describe('swing labels and broken structure levels', () => {
     expect(broken(after).map((row) => [row.kind, row.atUtcMs])).toEqual([['Liq Sweep', 20 * H], ['BOS', 30 * H]])
   })
 
+  it('draws an invalid break of structure as one that did not happen, up to the bar with the wick', () => {
+    // Known at 24, when price had fallen back; the wick was at 21. Then a close above the level.
+    const parts = { type: 'STRUCTURE_BREAK' as const, direction: 'LONG' as const, swings: { level: firstHigh } }
+    const pierced = event({
+      ...parts,
+      id: 'IB-1H-H-6-20',
+      detected_at_utc_ms: 24 * H,
+      levels: { level: '1.09000', close: '1.08950', wick: '1.09050' },
+      details: { kind: 'INVALID_BOS', broke_at_utc_ms: 21 * H },
+    })
+    const goesOn = event({ ...parts, id: 'BS-1H-H-6', detected_at_utc_ms: 27 * H, levels: { level: '1.09000', close: '1.09100' }, details: { kind: 'BOS' } })
+    const both = state([...STRUCTURE.slice(0, 3), pierced, goesOn], single)
+    // Same level, so the two names are on either side of the line.
+    expect(drawn(both, '1H').levels.map((l) => [l.label, l.toTimestamp, l.labelSide, l.failed ?? false, l.faded])).toEqual([
+      ['INVALID BOS', 21 * H, 'below', true, false],
+      ['BOS', 27 * H, 'above', false, true],
+    ])
+    const only = buildStructureLayer(both, '1H', EVERYTHING, { marks: { groupsOff: [], hidden: ['INVALID_BOS'] } })
+    expect(only.levels.map((l) => l.label)).toEqual(['BOS'])
+    expect(broken(both).map((row) => [row.kind, row.atUtcMs, row.close])).toEqual([['INVALID BOS', 21 * H, '1.08950'], ['BOS', 27 * H, '1.09100']])
+    const below = event({ ...parts, id: 'IB-1H-L-9-20', direction: 'SHORT', detected_at_utc_ms: 24 * H, swings: { level: higherLow }, details: { kind: 'INVALID_BOS', broke_at_utc_ms: 21 * H } })
+    expect(drawn(state([below], single), '1H').levels.map((l) => l.labelSide)).toEqual(['above'])
+  })
+
   it('names the point a new trend starts from, once', () => {
     const bounce = swing('HIGH', 15 * H, '1.08900')
     const start = event({
