@@ -17,6 +17,8 @@ import { ReplayControls } from '@/features/replay/ReplayControls'
 import { useReplay, type Replay } from '@/features/replay/useReplay'
 import { AccountBar } from '@/features/trading/AccountBar'
 import { OrderTicket } from '@/features/trading/OrderTicket'
+import { anyMarkShown, useMarks } from '@/features/strategy/marks'
+import { MarkToggles } from '@/features/strategy/MarkToggles'
 import { useChartStructure } from '@/features/strategy/useChartStructure'
 import { useStrategyState } from '@/features/strategy/useStrategyState'
 import { buildTradeLayer, EMPTY_LAYER } from '@/features/trading/tradeLayer'
@@ -268,13 +270,18 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
     [showAccount, trading.data, draftLines, selectedTradeId, canCancelOrders],
   )
   const strategyState = useStrategyState(session.id)
-  const showStructure = useWorkspace((s) => s.structure)
+  // A strategy that only describes structure has marks to choose from; one that trades has a single switch.
+  const choosesMarks = isSingleTimeframe(config)
+  const markChoice = useMarks((s) => s.choice)
+  const marks = choosesMarks ? markChoice : undefined
+  const structureOn = useWorkspace((s) => s.structure)
+  const showStructure = marks ? anyMarkShown(marks) : structureOn
   // The stretch of time each chart shows, so its structure is drawn there and nowhere else.
   const [ranges, setRanges] = useState<ChartRanges>({ anchor: null, confirm: null })
   const onRangeChange = useCallback((chartId: ChartId, range: ChartRange | null) => setRanges((r) => ({ ...r, [chartId]: range })), [])
   const structureLayers = {
-    anchor: useChartStructure(session.id, strategyState.data, viewing.anchor, ranges.anchor, showStructure),
-    confirm: useChartStructure(session.id, strategyState.data, viewing.confirm, ranges.confirm, showStructure),
+    anchor: useChartStructure(session.id, strategyState.data, viewing.anchor, ranges.anchor, showStructure, marks),
+    confirm: useChartStructure(session.id, strategyState.data, viewing.confirm, ranges.confirm, showStructure, marks),
   }
   // Picking a price and drawing both use chart clicks; only one can be armed.
   useEffect(() => {
@@ -371,9 +378,13 @@ function Workspace({ session, instrument, dataset, strategies }: WorkspaceProps)
             十字線同步
           </ToggleChip>
         ) : null}
-        <ToggleChip pressed={showStructure} onPressedChange={() => toggle('structure')} color="var(--accent)" data-testid="toggle-structure">
-          策略結構
-        </ToggleChip>
+        {choosesMarks ? (
+          <MarkToggles />
+        ) : (
+          <ToggleChip pressed={structureOn} onPressedChange={() => toggle('structure')} color="var(--accent)" data-testid="toggle-structure">
+            策略結構
+          </ToggleChip>
+        )}
         {!dual ? (
           <Segmented
             label="顯示的圖表"

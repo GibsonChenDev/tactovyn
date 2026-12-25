@@ -357,6 +357,100 @@ test('a row from long ago brings its moment and its structure onto the charts', 
   await expectStructure(page, 'anchor', expected(await structure(page, session, '1m'), '1m'))
 })
 
+test('marks are shown and hidden by group and one by one, during the replay, and it is remembered', async ({ page, browser }) => {
+  const session = await createSession(page, { ...ZIGZAG, anchor_timeframe: '15m' })
+  await advance(page, session, '1D', 4)
+  await page.goto(`/sessions/${session.id}`)
+  await chartsReady(page)
+  await expect(page.getByTestId('toggle-structure')).toHaveCount(0)
+  /** The names on a chart, most of the structure being on screen. */
+  const names = async (on: Page = page, chartId: 'anchor' | 'confirm' = 'anchor') =>
+    [...new Set(Object.values(await drawn(on, chartId)).map((mark) => mark.label ?? '-'))].filter((name) => name !== '-').sort()
+  const zoomOut = (on: Page = page) =>
+    on.evaluate(() => {
+      const charts = (window as unknown as { __tactovynCharts: Map<string, { setBarSpace: (space: number) => void }> }).__tactovynCharts
+      for (const chart of charts.values()) chart.setBarSpace(1)
+    })
+  const SWINGS = ['HH', 'HL', 'LH', 'LL']
+  const BREAKS = ['BOS', 'CHoCH', 'IDM H', 'IDM L', 'Liq Sweep']
+  await zoomOut()
+  await expect.poll(() => names()).toEqual([...SWINGS, ...BREAKS].sort())
+  const everything = await drawn(page, 'anchor')
+
+  // One click per group, on both charts, while the replay is running.
+  await page.getByTestId('replay-play').click()
+  await page.getByTestId('marks-swings').click()
+  await expect(page.getByTestId('marks-swings')).toHaveAttribute('aria-pressed', 'false')
+  await expect.poll(() => names()).toEqual(BREAKS)
+  await expect.poll(() => names(page, 'confirm')).toEqual(BREAKS)
+  await page.getByTestId('marks-breaks').click()
+  await expect.poll(async () => Object.keys(await drawn(page, 'anchor'))).toEqual([])
+  await page.getByTestId('marks-swings').click()
+  // The points a sweep ended at keep their ordinary names.
+  await expect.poll(() => names()).toEqual(SWINGS)
+  await page.getByTestId('marks-breaks').click()
+  await expect.poll(() => names()).toEqual([...SWINGS, ...BREAKS].sort())
+  await page.getByTestId('replay-pause').click()
+  await zoomOut()
+  await expect.poll(async () => Object.keys(await drawn(page, 'anchor'))).toEqual(expect.arrayContaining(Object.keys(everything)))
+
+  // Single marks, from the menu.
+  await page.getByTestId('tab-signals').click()
+  const rows = await page.getByTestId('break-row').count()
+  await page.getByTestId('marks-menu').click()
+  await page.getByTestId('mark-BOS').click()
+  await page.getByTestId('mark-HL').click()
+  await page.getByTestId('mark-LH').click()
+  await expect.poll(() => names()).toEqual(['HH', 'LL', 'CHoCH', 'IDM H', 'IDM L', 'Liq Sweep'].sort())
+  await page.waitForTimeout(350)
+  await page.screenshot({ path: `${ZIGZAG_SHOTS}/marks-menu-1440x900-dark.png` })
+  // The list is a record of what happened: it keeps every row.
+  expect(await page.getByTestId('break-row').count()).toBe(rows)
+  await page.keyboard.press('Escape')
+  await page.getByTestId('marks-breaks').click()
+  await expect.poll(() => names()).toEqual(['HH', 'LL'])
+  await page.getByTestId('marks-menu').click()
+  await expect(page.getByTestId('mark-CHOCH')).toBeDisabled()
+  await expect(page.getByTestId('mark-HL')).toBeEnabled()
+  await page.keyboard.press('Escape')
+  await page.context().close()
+
+  // Closed and opened: the same choice, and the group comes back as it was.
+  const again = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage()
+  await again.goto(`/sessions/${session.id}`)
+  await chartsReady(again)
+  await zoomOut(again)
+  await expect.poll(() => names(again)).toEqual(['HH', 'LL'])
+  await again.getByTestId('marks-breaks').click()
+  await expect.poll(() => names(again)).toEqual(['HH', 'LL', 'CHoCH', 'IDM H', 'IDM L', 'Liq Sweep'].sort())
+  await again.context().close()
+})
+
+test('the switches fit on the toolbar of a small window', async ({ page }) => {
+  const session = await createSession(page, { ...ZIGZAG, anchor_timeframe: '15m' })
+  for (const [width, height] of [[1280, 720], [1024, 768]] as const) {
+    await page.setViewportSize({ width, height })
+    await page.goto(`/sessions/${session.id}`)
+    await chartsReady(page)
+    const ticket = (await page.getByTestId('toggle-ticket').boundingBox())!
+    expect(ticket.x + ticket.width).toBeLessThanOrEqual(width)
+    // Room for the menu only: it has the switches of the groups too.
+    await expect(page.getByTestId('marks-swings')).toBeHidden()
+    const menu = page.getByTestId('marks-menu')
+    const box = (await menu.boundingBox())!
+    expect(box.x + box.width).toBeLessThanOrEqual(ticket.x)
+    await menu.click()
+    await page.getByTestId('marks-panel-swings').click()
+    await expect(page.getByTestId('mark-HH')).toBeDisabled()
+    await expect(page.getByTestId('mark-BOS')).toBeEnabled()
+    await page.screenshot({ path: `${ZIGZAG_SHOTS}/marks-menu-${width}x${height}-dark.png` })
+    await page.getByTestId('marks-panel-swings').click()
+    await expect(page.getByTestId('mark-HH')).toBeEnabled()
+    await page.keyboard.press('Escape')
+    await expectNoPageOverflow(page)
+  }
+})
+
 test('an automatic run of it finishes without placing any order', async ({ page }) => {
   const session = await createSession(page, { ...ZIGZAG, mode: 'AUTO', anchor_timeframe: '15m' })
   await page.goto(`/sessions/${session.id}`)

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Timeframe } from '@/features/chart/timeframes'
 import type { StrategyEvent, StrategyState } from '@/shared/api/client'
 import { buildBreakRows } from './breakRows'
+import type { MarkChoice } from './marks'
 import { buildSetupRows, countSignals } from './setupRows'
 import { buildStructureLayer, type StructureSource, type TimeRange } from './structureLayer'
 import { isOnRequest, mergeStep } from './useStrategyState'
@@ -95,7 +96,7 @@ const EVENTS: StrategyEvent[] = [
 
 const EVERYTHING: TimeRange = { from: 0, to: null }
 const drawn = (from: StructureSource | undefined, timeframe: Timeframe, range = EVERYTHING) => buildStructureLayer(from, timeframe, range)
-const joined = (from: StructureSource | undefined, timeframe: Timeframe, range = EVERYTHING) => buildStructureLayer(from, timeframe, range, true)
+const joined = (from: StructureSource | undefined, timeframe: Timeframe, range = EVERYTHING) => buildStructureLayer(from, timeframe, range, { joinSwings: true })
 const broken = (from: StrategyState, timeframe = from.anchor_timeframe) => buildBreakRows(from.events, timeframe)
 
 describe('events left out of a long backtest', () => {
@@ -314,6 +315,24 @@ describe('swing labels and broken structure levels', () => {
     expect(later.swings.map((s) => [s.id, s.label]).slice(2)).toEqual([['swing-SW-1H-L-9', 'HL'], ['swing-SW-1H-L-22', 'IDM L']])
     // It belongs to its own timeframe.
     expect(drawn(state([...STRUCTURE.slice(0, 3), goesOn, sweep], single), '15m').swings).toEqual([])
+    // Switched off by the user: each kind by itself, and nothing else changes.
+    const marked = (from: StrategyState, choice: Partial<MarkChoice>) => {
+      const { swings, levels } = buildStructureLayer(from, '1H', EVERYTHING, { marks: { groupsOff: [], hidden: [], ...choice } })
+      return [...swings.map((s) => s.label ?? '-'), ...levels.map((l) => l.label)].join(' ')
+    }
+    expect(marked(after, {})).toBe('- - HL IDM L BOS Liq Sweep')
+    expect(marked(after, { hidden: ['HL'] })).toBe('- - IDM L BOS Liq Sweep')
+    expect(marked(after, { hidden: ['BOS'] })).toBe('- - HL IDM L Liq Sweep')
+    expect(marked(after, { hidden: ['LIQ_SWEEP'] })).toBe('- - HL IDM L BOS')
+    // Without IDM the point is an ordinary swing again, and follows the switch of that name.
+    expect(marked(after, { hidden: ['IDM'] })).toBe('- - HL LL BOS Liq Sweep')
+    expect(marked(after, { hidden: ['IDM', 'LL'] })).toBe('- - HL BOS Liq Sweep')
+    expect(marked(after, { hidden: ['LL'] })).toBe('- - HL IDM L BOS Liq Sweep')
+    expect(marked(after, { groupsOff: ['swings'] })).toBe('IDM L BOS Liq Sweep')
+    expect(marked(after, { hidden: ['HH', 'HL', 'LH', 'LL'] })).toBe('IDM L BOS Liq Sweep')
+    expect(marked(after, { groupsOff: ['breaks'] })).toBe('- - HL LL')
+    expect(marked(state([...STRUCTURE.slice(0, 3), goesOn, sweep], single), { hidden: ['IDM'] })).toBe('- - HL BOS Liq Sweep')
+    expect(marked(state(STRUCTURE, single), { hidden: ['CHOCH'] })).toBe('- - HL')
     // In the list it stands at the time it happened.
     expect(broken(after).map((row) => [row.kind, row.atUtcMs])).toEqual([['Liq Sweep', 20 * H], ['BOS', 30 * H]])
   })

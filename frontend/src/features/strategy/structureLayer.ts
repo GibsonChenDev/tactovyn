@@ -1,6 +1,7 @@
 /** What the charts draw for the strategy: confirmed swings, the legs between them, broken levels and signals. */
 import type { PendingSwing, StrategyEvent } from '@/shared/api/client'
 import type { Timeframe } from '@/features/chart/timeframes'
+import { ALL_MARKS, isGroupShown, isMarkShown, MARK_GROUPS, type MarkChoice } from './marks'
 
 export interface SwingMark {
   id: string
@@ -104,9 +105,21 @@ export function brokeAt(event: StrategyEvent): number {
  *
  * Only what touches `range` is returned, so a chart draws all of the structure in the stretch
  * it shows, old or new, and none of the thousands of marks a long backtest has elsewhere.
+ *
+ * `marks` says which kinds the user wants to see. With IDM hidden, the swing a sweep ended at
+ * goes by its ordinary name, as any other swing.
  */
-export function buildStructureLayer(state: StructureSource | undefined, viewing: Timeframe, range: TimeRange, joinSwings = JOIN_SWINGS): StructureLayer {
+export function buildStructureLayer(
+  state: StructureSource | undefined,
+  viewing: Timeframe,
+  range: TimeRange,
+  { joinSwings = JOIN_SWINGS, marks = ALL_MARKS }: { joinSwings?: boolean; marks?: MarkChoice } = {},
+): StructureLayer {
   if (!state) return EMPTY_STRUCTURE
+  const showInducements = isMarkShown(marks, 'IDM')
+  // The first swing of each kind has no name: it is there as long as any named one may be.
+  const showUnnamed = MARK_GROUPS.some((group) => group.id === 'swings' && isGroupShown(marks, group))
+  const showSwing = (label: unknown) => (typeof label === 'string' ? isMarkShown(marks, label) : showUnnamed)
   const swings: SwingMark[] = []
   const legs: SwingLeg[] = []
   const levels: LevelLine[] = []
@@ -125,7 +138,7 @@ export function buildStructureLayer(state: StructureSource | undefined, viewing:
   for (const event of state.events) {
     const point = event.timeframe === viewing ? event.swings.inducement : undefined
     const label = event.details.inducement
-    if (!point || typeof label !== 'string') continue
+    if (!showInducements || !point || typeof label !== 'string') continue
     inducements.set(pointKey(point.kind, point.time_utc_ms), {
       id: `inducement-${event.id}`,
       kind: point.kind,
@@ -166,15 +179,18 @@ export function buildStructureLayer(state: StructureSource | undefined, viewing:
       const swing = event.swings.swing
       if (swing) {
         const key = pointKey(swing.kind, swing.time_utc_ms)
-        const label = inducements.get(key)?.label ?? event.details.label
+        const inducement = inducements.get(key)?.label
+        const label = inducement ?? event.details.label
         inducements.delete(key)
-        swings.push({
-          id: `swing-${event.id}`,
-          kind: swing.kind,
-          timestamp: swing.time_utc_ms,
-          price: Number(swing.price),
-          ...(typeof label === 'string' ? { label } : {}),
-        })
+        if (inducement !== undefined || showSwing(label)) {
+          swings.push({
+            id: `swing-${event.id}`,
+            kind: swing.kind,
+            timestamp: swing.time_utc_ms,
+            price: Number(swing.price),
+            ...(typeof label === 'string' ? { label } : {}),
+          })
+        }
       }
       // A strategy whose swings alternate names the swing each one follows: together a leg.
       const previous = event.swings.previous
@@ -197,7 +213,7 @@ export function buildStructureLayer(state: StructureSource | undefined, viewing:
     } else if (event.type === 'STRUCTURE_BREAK') {
       // A level of the structure itself: from the swing that made it to the bar that closed through it.
       const broken = event.swings.level
-      if (broken && event.direction) {
+      if (broken && event.direction && isMarkShown(marks, event.details.kind)) {
         levels.push({
           id: `level-${event.id}`,
           fromTimestamp: broken.time_utc_ms,

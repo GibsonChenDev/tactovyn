@@ -917,7 +917,7 @@ Liq Sweep 與 IDM 全部和 BOS 同一根。每一個順勢的 BOS 都超過那�
 | --- | --- |
 | `uv run pytest`（後端全部）、`ruff check`、`ruff format --check`、`mypy app` | 通過 |
 | `npx vitest run`、`npx tsc -b`、`npx oxlint` | 通過 |
-| `npx playwright test`（全部規格檔） | 通過，118 項 |
+| `npx playwright test`（全部規格檔） | 通過，120 項（含下一節的 2 項） |
 | 往前多讀 2,000 根再開始算，和從頭算比（黃金、比特幣，1m 到 4H，4,238 個起點，每個比 300 根） | 完全相同 |
 | v0.1.12 存下的 733 個中途狀態用新規則繼續（黃金 30m） | 都能繼續。其中 186 個在 20 根之後的 300 根內和重新計算仍有不同：舊狀態沒有存已被 LH 取代的 HH，無法補回 |
 
@@ -925,3 +925,21 @@ Liq Sweep 與 IDM 全部和 BOS 同一根。每一個順勢的 BOS 都超過那�
 
 1. 大盤整時會長時間沒有新的 BOS 或 CHoCH（上表最後一欄），這段期間只有波段點的標示。
 2. 以前建立的回測，自己時間框架上已經列出的事件不改寫；要看新的標示請重新建立。其他時間框架用新規則。
+
+## SMC_v1：標示的開關（2026-12-25）
+
+決策：X166。程式：`frontend/src/features/strategy/marks.ts`、`MarkToggles.tsx`、`structureLayer.ts`。只有前端，後端沒有改。
+
+`e2e/13-smc-v1.spec.ts` 從圖表物件讀出實際畫出的標示，逐一確認：
+
+| 情況 | 結果 |
+| --- | --- |
+| 回放進行中關掉「HH／LL」 | 兩張圖都只剩 BOS、CHoCH、Liq Sweep、IDM H、IDM L |
+| 再關掉「BOS／CHoCH」 | 圖上沒有任何標示 |
+| 只開「HH／LL」 | 只有 HH、HL、LH、LL，原本標 IDM 的點改用波段點的名稱 |
+| 兩組都打開 | 原本的標示全部回來 |
+| 在選單單獨關掉 BOS、HL、LH | 只少這三種；下方清單的列數不變 |
+| 關閉視窗再開 | 選擇還在；打開整組時回到原本單獨選的樣子 |
+| 視窗 1280x720、1024x768 | 工具列沒有超出畫面，只留「標示」選單，裡面可以開關整組 |
+
+![選單](screenshots/smc_v1/marks-menu-1440x900-dark.png)
