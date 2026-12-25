@@ -42,7 +42,8 @@ A third, ``past_extreme``, is the client's choice too: a break of structure goes
 furthest swing of the trend (the HH of an up trend, the LL of a down trend), not just the
 latest one. A lower high inside an up trend does not replace the high above it as the level
 watched, and price going above that lower high says nothing. Once a level is broken, the
-next swing of its side takes its place. When the trend turns, the latest swing of the old
+next swing beyond it takes its place; one from before the break that becomes final only
+after it does not. When the trend turns, the latest swing of the old
 trend's side is the level again, as the first one a move against the new trend meets.
 """
 
@@ -260,8 +261,8 @@ class BreakWatch:
         if not self.past_extreme or not self._with_trend(swing.kind):
             return False
         up = swing.kind == "HIGH"
-        level, used = (state.high, state.high_broken) if up else (state.low, state.low_broken)
-        return level is not None and not used and not _beyond(swing, level)
+        level = state.high if up else state.low
+        return level is not None and not _beyond(swing, level)
 
     def waits_for(self, kind: SwingKind, bar: Bar) -> bool:
         """Whether a first break against the trend is open and has not ended at a swing yet,
@@ -361,6 +362,12 @@ class BreakWatch:
                 state.low, state.low_broken = state.inner, state.inner_broken
             else:
                 state.high, state.high_broken = state.inner, state.inner_broken
+        if self.past_extreme:
+            # What was broken is what the next swing of this side has to be beyond.
+            if up:
+                state.high = level
+            else:
+                state.low = level
         state.inner, state.inner_broken = None, False
         state.trend, state.against = trend, None
         return broken

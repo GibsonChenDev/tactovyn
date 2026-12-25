@@ -109,26 +109,25 @@ def test_the_trend_turns_only_by_a_change_of_character() -> None:
 
 
 def test_a_break_of_structure_goes_beyond_every_swing_of_the_trend() -> None:
-    _, events = run()
-    trend, furthest, checked = None, None, 0
-    for event in events:
-        if event.type == "SWING_CONFIRMED":
-            swing = event.referenced_swings["swing"]
-            side = {"HIGH": "LONG", "LOW": "SHORT"}[swing["kind"]]
-            if side == trend:
-                sign = 1 if side == "LONG" else -1
-                prices = [swing["price"], *([] if furthest is None else [furthest])]
-                furthest = max(prices, key=lambda price: price * sign)
-        elif event.details["kind"] == "BOS":
-            if event.direction == trend and furthest is not None:
-                sign = 1 if trend == "LONG" else -1
-                assert (event.price_levels["break"] - furthest) * sign > 0
-                assert event.price_levels["level"] == furthest
-                checked += 1
-            trend = event.direction
-        elif event.details["kind"] == "CHOCH":
-            trend, furthest = event.direction, None
-    assert checked > 5
+    checked = 0
+    for seed in (21, 22, 23, 24):
+        strategy = SmcV1Structure(timeframe="5m", start_utc_ms=START)
+        trend, furthest = None, None
+        for event in (event for bar in walk(seed, 1200) for event in strategy.on_bar("5m", bar)):
+            sign = 1 if trend == "LONG" else -1
+            level = event.price_levels["level"]
+            if event.type == "SWING_CONFIRMED":
+                kind = event.referenced_swings["swing"]["kind"]
+                if (kind == "HIGH") == (trend == "LONG") and trend is not None:
+                    assert furthest is not None
+                    furthest = max(level, furthest, key=lambda price: price * sign)
+            elif event.details["kind"] in ("BOS", "CHOCH"):
+                if event.details["kind"] == "BOS" and trend is not None:
+                    assert level == furthest
+                    assert (event.price_levels["break"] - level) * sign > 0
+                    checked += 1
+                trend, furthest = event.direction, level
+    assert checked > 50
 
 
 def test_a_sweep_and_its_inducement_appear_with_the_break_that_takes_the_trend_on() -> None:

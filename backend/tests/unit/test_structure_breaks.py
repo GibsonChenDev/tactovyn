@@ -416,3 +416,23 @@ def test_it_does_not_wait_for_a_point_inside_an_unbroken_extreme() -> None:
     assert watch.waits_for("HIGH", bar(24, 125))  # the HH above 130 is not final yet
     watch.on_swing(high(150, 10))
     assert not watch.waits_for("HIGH", bar(24, 125))
+
+
+def test_a_high_from_before_the_break_that_is_final_only_after_it_is_no_new_level() -> None:
+    watch = up_with_a_lower_high()
+    assert kinds(watch, bar(42, 151)) == [("BOS", "LONG")]
+    # A high of 145 formed at 38, below the HH of 150 that has just been broken.
+    watch.on_swing(high(145, 38), passed=151, passed_at=42)
+    assert kinds(watch, bar(43, 149)) == []
+    watch.on_swing(high(155, 44))
+    assert kinds(watch, bar(50, 156)) == [("BOS", "LONG")]
+
+
+def test_after_a_turn_the_next_break_of_structure_is_beyond_the_one_that_turned_it() -> None:
+    watch = up_with_a_lower_high()
+    watch.on_swing(low(112, 34))
+    assert kinds(watch, bar(40, 109)) == [("CHOCH", "SHORT")]  # below the low of 110
+    watch.on_swing(low(111, 38), passed=109, passed_at=40)
+    assert kinds(watch, bar(42, 111)) == []
+    watch.on_swing(low(105, 44))
+    assert kinds(watch, bar(50, 104)) == [("BOS", "SHORT")]
