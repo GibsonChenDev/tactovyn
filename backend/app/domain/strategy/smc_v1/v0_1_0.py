@@ -5,7 +5,9 @@ open-source rules rather than rules of our own:
   spacing 3, reversal of 1.5 average true ranges). Only final swings are reported.
 * ``structure.labels``: HH / LH / HL / LL against the previous swing of the same kind.
 * ``structure.breaks``: a bar whose wick goes through the latest swing high or low is a
-  break. With the trend it is a break of structure (BOS). The first one against the trend
+  break. With the trend, beyond the furthest swing of the trend (the HH of an up trend, the
+  LL of a down trend, never a LH or HL inside it), it is a break of structure (BOS). The
+  first one against the trend
   is not shown when it happens and turns nothing. If the trend then goes on (a BOS), it
   was a liquidity sweep, and the furthest wick of that move is the inducement, named IDM H
   or IDM L in place of its HH or LL; both appear on the bar of that BOS. Going beyond the
@@ -64,6 +66,9 @@ BREAK_BY_WICK: Final = True
 #: The first break against the trend does not turn it, only one beyond the swing that move
 #: ended at. When the trend goes on instead, it was a liquidity sweep (the client's rule).
 SWEEP_FIRST: Final = True
+#: A break of structure goes beyond the HH (or LL), not just the latest swing (the client's
+#: rule).
+PAST_EXTREME: Final = True
 #: History before the start that a backtest on a small timeframe still gets, so that charts
 #: of larger ones have structure from the first screen: 100 bars of 4H. On real data a run
 #: started later usually agreed with a longer one after about 50 bars.
@@ -109,7 +114,10 @@ class SmcV1Structure:
         )
         self._labels = SwingLabeler(self.state.labels)
         self._breaks = BreakWatch(
-            wicks=BREAK_BY_WICK, sweep_first=SWEEP_FIRST, state=self.state.breaks
+            wicks=BREAK_BY_WICK,
+            sweep_first=SWEEP_FIRST,
+            past_extreme=PAST_EXTREME,
+            state=self.state.breaks,
         )
 
     @classmethod

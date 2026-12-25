@@ -108,6 +108,29 @@ def test_the_trend_turns_only_by_a_change_of_character() -> None:
         trend = event.direction
 
 
+def test_a_break_of_structure_goes_beyond_every_swing_of_the_trend() -> None:
+    _, events = run()
+    trend, furthest, checked = None, None, 0
+    for event in events:
+        if event.type == "SWING_CONFIRMED":
+            swing = event.referenced_swings["swing"]
+            side = {"HIGH": "LONG", "LOW": "SHORT"}[swing["kind"]]
+            if side == trend:
+                sign = 1 if side == "LONG" else -1
+                prices = [swing["price"], *([] if furthest is None else [furthest])]
+                furthest = max(prices, key=lambda price: price * sign)
+        elif event.details["kind"] == "BOS":
+            if event.direction == trend and furthest is not None:
+                sign = 1 if trend == "LONG" else -1
+                assert (event.price_levels["break"] - furthest) * sign > 0
+                assert event.price_levels["level"] == furthest
+                checked += 1
+            trend = event.direction
+        elif event.details["kind"] == "CHOCH":
+            trend, furthest = event.direction, None
+    assert checked > 5
+
+
 def test_a_sweep_and_its_inducement_appear_with_the_break_that_takes_the_trend_on() -> None:
     _, events = run()
     turning = breaks_of(events, "BOS", "CHOCH")

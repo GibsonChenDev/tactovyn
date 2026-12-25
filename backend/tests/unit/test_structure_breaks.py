@@ -346,3 +346,73 @@ def test_a_sweep_an_older_version_still_waited_with_is_told_with_the_next_bar() 
     assert "unfinished" not in again.state.to_json()
     again.on_bar(bar(51, 120))
     assert again.swept() == []
+
+
+# ------------------------------------------- a break of structure beyond the extreme
+
+
+def up_with_a_lower_high() -> BreakWatch:
+    """An up trend with its HH of 150 unbroken, a sweep of the low of 120, and a LH of 140."""
+    watch = BreakWatch(wicks=True, sweep_first=True, past_extreme=True)
+    watch.on_swing(high(130, 0))
+    assert kinds(watch, bar(5, 131)) == [("BOS", "LONG")]
+    watch.on_swing(low(120, 8))
+    watch.on_swing(high(150, 10))  # the level of 130 is broken: this one takes its place
+    assert kinds(watch, bar(20, 118)) == [] and watch.state.against is not None
+    watch.on_swing(low(110, 24))
+    watch.on_swing(high(140, 30))
+    return watch
+
+
+def test_above_a_lower_high_is_no_break_of_structure_only_above_the_higher_high() -> None:
+    watch = up_with_a_lower_high()
+    assert kinds(watch, bar(40, 141)) == [] and watch.swept() == []
+    assert kinds(watch, bar(41, 150)) == []  # exactly on the HH
+    (found,) = watch.on_bar(bar(42, 151))
+    assert (found.kind, found.direction, found.level) == ("BOS", "LONG", high(150, 10))
+    (sweep,) = watch.swept()
+    assert (sweep.crossing.level, sweep.inducement.price) == (low(120, 8), 118)
+
+
+def test_a_lower_high_that_was_passed_before_it_was_final_says_nothing_either() -> None:
+    watch = up_with_a_lower_high()
+    watch.on_swing(high(142, 36), passed=145, passed_at=38)
+    assert kinds(watch, bar(40, 141)) == [] and watch.state.high == high(150, 10)
+
+
+def test_once_the_trend_turns_its_latest_high_is_the_first_level_against_it() -> None:
+    watch = up_with_a_lower_high()
+    assert kinds(watch, bar(40, 109)) == [("CHOCH", "SHORT")]
+    assert watch.state.high == high(140, 30) and watch.state.inner is None
+    watch.on_swing(low(105, 42))
+    # Above that high, not the HH: the first break against the new trend.
+    assert kinds(watch, bar(50, 141)) == [] and watch.state.against is not None
+    assert kinds(watch, bar(60, 104)) == [("BOS", "SHORT")]
+    (sweep,) = watch.swept()
+    assert sweep.crossing.level == high(140, 30)
+
+
+def test_a_lower_high_already_gone_above_is_not_a_level_again_when_the_trend_turns() -> None:
+    watch = up_with_a_lower_high()
+    watch.on_bar(bar(40, 141))
+    assert kinds(watch, bar(44, 109)) == [("CHOCH", "SHORT")]
+    assert kinds(watch, bar(50, 141)) == [] and watch.state.against is None
+
+
+def test_the_lower_high_kept_aside_round_trips() -> None:
+    watch = up_with_a_lower_high()
+    watch.on_bar(bar(40, 141))
+    saved = json.loads(json.dumps(watch.state.to_json()))
+    assert saved["inner"] and saved["inner_broken"]
+    assert BreakWatchState.from_json(saved) == watch.state
+
+
+def test_it_does_not_wait_for_a_point_inside_an_unbroken_extreme() -> None:
+    watch = BreakWatch(wicks=True, sweep_first=True, past_extreme=True)
+    watch.on_swing(high(130, 0))
+    watch.on_bar(bar(5, 131))
+    watch.on_swing(low(120, 8))
+    watch.on_bar(bar(20, 118))
+    assert watch.waits_for("HIGH", bar(24, 125))  # the HH above 130 is not final yet
+    watch.on_swing(high(150, 10))
+    assert not watch.waits_for("HIGH", bar(24, 125))

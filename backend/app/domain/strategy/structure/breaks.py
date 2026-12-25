@@ -37,6 +37,13 @@ trend is not believed.
   of character, and there was no sweep. Other, inner swings against the trend gone through
   in the meantime are not reported.
 * A break of structure starts this over.
+
+A third, ``past_extreme``, is the client's choice too: a break of structure goes beyond the
+furthest swing of the trend (the HH of an up trend, the LL of a down trend), not just the
+latest one. A lower high inside an up trend does not replace the high above it as the level
+watched, and price going above that lower high says nothing. Once a level is broken, the
+next swing of its side takes its place. When the trend turns, the latest swing of the old
+trend's side is the level again, as the first one a move against the new trend meets.
 """
 
 from __future__ import annotations
@@ -161,6 +168,10 @@ class BreakWatchState:
     #: Only in a state saved by an older version: the trend has gone on after this one, and
     #: it has not been told of. The next bar tells of it.
     untold: OpenSweep | None = None
+    #: With ``past_extreme`` only: the latest swing on the trend's side, when it did not
+    #: reach the watched level and so did not replace it.
+    inner: Swing | None = None
+    inner_broken: bool = False
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -170,6 +181,8 @@ class BreakWatchState:
             "low": self.low.as_dict() if self.low else None,
             "low_broken": self.low_broken,
             "against": self.against.to_json() if self.against else None,
+            "inner": self.inner.as_dict() if self.inner else None,
+            "inner_broken": self.inner_broken,
         }
 
     @classmethod
@@ -185,6 +198,8 @@ class BreakWatchState:
             low_broken=data["low_broken"],
             against=OpenSweep.from_json(against, seen) if against else None,
             untold=OpenSweep.from_json(untold, seen) if untold else None,
+            inner=Swing(**data["inner"]) if data.get("inner") else None,
+            inner_broken=data.get("inner_broken", False),
         )
 
 
@@ -202,10 +217,12 @@ class BreakWatch:
         *,
         wicks: bool = False,
         sweep_first: bool = False,
+        past_extreme: bool = False,
         state: BreakWatchState | None = None,
     ) -> None:
         self.wicks = wicks
         self.sweep_first = sweep_first
+        self.past_extreme = past_extreme
         self.state = state or BreakWatchState()
         # Between ``on_swing`` and the ``on_bar`` of the same bar only: not saved.
         self._passed: dict[str, tuple[int, int | None]] = {}
@@ -214,10 +231,16 @@ class BreakWatch:
     def on_swing(
         self, swing: Swing, passed: int | None = None, passed_at: int | None = None
     ) -> None:
-        """A newly known swing becomes the watched level of its side. ``passed`` is the
+        """A newly known swing becomes the watched level of its side, except one that
+        ``past_extreme`` keeps from replacing a level further out. ``passed`` is the
         furthest wick beyond it since it formed, if any, and ``passed_at`` the open time of
         the bar with that wick; it counts only with ``wicks``."""
         state = self.state
+        if self._is_inner(swing):
+            state.inner, state.inner_broken = swing, passed is not None and self.wicks
+            return
+        if self._with_trend(swing.kind):
+            state.inner, state.inner_broken = None, False
         if swing.kind == "HIGH":
             state.high, state.high_broken = swing, False
         else:
@@ -228,15 +251,32 @@ class BreakWatch:
         if state.against and state.against.ends_at(swing):
             state.against.end = swing
 
+    def _with_trend(self, kind: SwingKind) -> bool:
+        return self.state.trend == ("UP" if kind == "HIGH" else "DOWN")
+
+    def _is_inner(self, swing: Swing) -> bool:
+        """Whether the swing leaves a level further out on the trend's side in place."""
+        state = self.state
+        if not self.past_extreme or not self._with_trend(swing.kind):
+            return False
+        up = swing.kind == "HIGH"
+        level, used = (state.high, state.high_broken) if up else (state.low, state.low_broken)
+        return level is not None and not used and not _beyond(swing, level)
+
     def waits_for(self, kind: SwingKind, bar: Bar) -> bool:
         """Whether a first break against the trend is open and has not ended at a swing yet,
         and a point of this kind is where that move began: price beyond the point says that
         the trend has gone on. Not when the bar breaks the watched level of that side
-        anyway, which says the same."""
+        anyway, which says the same. With ``past_extreme`` an unbroken level of that side is
+        further out than the point, and only the level counts."""
         state = self.state
         if state.against is None or state.against.end is not None:
             return False
         up = state.trend == "UP"
+        if self.past_extreme:
+            level, used = (state.high, state.high_broken) if up else (state.low, state.low_broken)
+            if level is not None and not used:
+                return False
         return kind == ("HIGH" if up else "LOW") and not self._goes_on(bar, up)
 
     def swept(self) -> list[LiquiditySweep]:
@@ -275,6 +315,8 @@ class BreakWatch:
             return None
         used = state.high_broken if up else state.low_broken
         reached = (bar.high if up else bar.low) if self.wicks else bar.close
+        if state.inner is not None and self._with_trend(level.kind):
+            state.inner_broken |= (reached - state.inner.price) * sign > 0
         price, earlier = reached, False
         if (reached - level.price) * sign <= 0 and level.kind in self._passed:
             price, earlier = self._passed[level.kind][0], True
@@ -313,6 +355,13 @@ class BreakWatch:
             return None
         if kind == "BOS" and against is not None:
             self._report(against.swept(bar.close_utc_ms))
+        if kind == "CHOCH" and state.inner is not None:
+            # The old trend's side is now the one against the trend: its latest swing counts.
+            if up:
+                state.low, state.low_broken = state.inner, state.inner_broken
+            else:
+                state.high, state.high_broken = state.inner, state.inner_broken
+        state.inner, state.inner_broken = None, False
         state.trend, state.against = trend, None
         return broken
 
