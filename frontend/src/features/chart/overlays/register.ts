@@ -182,6 +182,13 @@ export interface StructureLevelExtendData {
   faded: boolean
 }
 
+export interface StructureZoneExtendData {
+  label: string
+  faded: boolean
+  /** It has not ended: it runs on past the latest bar. */
+  open: boolean
+}
+
 export interface SignalExtendData {
   direction: 'LONG' | 'SHORT'
   text: string
@@ -971,6 +978,52 @@ export function registerOverlays(): void {
         styles: { ...labelStyle(color), size: 10, backgroundColor: withAlpha(p.bg, 0.72), paddingLeft: 3, paddingRight: 3, paddingTop: 1, paddingBottom: 1, borderRadius: 3 },
         ignoreEvent: true,
       })
+      return figures
+    },
+  })
+
+  // A stretch of prices the strategy marks, from the wave it belongs to up to the bar that
+  // ended it. While it stands it runs on to the right edge, where price can come back to it.
+  registerOverlay<StructureZoneExtendData>({
+    name: OVERLAY.structureZone,
+    totalStep: 3,
+    lock: true,
+    needDefaultPointFigure: false,
+    needDefaultXAxisFigure: false,
+    needDefaultYAxisFigure: false,
+    createPointFigures: ({ coordinates, bounding, overlay }) => {
+      const [from, to] = coordinates
+      if (!from || !to) return []
+      const p = palette()
+      const { label, faded, open } = overlay.extendData
+      const right = open ? Math.max(bounding.width, to.x) : to.x
+      const width = Math.max(right - from.x, 2)
+      const top = Math.min(from.y, to.y)
+      const height = Math.abs(to.y - from.y)
+      const figures: OverlayFigure[] = [
+        {
+          type: 'rect',
+          attrs: { x: from.x, y: top, width, height },
+          styles: {
+            style: 'stroke_fill',
+            color: withAlpha(p.accent, faded ? 0.05 : 0.13),
+            borderColor: withAlpha(p.accent, faded ? 0.25 : 0.6),
+            borderSize: 1,
+          },
+          ignoreEvent: true,
+        },
+      ]
+      // In the middle of what can be seen of it, so the name is there wherever the chart stands.
+      const left = Math.max(from.x, 0)
+      const shown = Math.min(right, bounding.width) - left
+      if (shown >= 28 && height >= 14) {
+        figures.push({
+          type: 'text',
+          attrs: { x: left + shown / 2, y: top + height / 2, text: label, align: 'center', baseline: 'middle' },
+          styles: { ...labelStyle(withAlpha(p.accent, faded ? 0.5 : 0.95)), size: 11, weight: 600 },
+          ignoreEvent: true,
+        })
+      }
       return figures
     },
   })

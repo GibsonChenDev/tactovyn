@@ -19,6 +19,10 @@ EventType = Literal[
     # A close through a level of the structure itself, outside any setup. What kind of
     # break it is (e.g. a change of character) is in ``details["kind"]``.
     "STRUCTURE_BREAK",
+    # A price zone the strategy marks, from the bar that made it known, and the end of it.
+    # The second names the same zone in full, so it can be read without the first.
+    "ORDER_BLOCK",
+    "ORDER_BLOCK_ENDED",
 ]
 
 

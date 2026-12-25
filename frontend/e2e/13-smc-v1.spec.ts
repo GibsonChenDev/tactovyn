@@ -19,8 +19,10 @@ interface ServerEvent {
   timeframe: string
   detected_at_utc_ms: number
   direction: 'LONG' | 'SHORT' | null
-  swings: { swing?: Swing; previous?: Swing; level?: Swing; inducement?: Swing }
-  details: { label?: string | null; name?: string; kind?: string; past_start?: boolean; inducement?: string; broke_at_utc_ms?: number }
+  swings: { swing?: Swing; previous?: Swing; level?: Swing; inducement?: Swing; start?: Swing }
+  levels: Record<string, string>
+  reason_code: string
+  details: { began_at_utc_ms?: number; label?: string | null; name?: string; kind?: string; past_start?: boolean; inducement?: string; broke_at_utc_ms?: number }
 }
 interface ServerStrategy {
   cursor_utc_ms: number
@@ -98,9 +100,13 @@ const of = (served: Served, type: string, timeframe: string) =>
   served.events.filter((event) => event.type === type && event.timeframe === timeframe)
 const swingsOf = (served: Served, timeframe = '15m') => of(served, 'SWING_CONFIRMED', timeframe)
 const breaksOf = (served: Served, timeframe = '15m') => of(served, 'STRUCTURE_BREAK', timeframe)
+const blocksOf = (served: Served, timeframe = '15m') => of(served, 'ORDER_BLOCK', timeframe)
+const blockEndsOf = (served: Served, timeframe = '15m') => of(served, 'ORDER_BLOCK_ENDED', timeframe)
+/** What a block is called on the chart. */
+const zoneOf = (event: ServerEvent) => `zone-${event.timeframe}-${event.swings.inducement!.kind}-${event.details.began_at_utc_ms ?? event.detected_at_utc_ms}`
 
 /** What the chart may draw: a ring per final swing, one where a sweep ended if the swing
- * there is not final yet, and a level line per break. The swings are not joined with lines
+ * there is not final yet, a level line per break, and a box per order block. The swings are not joined with lines
  * (`JOIN_SWINGS` in structureLayer.ts). */
 function expected(served: Served, timeframe: string): Marks {
   const marks: Marks = {}
@@ -117,6 +123,8 @@ function expected(served: Served, timeframe: string): Marks {
     if (end !== undefined && !ends.has(end)) marks[`inducement-${event.id}`] = [end, end]
   }
   for (const event of breaksOf(served, timeframe)) marks[`level-${event.id}`] = [event.swings.level!.time_utc_ms, brokeAt(event) - 1]
+  for (const event of blocksOf(served, timeframe)) marks[zoneOf(event)] = [event.swings.start!.time_utc_ms, Number.MAX_SAFE_INTEGER]
+  for (const event of blockEndsOf(served, timeframe)) marks[zoneOf(event)] = [event.swings.start!.time_utc_ms, event.detected_at_utc_ms - 1]
   return marks
 }
 
@@ -150,7 +158,7 @@ test('the chart draws final swings, their labels, CHoCH, BOS and liquidity sweep
   let served = await strategy(page, session)
   expect(served.gives_signals).toBe(false)
   expect(served.warming_up).toBe(false)
-  expect(served.events.every((event) => ['SWING_CONFIRMED', 'STRUCTURE_BREAK'].includes(event.type))).toBe(true)
+  expect(served.events.every((event) => ['SWING_CONFIRMED', 'STRUCTURE_BREAK', 'ORDER_BLOCK', 'ORDER_BLOCK_ENDED'].includes(event.type))).toBe(true)
   expect(served.timeframes).toEqual(['15m'])
   const swings = swingsOf(served)
   expect(swings.length).toBeGreaterThan(10)
@@ -198,6 +206,17 @@ test('the chart draws final swings, their labels, CHoCH, BOS and liquidity sweep
     turned = event.details.kind === 'CHOCH'
   }
 
+  // Every inducement brings its order block, on that same bar, and at most one stands at a time.
+  const blocks = blocksOf(served)
+  const blockEnds = blockEndsOf(served)
+  expect(blocks.map((event) => [event.detected_at_utc_ms, event.swings.inducement])).toEqual(sweeps.map((event) => [event.detected_at_utc_ms, event.swings.inducement]))
+  expect(blockEnds.length).toBeGreaterThanOrEqual(blocks.length - 1)
+  for (const event of blocks) {
+    const [edge, middle, start] = [event.levels.edge, event.levels.middle, event.swings.start!.price].map(Number) as [number, number, number]
+    expect(Math.abs((edge + start) / 2 - middle)).toBeLessThan(1e-4)
+    expect(edge > middle).toBe(event.direction === 'SHORT')
+  }
+
   await expectStructure(page, 'anchor', expected(served, '15m'))
   // From far enough out all of it is on screen.
   const zoom = (space: number) =>
@@ -227,6 +246,10 @@ test('the chart draws final swings, their labels, CHoCH, BOS and liquidity sweep
   for (const event of chochs) expect(onChart[`level-${event.id}`]).toEqual({ label: 'CHoCH', faded: false })
   for (const event of sweeps) expect(onChart[`level-${event.id}`]).toEqual({ label: 'Liq Sweep', faded: false })
   for (const event of boses) expect(onChart[`level-${event.id}`]).toEqual({ label: 'BOS', faded: true })
+  // An order block that ended stays, fainter.
+  const over = new Set(blockEnds.map(zoneOf))
+  expect(over.size).toBeGreaterThan(0)
+  for (const event of blocks) expect(onChart[zoneOf(event)]).toEqual({ label: 'OB', faded: over.has(zoneOf(event)) })
 
   await page.getByTestId('tab-signals').click()
   await expect(page.getByTestId('strategy-swing-count')).toHaveText(
@@ -390,13 +413,18 @@ test('marks are shown and hidden by group and one by one, during the replay, and
   const SWINGS = ['HH', 'HL', 'LH', 'LL']
   const BREAKS = ['BOS', 'CHoCH', 'IDM H', 'IDM L', 'Liq Sweep', 'NEW TREND']
   await zoomOut()
-  await expect.poll(() => names()).toEqual([...SWINGS, ...BREAKS].sort())
+  await expect.poll(() => names()).toEqual([...SWINGS, ...BREAKS, 'OB'].sort())
   const everything = await drawn(page, 'anchor')
 
   // One click per group, on both charts, while the replay is running.
   await page.getByTestId('replay-play').click()
   await page.getByTestId('marks-swings').click()
   await expect(page.getByTestId('marks-swings')).toHaveAttribute('aria-pressed', 'false')
+  await expect.poll(() => names()).toEqual([...BREAKS, 'OB'].sort())
+  await expect.poll(() => names(page, 'confirm')).toEqual([...BREAKS, 'OB'].sort())
+  // Order blocks have a switch of their own.
+  await page.getByTestId('marks-blocks').click()
+  await expect(page.getByTestId('marks-blocks')).toHaveAttribute('aria-pressed', 'false')
   await expect.poll(() => names()).toEqual(BREAKS)
   await expect.poll(() => names(page, 'confirm')).toEqual(BREAKS)
   await page.getByTestId('marks-breaks').click()
@@ -406,6 +434,8 @@ test('marks are shown and hidden by group and one by one, during the replay, and
   await expect.poll(() => names()).toEqual(SWINGS)
   await page.getByTestId('marks-breaks').click()
   await expect.poll(() => names()).toEqual([...SWINGS, ...BREAKS].sort())
+  await page.getByTestId('marks-blocks').click()
+  await expect.poll(() => names()).toEqual([...SWINGS, ...BREAKS, 'OB'].sort())
   await page.getByTestId('replay-pause').click()
   await zoomOut()
   await expect.poll(async () => Object.keys(await drawn(page, 'anchor'))).toEqual(expect.arrayContaining(Object.keys(everything)))
@@ -417,13 +447,15 @@ test('marks are shown and hidden by group and one by one, during the replay, and
   await page.getByTestId('mark-BOS').click()
   await page.getByTestId('mark-HL').click()
   await page.getByTestId('mark-LH').click()
-  await expect.poll(() => names()).toEqual(['HH', 'LL', 'CHoCH', 'IDM H', 'IDM L', 'Liq Sweep', 'NEW TREND'].sort())
+  await expect.poll(() => names()).toEqual(['HH', 'LL', 'CHoCH', 'IDM H', 'IDM L', 'Liq Sweep', 'NEW TREND', 'OB'].sort())
   await page.waitForTimeout(350)
   await page.screenshot({ path: `${ZIGZAG_SHOTS}/marks-menu-1440x900-dark.png` })
   // The list is a record of what happened: it keeps every row.
   expect(await page.getByTestId('break-row').count()).toBe(rows)
   await page.keyboard.press('Escape')
   await page.getByTestId('marks-breaks').click()
+  await expect.poll(() => names()).toEqual(['HH', 'LL', 'OB'])
+  await page.getByTestId('marks-blocks').click()
   await expect.poll(() => names()).toEqual(['HH', 'LL'])
   await page.getByTestId('marks-menu').click()
   await expect(page.getByTestId('mark-CHOCH')).toBeDisabled()

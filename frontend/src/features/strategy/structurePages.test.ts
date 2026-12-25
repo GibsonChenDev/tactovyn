@@ -41,11 +41,15 @@ describe('pages of structure', () => {
 
   it('a chart asks for the stretch it shows and what became known about it soon after', () => {
     const cursor = 10 * PAGE - 5
-    expect(pagesFor('1m', { from: 3 * PAGE + 5, to: 3 * PAGE + 9 }, cursor)).toEqual([3, 3])
-    expect(pagesFor('1m', { from: 3 * PAGE + 5, to: 4 * PAGE - 5 }, cursor)).toEqual([3, 4])
+    const inside = 3 * PAGE + 600 * 60_000
+    expect(pagesFor('1m', { from: inside, to: inside + 9 }, cursor)).toEqual([3, 3])
+    expect(pagesFor('1m', { from: inside, to: 4 * PAGE - 5 }, cursor)).toEqual([3, 4])
+    // An order block from shortly before the page can still stand there.
+    expect(pagesFor('1m', { from: 3 * PAGE + 5, to: 3 * PAGE + 9 }, cursor)).toEqual([2, 3])
+    expect(pagesFor('1m', { from: 5, to: 9 }, cursor)).toEqual([0, 0])
     // Never past the replay position.
     expect(pagesFor('1m', { from: 9 * PAGE - 5, to: null }, cursor)).toEqual([8, 9])
-    expect(pagesFor('1m', { from: 9 * PAGE + 5, to: 10 * PAGE - 5 }, cursor)).toEqual([9, 9])
+    expect(pagesFor('1m', { from: 9 * PAGE + 600 * 60_000, to: 10 * PAGE - 5 }, cursor)).toEqual([9, 9])
   })
 
   it('a replay step is added to a page that is complete up to where the step began', () => {

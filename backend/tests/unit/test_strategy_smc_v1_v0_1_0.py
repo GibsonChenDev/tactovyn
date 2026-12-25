@@ -4,6 +4,7 @@ and that it can stop and continue."""
 from __future__ import annotations
 
 import json
+from collections import Counter
 from dataclasses import replace
 from typing import Any
 
@@ -179,12 +180,17 @@ def test_both_directions_are_marked_by_the_same_rules() -> None:
                 ] + [event.direction]
                 if upside_down:
                     names = [other.get(name or "", name) for name in names]
-                price = event.price_levels["level"]
+                prices = [
+                    event.price_levels[key]
+                    for key in ("level", "edge", "middle")
+                    if key in event.price_levels
+                ]
                 seen.add(
                     (
                         event.event_time_utc_ms,
                         event.detected_at_utc_ms,
-                        top - price if upside_down else price,
+                        event.type,
+                        *(top - price if upside_down else price for price in prices),
                         *names,
                     )
                 )
@@ -200,6 +206,8 @@ def test_a_break_of_structure_goes_beyond_every_swing_of_the_trend() -> None:
         strategy = SmcV1Structure(timeframe="5m", start_utc_ms=START)
         trend, furthest = None, None
         for event in (event for bar in walk(seed, 1200) for event in strategy.on_bar("5m", bar)):
+            if event.type not in ("SWING_CONFIRMED", "STRUCTURE_BREAK"):
+                continue
             sign = 1 if trend == "LONG" else -1
             level = event.price_levels["level"]
             if event.type == "SWING_CONFIRMED":
@@ -227,6 +235,8 @@ def test_only_the_outer_swings_of_the_trend_are_reported() -> None:
         level: dict[str, int] = {}
         with_trend, pullback_next, turned = None, False, False
         for event in reported:
+            if event.type not in ("SWING_CONFIRMED", "STRUCTURE_BREAK"):
+                continue
             price = event.price_levels["level"]
             if event.type == "SWING_CONFIRMED":
                 kind = event.referenced_swings["swing"]["kind"]
@@ -318,9 +328,12 @@ def test_a_wick_beyond_the_high_a_pullback_began_at_ends_it_at_once() -> None:
     on = next(bar for bar in bars[50:] if bar.high > 182)
     assert sweep.detected_at_utc_ms == on.close_utc_ms
     at_once = [event for bar, event in told if bar is on]
-    assert [event.event_id.split("-")[0] for event in at_once] == ["BS", "LS"]
-    broken, _ = at_once
+    assert [event.event_id.split("-")[0] for event in at_once] == ["BS", "LS", "OB"]
+    broken, _, block = at_once
     assert (broken.price_levels["level"], broken.details["kind"]) == (182, "BOS")
+    # The wave down to that low began at the high: its lower half is the order block.
+    assert block.referenced_swings["start"]["price"] == 182
+    assert block.price_levels == {"edge": 88, "middle": 135} and block.direction == "LONG"
     # The low becomes a swing later, at the same place and under its ordinary name.
     low = next(e for _, e in told if e.type == "SWING_CONFIRMED" and e.price_levels["level"] == 88)
     assert low.detected_at_utc_ms > on.close_utc_ms and low.details["label"] == "LL"
@@ -337,6 +350,12 @@ def test_the_client_s_chart_is_marked_as_the_client_drew_it() -> None:
         at = event.event_time_utc_ms // M5 - first
         if event.type == "SWING_CONFIRMED":
             marks.append((event.details.get("name") or event.details["label"], at, known))
+        elif event.type == "ORDER_BLOCK":
+            start = event.referenced_swings["start"]["time_utc_ms"] // M5 - first
+            marks.append((f"OB from {start}", at, known))
+        elif event.type == "ORDER_BLOCK_ENDED":
+            of = event.referenced_swings["inducement"]["time_utc_ms"] // M5 - first
+            marks.append((f"{event.reason_code} OB of {of}", at, known))
         else:
             level = event.referenced_swings["level"]["time_utc_ms"] // M5 - first
             marks.append((f"{event.details['kind']} of {level}", at, known))
@@ -345,33 +364,113 @@ def test_the_client_s_chart_is_marked_as_the_client_drew_it() -> None:
                 marks.append((event.details["inducement"], end, known))
     assert [mark for mark in marks if mark[2] >= 20] == [
         ("HH", 20, 23),
+        ("CLOSED_BACK OB of 15", 26, 26),
         # Below the low of 15 and then above the high of 20.
         ("BOS of 20", 30, 30),
         ("LIQ_SWEEP of 15", 25, 30),
         ("IDM L", 25, 30),
+        ("OB from 20", 25, 30),
         ("LL", 25, 31),
         ("HH", 30, 33),
         # The first time below the low of 25 says nothing, the second time is the CHoCH.
         ("LL", 32, 37),
         ("CHOCH of 32", 43, 43),
         ("NEW TREND", 36, 43),
+        ("CLOSED_THROUGH OB of 25", 43, 43),
         # Above the NEW TREND and then below the low. Not above the HH of 30, so it is no HH.
         ("LL", 43, 46),
         ("LH", 51, 55),
         ("BOS of 43", 66, 66),
         ("LIQ_SWEEP of 36", 45, 66),
         ("IDM H", 51, 66),
+        # The client's own box: the upper half of the wave from the low of 43 up to IDM H.
+        ("OB from 43", 51, 66),
         # The down trend goes on, and has a sweep of its own.
         ("LL", 66, 68),
         ("BOS of 66", 68, 68),
         ("LH", 67, 69),
+        # The bar of 77 closed inside the box, and this one below it.
+        ("CLOSED_BACK OB of 51", 78, 78),
         ("LL", 68, 79),
         ("HH", 78, 84),
         ("BOS of 68", 85, 85),
         ("LIQ_SWEEP of 67", 77, 85),
         ("IDM H", 78, 85),
+        ("OB from 68", 78, 85),
         ("LL", 86, 89),
         ("LH", 88, 91),
+    ]
+
+
+def test_every_inducement_brings_an_order_block_and_there_is_one_at_a_time() -> None:
+    begun = again = 0
+    ends: Counter[str] = Counter()
+    for seed in range(21, 27):
+        bars = walk(seed, 1200)
+        strategy = SmcV1Structure(timeframe="5m", start_utc_ms=START)
+        standing: StrategyEvent | None = None
+        entered = False
+        for bar in bars:
+            told = strategy.on_bar("5m", bar)
+            blocks = [e for e in told if e.type.startswith("ORDER_BLOCK")]
+            named = [
+                e.referenced_swings["inducement"] for e in told if e.event_id.startswith("LS-")
+            ]
+            for event in blocks:
+                start, end = (event.referenced_swings[key] for key in ("start", "inducement"))
+                sign = 1 if end["kind"] == "HIGH" else -1
+                edge, middle = event.price_levels["edge"], event.price_levels["middle"]
+                assert event.detected_at_utc_ms == bar.close_utc_ms
+                assert event.direction == ("SHORT" if sign == 1 else "LONG")
+                if event.type == "ORDER_BLOCK_ENDED":
+                    # It says again which block it was, and ends the one there is.
+                    assert standing is not None and event.price_levels == standing.price_levels
+                    assert event.referenced_swings == standing.referenced_swings
+                    assert event.details["began_at_utc_ms"] == standing.detected_at_utc_ms
+                    if (bar.close - edge) * sign > 0:
+                        assert event.reason_code == "CLOSED_THROUGH"
+                    elif entered and (bar.close - middle) * sign < 0:
+                        assert event.reason_code == "CLOSED_BACK"
+                    else:
+                        assert event.reason_code == "NEW_INDUCEMENT" and named
+                    ends[event.reason_code] += 1
+                    standing = None
+                    continue
+                assert standing is None and end in named
+                assert start["kind"] != end["kind"] and start["time_utc_ms"] < end["time_utc_ms"]
+                # From 0 % to 50 % of the wave, and nothing of the wave is beyond the inducement.
+                assert edge == end["price"] and (edge - middle) * sign > 0
+                assert abs(2 * middle - edge - start["price"]) <= 1
+                wave = [
+                    b for b in bars if start["time_utc_ms"] <= b.open_utc_ms <= end["time_utc_ms"]
+                ]
+                assert max(b.high * sign if sign == 1 else -b.low for b in wave) == edge * sign
+                standing, entered, begun = event, False, begun + 1
+            if standing is not None and standing.detected_at_utc_ms < bar.close_utc_ms:
+                # Still there: no bar has closed inside it before, or this one did as well.
+                sign = 1 if standing.direction == "SHORT" else -1
+                edge, middle = (sign * standing.price_levels[key] for key in ("edge", "middle"))
+                assert sign * bar.close <= edge and (not entered or sign * bar.close >= middle)
+                entered = sign * bar.close >= middle
+            again += len(named) > 0 and not blocks
+    assert begun > 60 and again < 5
+    assert len(ends) == 3 and min(ends.values()) > 5
+
+
+def test_a_state_from_before_there_were_order_blocks_goes_on() -> None:
+    _, whole = run()
+    first, _ = run(400)
+    saved = json.loads(json.dumps(first.state_json()))
+    del saved["order_block"]
+    second = SmcV1Structure.create(RunnerSettings("5m", "5m", START, 10**15, {}), saved)
+    later = [event for bar in BARS[400:] for event in second.on_bar("5m", bar)]
+    expected = [e for e in whole if e.detected_at_utc_ms > BARS[399].close_utc_ms]
+    plain = [e for e in expected if not e.type.startswith("ORDER_BLOCK")]
+    assert [e for e in later if not e.type.startswith("ORDER_BLOCK")] == plain
+    # The block that stood by then is not known; soon they are the same.
+    soon = BARS[600].close_utc_ms
+    assert [e for e in later if e.detected_at_utc_ms > soon] == [
+        e for e in expected if e.detected_at_utc_ms > soon
     ]
 
 

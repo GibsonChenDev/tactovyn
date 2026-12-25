@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { ALL_MARKS, anyMarkShown, isGroupShown, isMarkShown, MARK_GROUPS, parseChoice, withGroupToggled, withMarkToggled } from './marks'
 
-const [swings, breaks] = MARK_GROUPS as [(typeof MARK_GROUPS)[0], (typeof MARK_GROUPS)[0]]
+const [swings, breaks, blocks] = MARK_GROUPS as [(typeof MARK_GROUPS)[0], (typeof MARK_GROUPS)[0], (typeof MARK_GROUPS)[0]]
 
 describe('which marks the charts show', () => {
   it('shows everything until something is switched off, and names without a switch always', () => {
@@ -24,7 +24,9 @@ describe('which marks the charts show', () => {
     expect(isGroupShown(choice, breaks)).toBe(false)
     expect(anyMarkShown(choice)).toBe(true)
     expect(withGroupToggled(choice, breaks)).toEqual(ALL_MARKS)
-    expect(anyMarkShown(withGroupToggled(choice, swings))).toBe(false)
+    const only = withGroupToggled(choice, swings)
+    expect([swings, breaks, blocks].map((group) => isGroupShown(only, group))).toEqual([false, false, true])
+    expect(anyMarkShown(withGroupToggled(only, blocks))).toBe(false)
   })
 
   it('reads what was saved, and ignores what it does not know', () => {

@@ -29,6 +29,9 @@ open-source rules rather than rules of our own:
   and a liquidity sweep of the HL that was broken first, with IDM L at the low between.
 * A move that goes beyond the point where a trend with a BOS of its own began is a CHoCH at once,
   without a second break: the whole of it has been taken back.
+* ``structure.order_block``: with every inducement, the half of the pullback's last wave next
+  to it (Fibonacci 0 % to 50 %) is the order block. Once a bar closed inside it, it ends
+  at the next close outside it; if none does, when a new inducement is named (the client's).
 
 The rules need the bars of one timeframe only and mean the same on every one, so a chart
 of any timeframe can show that timeframe's own structure: a session runs its strategy on
@@ -54,6 +57,12 @@ from app.domain.strategy.structure.breaks import (
     StructureBreak,
 )
 from app.domain.strategy.structure.labels import LabelledSwing, SwingLabeler, SwingLabelerState
+from app.domain.strategy.structure.order_block import (
+    EndedBlock,
+    OrderBlock,
+    OrderBlockState,
+    OrderBlockWatch,
+)
 from app.domain.strategy.structure.true_range import TrueRangeWindow
 from app.domain.strategy.structure.zigzag import (
     DEFAULT_ATR_MULTIPLE,
@@ -100,21 +109,27 @@ class State:
     zigzag: ZigZagState = field(default_factory=lambda: ZigZagState(TrueRangeWindow(RANGE_LENGTH)))
     labels: SwingLabelerState = field(default_factory=SwingLabelerState)
     breaks: BreakWatchState = field(default_factory=BreakWatchState)
+    order_block: OrderBlockState = field(default_factory=OrderBlockState)
 
     def to_json(self) -> dict[str, Any]:
         return {
             "zigzag": self.zigzag.to_json(),
             "labels": self.labels.to_json(),
             "breaks": self.breaks.to_json(),
+            "order_block": self.order_block.to_json(),
         }
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> State:
         zigzag = ZigZagState.from_json(data["zigzag"])
+        breaks = BreakWatchState.from_json(data["breaks"], zigzag.leg)
         return cls(
             zigzag=zigzag,
             labels=SwingLabelerState.from_json(data["labels"]),
-            breaks=BreakWatchState.from_json(data["breaks"], zigzag.leg),
+            breaks=breaks,
+            order_block=OrderBlockState.from_json(
+                data.get("order_block"), (breaks.high, breaks.low, zigzag.final)
+            ),
         )
 
 
@@ -141,6 +156,7 @@ class SmcV1Structure:
             past_start=PAST_START,
             state=self.state.breaks,
         )
+        self._blocks = OrderBlockWatch(self.state.order_block)
 
     @classmethod
     def create(cls, settings: RunnerSettings, state: dict[str, Any] | None) -> SmcV1Structure:
@@ -174,9 +190,11 @@ class SmcV1Structure:
         if latest is not None and self._breaks.waits_for(latest, bar):
             for found in self._zigzag.settle(bar):
                 events.extend(self._on_swing(found))
-        events.extend(self._break_event(found) for found in self._breaks.on_bar(bar))
-        events.extend(self._sweep_event(found, bar) for found in self._breaks.swept())
+        breaks, swept = self._breaks.on_bar(bar), self._breaks.swept()
+        events.extend(self._break_event(found) for found in breaks)
+        events.extend(self._sweep_event(found, bar) for found in swept)
         events.extend(self._point_event(found) for found in self._breaks.points())
+        events.extend(self._block_events(breaks, swept, bar))
         return events
 
     def warming_up(self) -> bool:
@@ -198,7 +216,9 @@ class SmcV1Structure:
     # ------------------------------------------------------------------ helpers
 
     def _on_swing(self, found: FinalSwing) -> list[StrategyEvent]:
-        """Nothing for an inner swing: it is not part of the structure."""
+        """Nothing for an inner swing: it is not part of the structure. The last wave of a
+        pullback can still begin at one."""
+        self._blocks.on_swing(found.swing, self.state.zigzag.leg[:-1])
         if not self._breaks.on_swing(found.swing, found.passed, found.passed_at_utc_ms, found.away):
             return []
         return [
@@ -291,5 +311,59 @@ class SmcV1Structure:
                 "warmup": bar.close_utc_ms <= self.start_utc_ms,
                 "broke_at_utc_ms": found.crossing.known_at_utc_ms,
                 "inducement": f"IDM {found.inducement.kind[0]}",
+            },
+        )
+
+    def _block_events(
+        self, breaks: list[StructureBreak], swept: list[LiquiditySweep], bar: Bar
+    ) -> list[StrategyEvent]:
+        events: list[StrategyEvent] = []
+        closed = self._blocks.on_bar(bar)
+        if closed is not None:
+            events.append(self._block_end_event(closed))
+        for sweep in swept:
+            ended, block = self._blocks.on_inducement(sweep.inducement, bar, self._zigzag.pending())
+            if ended is not None:
+                events.append(self._block_end_event(ended))
+            if block is not None:
+                events.append(self._block_event(block))
+        for found in breaks:
+            if found.kind == "BOS":
+                # The next pullback comes after the point this break went beyond.
+                self._blocks.forget_before(found.level.time_utc_ms)
+        return events
+
+    def _block_event(self, block: OrderBlock) -> StrategyEvent:
+        """Its id has the bar that named it: a point can be named again after its block ended."""
+        inducement = block.inducement
+        return StrategyEvent(
+            event_id=f"OB-{self.timeframe}-{inducement.kind[0]}-{block.known_at_utc_ms}",
+            type="ORDER_BLOCK",
+            timeframe=self.timeframe,
+            event_time_utc_ms=inducement.time_utc_ms,
+            detected_at_utc_ms=block.known_at_utc_ms,
+            direction=block.direction,
+            reason_code="LAST_WAVE_TO_INDUCEMENT",
+            referenced_swings={
+                "start": block.start.as_dict(),
+                "inducement": inducement.as_dict(),
+            },
+            price_levels={"edge": inducement.price, "middle": block.middle},
+            details={"warmup": block.known_at_utc_ms <= self.start_utc_ms},
+        )
+
+    def _block_end_event(self, found: EndedBlock) -> StrategyEvent:
+        """Names the block in full, so a chart can draw it without the event that began it."""
+        event = self._block_event(found.block)
+        return replace(
+            event,
+            event_id=event.event_id.replace("OB-", "OE-", 1),
+            type="ORDER_BLOCK_ENDED",
+            event_time_utc_ms=found.bar_open_utc_ms,
+            detected_at_utc_ms=found.known_at_utc_ms,
+            reason_code=found.reason,
+            details={
+                "warmup": found.known_at_utc_ms <= self.start_utc_ms,
+                "began_at_utc_ms": found.block.known_at_utc_ms,
             },
         )

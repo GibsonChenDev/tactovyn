@@ -136,7 +136,7 @@ describe('structure layer', () => {
   })
 
   it('is empty before the strategy state has loaded', () => {
-    expect(drawn(undefined, '1H')).toEqual({ swings: [], legs: [], levels: [], signals: [] })
+    expect(drawn(undefined, '1H')).toEqual({ swings: [], legs: [], levels: [], zones: [], signals: [] })
   })
 
   it('draws no legs between swings that do not name the swing before them', () => {
@@ -361,6 +361,40 @@ describe('swing labels and broken structure levels', () => {
     const twice = [...STRUCTURE.slice(0, 3), known, ...turned.slice(3)]
     expect(layerOf(twice).map((s) => [s.id, s.label])).toEqual([['swing-NT-1H-H-15', 'NEW TREND']])
     expect(layerOf(twice, ['NEW_TREND']).map((s) => [s.id, s.label])).toEqual([['swing-SW-1H-H-15', 'HH']])
+  })
+
+  it('draws an order block from the wave it belongs to until it ends, and on to the right while it stands', () => {
+    const block = {
+      direction: 'SHORT' as const,
+      swings: { start: swing('LOW', 9 * H, '1.08400'), inducement: swing('HIGH', 14 * H, '1.09000') },
+      levels: { edge: '1.09000', middle: '1.08700' },
+    }
+    const begins = event({ id: 'OB-1H-H-20', type: 'ORDER_BLOCK', detected_at_utc_ms: 20 * H, ...block })
+    const ends = event({ id: 'OE-1H-H-20', type: 'ORDER_BLOCK_ENDED', detected_at_utc_ms: 40 * H, details: { began_at_utc_ms: 20 * H }, ...block })
+    const zones = (events: StrategyEvent[], range: TimeRange = EVERYTHING, marks?: MarkChoice, viewing: Timeframe = '1H') =>
+      buildStructureLayer(state(events, single), viewing, range, { marks }).zones
+    const standing = { id: 'zone-1H-HIGH-72000000', fromTimestamp: 9 * H, toTimestamp: null, top: 1.09, bottom: 1.087, label: 'OB', faded: false }
+    expect(zones([...STRUCTURE, begins])).toEqual([standing])
+    const over = { ...standing, toTimestamp: 40 * H, faded: true }
+    expect(zones([...STRUCTURE, begins, ends])).toEqual([over])
+    // The end alone is enough, when the beginning is in a stretch that is not loaded.
+    expect(zones([ends])).toEqual([over])
+    // The lower half of a wave down.
+    const down = event({
+      ...begins,
+      direction: 'LONG',
+      swings: { start: swing('HIGH', 9 * H, '1.09000'), inducement: swing('LOW', 14 * H, '1.08400') },
+      levels: { edge: '1.08400', middle: '1.08700' },
+    })
+    expect(zones([down])[0]).toMatchObject({ top: 1.087, bottom: 1.084 })
+    // While it stands it is in every later stretch; once ended, only where it was.
+    expect(zones([begins], { from: 60 * H, to: 70 * H })).toHaveLength(1)
+    expect(zones([begins, ends], { from: 60 * H, to: 70 * H })).toEqual([])
+    expect(zones([begins, ends], { from: 30 * H, to: 31 * H })).toHaveLength(1)
+    // It has a switch of its own, and belongs to its timeframe.
+    expect(zones([begins], EVERYTHING, { groupsOff: ['blocks'], hidden: [] })).toEqual([])
+    expect(zones([begins], EVERYTHING, { groupsOff: ['swings', 'breaks'], hidden: [] })).toHaveLength(1)
+    expect(zones([begins], EVERYTHING, undefined, '15m')).toEqual([])
   })
 
   it('draws all of the structure that touches the stretch on screen, however old, and nothing else', () => {

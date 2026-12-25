@@ -49,21 +49,24 @@ export function MarkToggles() {
             className="z-50 flex gap-2 rounded-lg border border-border-strong bg-surface p-2 shadow-pop"
           >
             {MARK_GROUPS.map((group) => (
-              <div key={group.id} role="group" aria-label={group.label} className="flex min-w-[120px] flex-col">
+              <div key={group.id} role="group" aria-label={group.label} className={`flex flex-col ${group.marks.length > 1 ? 'min-w-[120px]' : 'min-w-[56px]'}`}>
                 <GroupToggle group={group} testId={`marks-panel-${group.id}`} />
-                <div className="mt-1 flex flex-col border-t border-border pt-1 pl-3">
-                  {group.marks.map(({ id, label }) => (
-                    <ToggleChip
-                      key={id}
-                      pressed={!choice.hidden.includes(id)}
-                      disabled={choice.groupsOff.includes(group.id)}
-                      onPressedChange={() => toggleMark(id)}
-                      data-testid={`mark-${id}`}
-                    >
-                      {label}
-                    </ToggleChip>
-                  ))}
-                </div>
+                {/* A group of one has nothing to choose from: its switch says it all. */}
+                {group.marks.length > 1 && (
+                  <div className="mt-1 flex flex-col border-t border-border pt-1 pl-3">
+                    {group.marks.map(({ id, label }) => (
+                      <ToggleChip
+                        key={id}
+                        pressed={!choice.hidden.includes(id)}
+                        disabled={choice.groupsOff.includes(group.id)}
+                        onPressedChange={() => toggleMark(id)}
+                        data-testid={`mark-${id}`}
+                      >
+                        {label}
+                      </ToggleChip>
+                    ))}
+                  </div>
+                )}
               </div>
             ))}
           </Popover.Content>

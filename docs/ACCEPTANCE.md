@@ -1058,3 +1058,38 @@ Liq Sweep 與 IDM 全部和 BOS 同一根。每一個順勢的 BOS 都超過那�
 | `uv run pytest`（後端全部）、`ruff check`、`ruff format --check`、`mypy app` | 通過，597 項 |
 | `npx vitest run`、`npx tsc -b`、`npx oxlint` | 通過，189 項 |
 | `npx playwright test`（全部規格檔） | 通過，124 項 |
+
+## SMC_v1：訂單塊 OB（2026-12-25）
+
+決策：X173。程式：`backend/app/domain/strategy/structure/order_block.py`、`smc_v1/v0_1_0.py`、`frontend/src/features/strategy/structureLayer.ts`（`ZoneBox`）、`frontend/src/features/chart/overlays/register.ts`（`structureZone`）、`marks.ts`。
+
+需求方 2026-12-25 的圖（`tests/unit/chart_2026_12_25.py`）上的 OB：
+
+| IDM | 最後一浪（第幾根） | 哪一根開始畫 | 結束 |
+| --- | --- | --- | --- |
+| IDM L（第 25 根） | 20 到 25 | 30 | 43，收盤跌破 IDM L（第 32 根收盤進框） |
+| IDM H（第 51 根） | 43 到 51 | 66 | 78，收盤從下面離開（第 77 根收盤進框） |
+
+| 檢查（Exness 黃金與比特幣 2023 到 2025，15m、30m、1H、4H，318,409 根 K 線） | 結果 |
+| --- | --- |
+| 其他標示（波段點、BOS、CHoCH、Liq Sweep、IDM、NEW TREND）和加入 OB 之前比 | 逐一相同 |
+| 每個 IDM 都在同一根 K 線框出 OB | 2,594 次 IDM，2,588 個 OB；6 次是同一個 IDM 又標一次，OB 不變 |
+| OB 的識別碼不重複，同一時間最多一個 | 符合 |
+| 結束的 K 線與原因，和事後重算的比 | 相同；845 個進框後往回離開，497 個收盤超過 IDM 那一側，1,242 個遇到新的 IDM，4 個到資料結束還在 |
+| OB 從出現到結束的長度 | 中位數 42 根（影線碰到就算進框的話是 35 根） |
+| 起點是那一浪內最遠的影線 | 約 97%；其餘是 IDM 那根 K 線自己也碰到更遠的價位，分不出先後，照收漲的 K 線先低後高算 |
+| 中途存檔再繼續，和一次算完比 | 相同 |
+| 加入 OB 之前存的進度接著算 | 可以，沒有錯誤（單元測試） |
+
+已知限制：
+
+1. 碰到 OB 的 1,537 次裡有 54% 一開始只有影線碰到，OB 會留著；其中 72% 後來收盤進框，7% 收盤直接超過 IDM 那一側，21% 到下一個 IDM 都沒有。
+2. 盤整時 OB 會彼此重疊，需要時用「OB」開關隱藏。
+3. OB 只標出區域，沒有統計勝率，也不是訊號。
+4. 2,584 個 OB 裡有 11 個畫超過 500 根。往前捲到很久以前時，這種 OB 的中段可能看不到，開頭與結尾附近看得到。
+
+| 檢查 | 結果 |
+| --- | --- |
+| `uv run pytest`（後端全部）、`ruff check`、`ruff format --check`、`mypy app` | 通過，608 項 |
+| `npx vitest run`、`npx tsc -b`、`npx oxlint` | 通過，190 項 |
+| `npx playwright test`（全部規格檔） | 通過，124 項 |

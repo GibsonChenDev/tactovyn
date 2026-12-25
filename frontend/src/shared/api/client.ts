@@ -193,6 +193,9 @@ export type StrategyEventType =
   | 'SETUP_SUPERSEDED'
   /** A close through a level of the structure, outside any setup; `details.kind` says which kind (e.g. `CHOCH`). */
   | 'STRUCTURE_BREAK'
+  /** A price zone from the bar that made it known, and the end of it. Both name the zone in full. */
+  | 'ORDER_BLOCK'
+  | 'ORDER_BLOCK_ENDED'
 
 export interface StrategySwing {
   kind: 'HIGH' | 'LOW'

@@ -8,8 +8,8 @@ import { create } from 'zustand'
 import { useWorkspace } from '@/features/workspace/workspaceStore'
 import { readPref, savePref } from '@/shared/lib/prefs'
 
-export type MarkId = 'HH' | 'HL' | 'LH' | 'LL' | 'BOS' | 'LIQ_SWEEP' | 'IDM' | 'CHOCH' | 'NEW_TREND'
-export type MarkGroupId = 'swings' | 'breaks'
+export type MarkId = 'HH' | 'HL' | 'LH' | 'LL' | 'BOS' | 'LIQ_SWEEP' | 'IDM' | 'CHOCH' | 'NEW_TREND' | 'OB'
+export type MarkGroupId = 'swings' | 'breaks' | 'blocks'
 
 export interface MarkGroup {
   id: MarkGroupId
@@ -40,6 +40,7 @@ export const MARK_GROUPS: MarkGroup[] = [
       { id: 'NEW_TREND', label: 'NEW TREND' },
     ],
   },
+  { id: 'blocks', label: 'OB', marks: [{ id: 'OB', label: 'OB' }] },
 ]
 
 /** Only what is switched off is kept. */

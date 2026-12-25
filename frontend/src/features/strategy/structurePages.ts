@@ -12,6 +12,8 @@ import type { StructureSource } from './structureLayer'
 const PAGE_BARS = 4000
 /** A swing is known some bars after it formed, and a sweep only when the trend has gone on. */
 const KNOWN_LATER_BARS = 500
+/** An order block can have been there for long. One that has ended is named in full at its end as well. */
+const STANDS_FOR_BARS = 500
 
 const pageMs = (timeframe: Timeframe) => PAGE_BARS * TIMEFRAME_MS[timeframe]
 const pageEnd = (timeframe: Timeframe, page: number) => (page + 1) * pageMs(timeframe)
@@ -28,7 +30,8 @@ export const pageStart = (timeframe: Timeframe, page: number) => page * pageMs(t
 export function pagesFor(timeframe: Timeframe, range: { from: number; to: number | null }, cursor: number): [number, number] {
   const known = range.to === null ? cursor : Math.min(cursor, range.to + KNOWN_LATER_BARS * TIMEFRAME_MS[timeframe])
   const last = pageOf(timeframe, known)
-  return [Math.min(pageOf(timeframe, range.from + 1), last), last]
+  const earlier = Math.max(0, range.from - STANDS_FOR_BARS * TIMEFRAME_MS[timeframe])
+  return [Math.min(pageOf(timeframe, earlier + 1), last), last]
 }
 
 const key = (sessionId: string, timeframe: string) => ['structure', sessionId, timeframe] as const

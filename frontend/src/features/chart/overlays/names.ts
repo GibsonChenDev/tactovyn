@@ -19,5 +19,6 @@ export const OVERLAY = {
   swing: 'tvSwing',
   swingLeg: 'tvSwingLeg',
   structureLevel: 'tvStructureLevel',
+  structureZone: 'tvStructureZone',
   signal: 'tvSignal',
 } as const

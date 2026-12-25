@@ -1,4 +1,4 @@
-/** What the charts draw for the strategy: confirmed swings, the legs between them, broken levels and signals. */
+/** What the charts draw for the strategy: confirmed swings, the legs between them, broken levels, order blocks and signals. */
 import type { PendingSwing, StrategyEvent } from '@/shared/api/client'
 import type { Timeframe } from '@/features/chart/timeframes'
 import { ALL_MARKS, isGroupShown, isMarkShown, MARK_GROUPS, type MarkChoice } from './marks'
@@ -45,6 +45,20 @@ export interface LevelLine {
   faded: boolean
 }
 
+/** A stretch of prices the strategy marks, e.g. an order block. */
+export interface ZoneBox {
+  id: string
+  /** Where the wave it belongs to began. */
+  fromTimestamp: number
+  /** Close time of the bar that ended it; null while it stands. */
+  toTimestamp: number | null
+  top: number
+  bottom: number
+  label: string
+  /** Ended: kept for looking back. */
+  faded: boolean
+}
+
 export interface SignalMark {
   id: string
   direction: 'LONG' | 'SHORT'
@@ -58,10 +72,11 @@ export interface StructureLayer {
   swings: SwingMark[]
   legs: SwingLeg[]
   levels: LevelLine[]
+  zones: ZoneBox[]
   signals: SignalMark[]
 }
 
-export const EMPTY_STRUCTURE: StructureLayer = { swings: [], legs: [], levels: [], signals: [] }
+export const EMPTY_STRUCTURE: StructureLayer = { swings: [], legs: [], levels: [], zones: [], signals: [] }
 
 /** What there is to draw: a whole backtest, or the part of it that has been asked for. */
 export interface StructureSource {
@@ -107,6 +122,23 @@ export function brokeAt(event: StrategyEvent): number {
   return typeof at === 'number' ? at : event.detected_at_utc_ms
 }
 
+function orderBlock(event: StrategyEvent): ZoneBox | null {
+  const { start, inducement } = event.swings
+  const { edge, middle } = event.levels
+  const ended = event.type === 'ORDER_BLOCK_ENDED'
+  const known = ended ? event.details.began_at_utc_ms : event.detected_at_utc_ms
+  if (!start || !inducement || edge === undefined || middle === undefined) return null
+  return {
+    id: `zone-${event.timeframe}-${inducement.kind}-${String(known)}`,
+    fromTimestamp: start.time_utc_ms,
+    toTimestamp: ended ? event.detected_at_utc_ms : null,
+    top: Math.max(Number(edge), Number(middle)),
+    bottom: Math.min(Number(edge), Number(middle)),
+    label: 'OB',
+    faded: ended,
+  }
+}
+
 /**
  * Structure belongs to the timeframe it was found on, so swings and levels are drawn only
  * on a chart showing that timeframe. Signals are moments and are drawn on every timeframe.
@@ -131,6 +163,7 @@ export function buildStructureLayer(
   const swings: SwingMark[] = []
   const legs: SwingLeg[] = []
   const levels: LevelLine[] = []
+  const zones = new Map<string, ZoneBox>()
   const signals: SignalMark[] = []
   // The point a liquidity sweep ended at goes by the name the sweep gives it. It can be known
   // before the swing there is final, and then has a mark of its own until the swing arrives.
@@ -229,6 +262,10 @@ export function buildStructureLayer(
     } else if (event.type === 'CHOCH_CONFIRMED') {
       const line = level(event, 'choch_level', 'CHoCH')
       if (line) levels.push(line)
+    } else if (event.type === 'ORDER_BLOCK' || event.type === 'ORDER_BLOCK_ENDED') {
+      // The end names the block in full: what is loaded can reach back to it and not to the beginning.
+      const zone = isMarkShown(marks, 'OB') ? orderBlock(event) : null
+      if (zone && !(zones.has(zone.id) && zone.toTimestamp === null)) zones.set(zone.id, zone)
     } else if (event.type === 'STRUCTURE_BREAK') {
       // A level of the structure itself: from the swing that made it to the bar that closed through it.
       const broken = event.swings.level
@@ -264,5 +301,12 @@ export function buildStructureLayer(
   const touches = (from: number, to: number) => to >= range.from && (range.to === null || from <= range.to)
   const at = (mark: { timestamp: number }) => touches(mark.timestamp, mark.timestamp)
   const along = (line: { fromTimestamp: number; toTimestamp: number }) => touches(line.fromTimestamp, line.toTimestamp)
-  return { swings: swings.filter(at), legs: legs.filter(along), levels: levels.filter(along), signals: signals.filter(at) }
+  const across = (zone: ZoneBox) => touches(zone.fromTimestamp, zone.toTimestamp ?? Infinity)
+  return {
+    swings: swings.filter(at),
+    legs: legs.filter(along),
+    levels: levels.filter(along),
+    zones: [...zones.values()].filter(across),
+    signals: signals.filter(at),
+  }
 }
