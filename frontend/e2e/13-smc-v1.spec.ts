@@ -152,7 +152,7 @@ test('an SMC_v1 backtest is created with one timeframe and nothing else to choos
 
 test('the chart draws final swings, their labels, CHoCH, BOS and liquidity sweeps exactly as far as the clock has gone', async ({ page }) => {
   const session = await createSession(page, { ...ZIGZAG, anchor_timeframe: '15m' })
-  await advance(page, session, '1D', 4)
+  await advance(page, session, '1D', 6)
   await page.goto(`/sessions/${session.id}`)
   await chartsReady(page)
 
@@ -410,7 +410,7 @@ test('a row from long ago brings its moment and its structure onto the charts', 
 
 test('marks are shown and hidden by group and one by one, during the replay, and it is remembered', async ({ page, browser }) => {
   const session = await createSession(page, { ...ZIGZAG, anchor_timeframe: '15m' })
-  await advance(page, session, '1D', 4)
+  await advance(page, session, '1D', 6)
   await page.goto(`/sessions/${session.id}`)
   await chartsReady(page)
   await expect(page.getByTestId('toggle-structure')).toHaveCount(0)

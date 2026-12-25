@@ -23,8 +23,8 @@ from app.domain.strategy.smc_v1.v0_1_0 import (
     SmcV1Structure,
 )
 from app.domain.strategy.structure.zigzag import ZigZagDetector
-from tests.unit.bars import M5, to_bars, walk
-from tests.unit.chart_2026_12_25 import BEFORE, CHART
+from tests.unit import chart_2026_12_25, chart_2026_12_25_between, chart_2026_12_25_idm
+from tests.unit.bars import M5, Quad, to_bars, walk
 
 BARS = walk(21, 1200)
 START = 300 * M5
@@ -132,20 +132,20 @@ def test_after_a_change_of_character_comes_a_break_of_structure_never_another_on
     """Either the new trend goes on, or price goes beyond the furthest point of the one before,
     and that has gone on: it takes the turn back."""
     turns = taken_back = 0
-    for seed in range(21, 29):
+    for seed in range(21, 61):
         bars = walk(seed, 1200)
         strategy = SmcV1Structure(timeframe="5m", start_utc_ms=START)
         events = [event for bar in bars for event in strategy.on_bar("5m", bar)]
         trend, turned = None, False
         began = before = furthest = 0  # when the trend turned up or down, and the one before it
+        beyond: list[tuple[int, int]] = []  # swings since then that can be further
         for event in events:
             if event.type == "SWING_CONFIRMED" and turned and event.reason_code[:6] == "ZIGZAG":
                 # A wick that failed to take the turn back is the furthest point from then on.
                 if event.referenced_swings["swing"]["kind"] == (
                     "LOW" if trend == "LONG" else "HIGH"
                 ):
-                    level = event.price_levels["level"]
-                    furthest = min(level, furthest) if trend == "LONG" else max(level, furthest)
+                    beyond.append((event.event_time_utc_ms, event.price_levels["level"]))
                 continue
             if event.type != "STRUCTURE_BREAK" or event.details["kind"] not in ("BOS", "CHOCH"):
                 continue
@@ -159,11 +159,15 @@ def test_after_a_change_of_character_comes_a_break_of_structure_never_another_on
                 own = [bar for bar in bars if began <= bar.open_utc_ms <= at]
                 up = trend == "LONG"
                 furthest = max(bar.high for bar in own) if up else min(bar.low for bar in own)
-                before, began = began, at
+                before, began, beyond = began, at, []
                 turns += 1
             elif against:
                 assert turned and past_start
-                assert event.price_levels["level"] == furthest
+                # Not one that the wick on trial itself made.
+                levels = [furthest, *(price for time, price in beyond if time < at)]
+                assert event.price_levels["level"] == (
+                    min(levels) if trend == "LONG" else max(levels)
+                )
                 began = before
                 taken_back += 1
             else:
@@ -224,7 +228,7 @@ def test_both_directions_are_marked_by_the_same_rules() -> None:
 
 def test_a_break_of_structure_goes_beyond_every_swing_of_the_trend() -> None:
     checked = 0
-    for seed in (21, 22, 23, 24):
+    for seed in range(21, 29):
         strategy = SmcV1Structure(timeframe="5m", start_utc_ms=START)
         trend, furthest = None, None
         for event in (event for bar in walk(seed, 1200) for event in strategy.on_bar("5m", bar)):
@@ -250,7 +254,7 @@ def test_only_the_outer_swings_of_the_trend_are_reported() -> None:
     """A reported swing is beyond the last level of its side, or the first one against the
     trend after a new swing with it, or settled by a break. The detector finds many more."""
     left_out = turns = 0
-    for seed in (21, 22, 23, 24):
+    for seed in range(21, 29):
         bars = walk(seed, 1200)
         strategy = SmcV1Structure(timeframe="5m", start_utc_ms=START)
         reported = [event for bar in bars for event in strategy.on_bar("5m", bar)]
@@ -374,12 +378,13 @@ def test_a_wick_beyond_the_high_a_pullback_began_at_ends_it_at_once() -> None:
     assert low.detected_at_utc_ms > on.close_utc_ms and low.details["label"] == "LL"
 
 
-def test_the_client_s_chart_is_marked_as_the_client_drew_it() -> None:
-    bars = to_bars(BEFORE + CHART)
-    first = len(BEFORE)
+def marks_on(before: list[Quad], chart: list[Quad]) -> list[tuple[str, int, int]]:
+    """What is marked, on which bar of the chart, and with which bar it became known."""
+    bars = to_bars(before + chart)
+    first = len(before)
     strategy = SmcV1Structure(timeframe="1H", start_utc_ms=0)
     by_close = {bar.close_utc_ms: at - first for at, bar in enumerate(bars)}
-    marks: list[tuple[str, int, int]] = []  # what, on which bar of the chart, known on which
+    marks: list[tuple[str, int, int]] = []
     for event in (event for bar in bars for event in strategy.on_bar("1H", bar)):
         known = by_close[event.detected_at_utc_ms]
         at = event.event_time_utc_ms // M5 - first
@@ -397,13 +402,18 @@ def test_the_client_s_chart_is_marked_as_the_client_drew_it() -> None:
             if "inducement" in event.referenced_swings:
                 end = event.referenced_swings["inducement"]["time_utc_ms"] // M5 - first
                 marks.append((event.details["inducement"], end, known))
+    return marks
+
+
+def test_the_client_s_chart_is_marked_as_the_client_drew_it() -> None:
+    marks = marks_on(chart_2026_12_25.BEFORE, chart_2026_12_25.CHART)
     assert [mark for mark in marks if mark[2] >= 20] == [
         ("HH", 20, 23),
-        ("CLOSED_BACK OB of 15", 26, 26),
         # Below the low of 15 and then above the high of 20.
         ("BOS of 20", 30, 30),
         ("LIQ_SWEEP of 15", 25, 30),
         ("IDM L", 25, 30),
+        ("NEW_INDUCEMENT OB of 7", 30, 30),
         ("OB from 20", 25, 30),
         ("LL", 25, 31),
         ("HH", 30, 33),
@@ -438,10 +448,116 @@ def test_the_client_s_chart_is_marked_as_the_client_drew_it() -> None:
     ]
 
 
+def test_the_client_s_chart_of_a_change_of_character_after_idm_l() -> None:
+    """IDM L is the lowest point between the last two breaks of structure there."""
+    marks = marks_on(chart_2026_12_25_idm.BEFORE, chart_2026_12_25_idm.CHART)
+    drawn = {"HH", "IDM L", "BOS of 11", "CHOCH of 23", "NEW TREND", "BOS of 34", "IDM H"}
+    assert [mark for mark in marks if mark[2] >= 14 and mark[0] in drawn] == [
+        ("HH", 11, 14),
+        ("BOS of 11", 20, 21),
+        ("IDM L", 16, 21),
+        ("HH", 21, 24),
+        # Bar 23 goes below IDM L, and 34 below the low of that one.
+        ("CHOCH of 23", 34, 34),
+        ("NEW TREND", 27, 34),
+        ("BOS of 34", 57, 58),
+        ("IDM H", 42, 58),
+    ]
+
+
+def test_the_client_s_chart_of_a_low_that_only_looks_like_idm_l() -> None:
+    """The lows that the client drew a line at are the ones of 25 and 45, each the lowest between
+    two breaks of structure. The pullback on the right goes below lows of its own only."""
+    marks = marks_on(chart_2026_12_25_between.BEFORE, chart_2026_12_25_between.CHART)
+    assert [mark for mark in marks if mark[2] >= 15] == [
+        ("HH", 15, 17),
+        ("HL", 25, 29),
+        ("BOS of 15", 37, 37),
+        ("HH", 38, 40),
+        ("HL", 45, 48),
+        ("BOS of 38", 58, 58),
+        ("HH", 58, 61),
+        ("HL", 60, 67),
+        # Below the low of 60, and still above the one of 45.
+        ("HL", 70, 74),
+        ("HL", 91, 100),
+        ("BOS of 58", 107, 107),
+    ]
+
+
+def test_only_beyond_the_furthest_point_between_two_breaks_is_a_sweep_or_a_turn() -> None:
+    swept = stayed = turns = 0
+    for seed in range(21, 45):
+        bars = walk(seed, 1200)
+        at = {bar.open_utc_ms: number for number, bar in enumerate(bars)}
+        strategy = SmcV1Structure(timeframe="5m", start_utc_ms=START)
+        first = base = None  # the first swing with the trend since its last BOS, and the level
+        last: int | None = None  # the bar of the break before
+        for bar in bars:
+            events = strategy.on_bar("5m", bar)
+            told = breaks_of(events, "BOS", "CHOCH", "INVALID_BOS")
+            sweeps = breaks_of(events, "LIQ_SWEEP")
+            for event in told:
+                level, broke = event.referenced_swings["level"], at[event.event_time_utc_ms]
+                if event.details["kind"] == "INVALID_BOS":
+                    first = first or level
+                    continue
+                if event.details["kind"] == "CHOCH" and base is not None:
+                    beyond = level["price"] * (1 if event.direction == "LONG" else -1) - base
+                    # Where the trend began can be that point itself.
+                    assert beyond > 0 or (event.details["past_start"] and beyond == 0)
+                    turns += 1
+                if event.details["kind"] == "CHOCH" or event.details["past_start"]:
+                    first = base = None
+                    last = broke
+                    continue
+                sign = -1 if event.direction == "LONG" else 1
+                begun, first = at[(first or level)["time_utc_ms"]], None
+                wicks = [bar.high if sign == 1 else -bar.low for bar in bars[begun + 1 : broke]]
+                if len(told) == 1 and base is not None and last is not None and begun >= last:
+                    if sweeps:
+                        assert sweeps[0].price_levels["level"] * sign == base
+                        swept += 1
+                    else:
+                        assert max(wicks) <= base
+                        stayed += 1
+                # The very first break has none before it.
+                base = max(wicks, default=None) if last is not None else None
+                last = broke
+    assert min(swept, stayed, turns) > 20, (swept, stayed, turns)
+
+
+def test_a_trend_with_an_inducement_turns_only_beyond_it() -> None:
+    beyond = without = 0
+    for seed in range(21, 33):
+        strategy = SmcV1Structure(timeframe="5m", start_utc_ms=START)
+        inducement: dict[str, Any] | None = None  # the latest one of this trend
+        before = None  # and of the one before, which can go on
+        for bar in walk(seed, 1200):
+            for event in breaks_of(strategy.on_bar("5m", bar), "BOS", "LIQ_SWEEP", "CHOCH"):
+                level, sign = event.price_levels["level"], 1 if event.direction == "LONG" else -1
+                kind = event.details["kind"]
+                if kind == "LIQ_SWEEP":
+                    inducement = event.referenced_swings["inducement"]
+                elif kind == "BOS" and event.details["past_start"]:
+                    inducement = before
+                elif kind == "CHOCH":
+                    if inducement is None:
+                        without += 1
+                    elif event.details["past_start"]:
+                        # The point a trend began at is never short of its inducement.
+                        assert (level - inducement["price"]) * sign >= 0
+                    else:
+                        assert (level - inducement["price"]) * sign > 0
+                        beyond += 1
+                    before, inducement = inducement, None
+    assert min(beyond, without) > 10, (beyond, without)
+
+
 def test_every_inducement_brings_an_order_block_and_there_is_one_at_a_time() -> None:
     begun = again = 0
     ends: Counter[str] = Counter()
-    for seed in range(21, 27):
+    for seed in range(21, 45):
         bars = walk(seed, 1200)
         strategy = SmcV1Structure(timeframe="5m", start_utc_ms=START)
         standing: StrategyEvent | None = None
@@ -503,8 +619,8 @@ def test_a_state_from_before_there_were_order_blocks_goes_on() -> None:
     expected = [e for e in whole if e.detected_at_utc_ms > BARS[399].close_utc_ms]
     plain = [e for e in expected if not e.type.startswith("ORDER_BLOCK")]
     assert [e for e in later if not e.type.startswith("ORDER_BLOCK")] == plain
-    # The block that stood by then is not known; soon they are the same.
-    soon = BARS[600].close_utc_ms
+    # The block that stood by then is not known; from the next one on they are the same.
+    soon = next(e for e in later if e.type == "ORDER_BLOCK").detected_at_utc_ms
     assert [e for e in later if e.detected_at_utc_ms > soon] == [
         e for e in expected if e.detected_at_utc_ms > soon
     ]
@@ -516,7 +632,7 @@ def test_a_new_trend_starts_from_the_bounce_before_the_change_of_character() -> 
     broken and the bar that broke it are not part of the bounce."""
     at = {bar.open_utc_ms: number for number, bar in enumerate(BARS)}
     bounces = pullbacks = swept = 0
-    for seed in range(21, 29):
+    for seed in range(21, 61):
         bars = walk(seed, 1200)
         strategy = SmcV1Structure(timeframe="5m", start_utc_ms=START)
         start: dict[str, Any] | None = None

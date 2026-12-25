@@ -9,18 +9,23 @@ open-source rules rather than rules of our own:
   (the client's rule, in ``structure.breaks``).
 * ``structure.labels``: HH / LH / HL / LL against the reported swing of the same kind before.
   Between a CHoCH down and the first BOS down after it, highs are named against the HH that
-  the CHoCH ended instead (mirrored: lows against the LL).
+  the CHoCH ended instead (mirrored: lows against the LL). A low of an up trend is named against
+  the lowest point between its last two BOS: HL until price goes below that, then LL.
 * ``structure.breaks``: a bar whose wick goes through the latest swing high or low is a
   break. With the trend it can be a break of structure (BOS). The first one against the trend
   is not shown when it happens and turns nothing. If the trend then goes on (a BOS), it
   was a liquidity sweep, and the furthest wick of that move is the inducement, named IDM H
   or IDM L in place of its HH or LL; both appear on the bar of that BOS. Going beyond the
-  swing that move ended at instead is the change of character (CHoCH). The sweep rule and
-  counting wicks are the client's choices. A swing is final some bars after it formed; when
-  a wick went through it in between, the break is reported on the bar that made the swing
-  final. An exception: after a first break against the trend, a wick beyond the point
-  where that move began makes the point final at once, so the BOS is not late. (Only of use
-  when ``DEPTH`` is more than 1: with 1, the detector has already accepted the point.)
+  swing that move ended at instead is the change of character (CHoCH). Only going below the
+  lowest point between the last two BOS of an up trend is a break against it (mirrored: above the
+  highest), so a low of the pullback alone never leads to a sweep, an IDM L or a CHoCH. In a
+  trend that has an IDM L (IDM H), the end of that move also has to be a low below its latest one
+  (a high above it), however far back that is.
+  These rules and counting wicks are the client's choices. A swing is final some bars after it
+  formed; when a wick went through it in between, the break is reported on the bar that made the
+  swing final. An exception: after a first break against the trend, a wick beyond the point where
+  that move began makes the point final at once, so the BOS is not late. (Only of use when
+  ``DEPTH`` is more than 1: with 1, the detector has already accepted the point.)
 * A bar that closes beyond the HH is a BOS at once. When only its wick is beyond, the bars after
   it say what it was (the client's rule): a BOS once one closes above the HH or goes above the
   wick, an INVALID BOS when a falling one closes back below the HH first. Nothing else changes
@@ -106,6 +111,13 @@ PAST_START: Final = True
 #: one once a later bar goes beyond that wick, and an invalid one when a falling (rising) bar
 #: closes back below (above) the HH (LL) first (the client's rule).
 WICK_TEST: Final = True
+#: Only going beyond the furthest point between the last two breaks of structure is a first break
+#: against the trend (the client's rule): it alone can become a liquidity sweep with its
+#: inducement, or lead to a change of character. A swing of the pullback going on is not enough.
+BETWEEN_BREAKS: Final = True
+#: A trend that has an inducement only turns once a swing against it is beyond its latest one, by
+#: a break of that swing (the client's choice). One without has only the rule above.
+PAST_INDUCEMENT: Final = True
 #: History before the start that a backtest on a small timeframe still gets, so that charts
 #: of larger ones have structure from the first screen: 100 bars of 4H. On real data a run
 #: started later usually agreed with a longer one after about 50 bars.
@@ -163,6 +175,8 @@ class SmcV1Structure:
             new_trend=NEW_TREND,
             past_start=PAST_START,
             wick_test=WICK_TEST,
+            between_breaks=BETWEEN_BREAKS,
+            past_inducement=PAST_INDUCEMENT,
             state=self.state.breaks,
         )
         self._blocks = OrderBlockWatch(self.state.order_block)
@@ -230,7 +244,7 @@ class SmcV1Structure:
         self._blocks.on_swing(found.swing, self.state.zigzag.leg[:-1])
         breaks, swing = self._breaks, found.swing
         known = breaks.watches(swing)  # a break made it a level, and told of it
-        start = breaks.took_over_from(swing.kind)
+        start = breaks.named_against(swing)
         counts = breaks.on_swing(swing, found.passed, found.passed_at_utc_ms, found.away)
         if known or not counts:
             return []
@@ -253,7 +267,7 @@ class SmcV1Structure:
         swing at that place, if any, is not reported again. Rarely it was reported before: a new
         low of the old trend can be the low the new one starts from. So a NEW TREND point has an
         id of its own."""
-        start = self._breaks.took_over_from(found.swing.kind)
+        start = self._breaks.named_against(found.swing)
         if found.role == "PULLBACK":
             return self._swing_event(found.swing, "PULLBACK_BEFORE_BOS", {}, start)
         details = {"name": "NEW TREND"}

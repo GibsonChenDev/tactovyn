@@ -798,8 +798,8 @@ def test_a_trend_not_seen_from_its_beginning_has_no_start() -> None:
         BreakWatch(wicks=True, sweep_first=True, outer_only=True, past_start=True)
 
 
-def tested(state: BreakWatchState | None = None) -> BreakWatch:
-    """All the rules, with a wick beyond the level on trial."""
+def tested(state: BreakWatchState | None = None, *, between_breaks: bool = False) -> BreakWatch:
+    """With a wick beyond the level on trial, on top of all the rules before."""
     return BreakWatch(
         wicks=True,
         sweep_first=True,
@@ -807,6 +807,7 @@ def tested(state: BreakWatchState | None = None) -> BreakWatch:
         new_trend=True,
         past_start=True,
         wick_test=True,
+        between_breaks=between_breaks,
         state=state,
     )
 
@@ -987,3 +988,242 @@ def test_when_it_fails_the_turn_stands_and_a_close_beyond_the_high_still_takes_i
 def test_a_wick_test_needs_wicks() -> None:
     with pytest.raises(ValueError):
         BreakWatch(wick_test=True)
+
+
+# ------------------------------------------- the lowest point between two breaks of structure
+
+
+def between(*, between_breaks: bool = True) -> BreakWatch:
+    """An up trend with highs at 150 and 170 and a break of each; 130 and 144 are the lows between
+    them. Then a high of 190 and a pullback to 165."""
+    watch = tested(between_breaks=between_breaks)
+    watch.on_swing(low(100, 0))
+    watch.on_swing(high(120, 5))
+    assert kinds(watch, bar(8, 125)) == [("BOS", "LONG")]
+    watch.on_swing(high(150, 10), away=low(142, 12))
+    assert kinds(watch, bar(14, 135, low=130)) == []
+    assert kinds(watch, bar(20, 151)) == [("BOS", "LONG")]
+    watch.on_swing(high(170, 22), away=low(160, 23))
+    assert kinds(watch, bar(26, 146, low=144)) == []
+    assert kinds(watch, bar(30, 171)) == [("BOS", "LONG")]
+    watch.on_swing(high(190, 32), away=low(172, 34))
+    watch.on_swing(low(165, 36), away=high(180, 38))
+    assert watch.swept() == []
+    return watch
+
+
+def test_a_low_of_the_pullback_is_not_swept_only_the_lowest_between_two_breaks() -> None:
+    for rule in (False, True):
+        watch = between(between_breaks=rule)
+        assert kinds(watch, bar(40, 160, low=144)) == []  # as low as the one between
+        assert kinds(watch, bar(44, 191)) == [("BOS", "LONG")]
+        assert [(x.crossing.level.price, x.inducement.price) for x in watch.swept()] == (
+            [] if rule else [(165, 144)]
+        )
+    watch = between()
+    assert kinds(watch, bar(40, 150, low=143)) == []
+    assert kinds(watch, bar(44, 191)) == [("BOS", "LONG")]
+    (sweep,) = watch.swept()
+    assert (sweep.crossing.level.time_utc_ms, sweep.crossing.level.price) == (26, 144)
+    assert sweep.inducement == Swing("LOW", 40, 143, 45)
+
+
+def test_nor_does_going_below_a_low_of_the_pullback_lead_to_a_turn() -> None:
+    for rule in (False, True):
+        watch = between(between_breaks=rule)
+        assert kinds(watch, bar(40, 160)) == []
+        assert watch.on_swing(low(158, 42), away=high(175, 44))
+        assert kinds(watch, bar(46, 155)) == ([] if rule else [("CHOCH", "SHORT")])
+    # Only once it is below 144 the move can end, and the trend turn.
+    assert watch.on_swing(low(150, 48), away=high(168, 50))
+    assert kinds(watch, bar(52, 143)) == []
+    assert watch.on_swing(low(140, 54), away=high(162, 56))
+    (found,) = watch.on_bar(bar(58, 139))
+    assert (found.kind, found.level.price) == ("CHOCH", 140)
+    assert [point.swing.price for point in watch.points()] == [162]
+
+
+def test_after_a_sweep_its_inducement_is_the_lowest_between_the_two() -> None:
+    watch = between()
+    assert kinds(watch, bar(40, 150, low=138)) == []
+    assert kinds(watch, bar(44, 191)) == [("BOS", "LONG")]
+    assert [sweep.inducement.price for sweep in watch.swept()] == [138]
+    watch.on_swing(high(210, 46), away=low(200, 48))
+    watch.on_swing(low(180, 50), away=high(205, 52))
+    assert kinds(watch, bar(54, 150, low=138)) == []
+    assert watch.state.against is None
+    assert kinds(watch, bar(56, 150, low=137)) == []
+    assert watch.state.against is not None and watch.state.against.crossing.level.price == 138
+
+
+def test_an_invalid_break_of_structure_is_not_one_of_the_two() -> None:
+    watch = between()
+    assert kinds(watch, bar(40, 182, open_=185, high=195)) == []
+    assert kinds(watch, bar(41, 150, open_=182)) == [("INVALID_BOS", "LONG")]
+    assert watch.state.against is None  # below 165, not below 144
+    assert watch.on_swing(high(195, 40), away=low(150, 41))
+    assert kinds(watch, bar(44, 196)) == [("BOS", "LONG")] and watch.swept() == []
+    # Measured from the high of 190, the first one after the break before.
+    assert watch.state.base is not None and watch.state.base.price == 150
+    # And below 144 it is a sweep, whatever the wick did in between.
+    watch = between()
+    assert kinds(watch, bar(40, 182, open_=185, high=195)) == []
+    assert kinds(watch, bar(41, 142, open_=182)) == [("INVALID_BOS", "LONG")]
+    assert kinds(watch, bar(44, 196)) == [("BOS", "LONG")]
+    assert [sweep.inducement.price for sweep in watch.swept()] == [142]
+
+
+def test_a_pullback_while_a_wick_is_on_trial_counts_for_the_next_break() -> None:
+    watch = between()
+    assert kinds(watch, bar(40, 189, open_=185, high=195)) == []
+    assert watch.on_swing(high(195, 40), away=low(188, 41))
+    assert kinds(watch, bar(42, 189, low=183)) == []
+    state = BreakWatchState.from_json(json.loads(json.dumps(watch.state.to_json())))
+    assert state == watch.state and state.trial is not None
+    assert state.trial.since is not None
+    assert (state.trial.since.time_utc_ms, state.trial.since.price) == (42, 183)
+    # The bar that settles it goes beyond the new high as well: that is the next break.
+    again = tested(state, between_breaks=True)
+    assert kinds(again, bar(44, 196, open_=190)) == [("BOS", "LONG"), ("BOS", "LONG")]
+    assert again.state.base is not None and again.state.base.price == 183
+    assert again.swept() == []
+
+
+def test_a_new_trend_goes_by_its_own_point_and_one_taken_back_by_its_inducement() -> None:
+    watch = between()
+    assert kinds(watch, bar(40, 143)) == []
+    assert watch.on_swing(low(140, 42), away=high(162, 44))
+    assert kinds(watch, bar(46, 139)) == [("CHOCH", "SHORT")]
+    assert watch.state.base is not None and watch.state.base.price == 162
+    assert watch.state.base.kind == "HIGH"
+    assert kinds(watch, bar(48, 163, low=135)) == []
+    assert watch.state.against is not None  # beyond NEW TREND
+    assert kinds(watch, bar(50, 191)) == [("BOS", "LONG")]
+    assert [sweep.inducement.price for sweep in watch.swept()] == [135]
+    assert watch.state.base.price == 135 and watch.state.base.kind == "LOW"
+
+
+def test_swings_against_the_trend_are_named_against_the_low_between() -> None:
+    watch = between()
+    assert watch.named_against(low(158, 42)) == watch.state.base
+    assert watch.named_against(high(200, 42)) is None  # the high before it, as ever
+    # The low between two breaks can become a swing only after the second: against the one before.
+    named = watch.named_against(low(144, 26))
+    assert named is not None and named.price == 130
+    assert between(between_breaks=False).named_against(low(158, 42)) is None
+
+
+def test_the_low_between_round_trips_and_older_states_still_load() -> None:
+    watch = between()
+    saved = json.loads(json.dumps(watch.state.to_json()))
+    state = BreakWatchState.from_json(saved)
+    assert state == watch.state and state.base is not None and state.base.price == 144
+    for key in ("base", "base_broken", "base_before"):
+        del saved[key]
+    old = tested(BreakWatchState.from_json(saved), between_breaks=True)
+    # It goes by the low of the pullback until the next break of structure.
+    assert kinds(old, bar(40, 160)) == []
+    assert old.state.against is not None
+    assert kinds(old, bar(44, 191)) == [("BOS", "LONG")]
+    assert old.state.base is not None and old.state.base.price == 160
+
+
+def test_the_low_between_two_breaks_needs_the_rules_it_builds_on() -> None:
+    with pytest.raises(ValueError):
+        BreakWatch(wicks=True, sweep_first=True, outer_only=True, between_breaks=True)
+
+
+# ------------------------------------------- no turn before the latest inducement
+
+
+def with_inducement(*, past_inducement: bool = True) -> BreakWatch:
+    """An up trend with IDM L at 124. Then a high of 170, a pullback to 145, and a bar below it."""
+    watch = tested()
+    watch.past_inducement = past_inducement
+    watch.on_swing(low(100, 0))
+    watch.on_swing(high(120, 5))
+    assert kinds(watch, bar(8, 125)) == [("BOS", "LONG")]
+    watch.on_swing(high(150, 10))
+    watch.on_swing(low(130, 15))
+    assert kinds(watch, bar(20, 128, low=124)) == []
+    assert kinds(watch, bar(30, 151)) == [("BOS", "LONG")]
+    assert [sweep.inducement.price for sweep in watch.swept()] == [124]
+    watch.on_swing(high(170, 32))
+    watch.on_swing(low(145, 36))
+    assert kinds(watch, bar(40, 143)) == []
+    return watch
+
+
+def test_below_the_higher_low_alone_there_is_no_change_of_character() -> None:
+    """It takes a low below IDM L, and then price below that one."""
+    for rule in (False, True):
+        watch = with_inducement(past_inducement=rule)
+        assert watch.on_swing(low(140, 42), away=high(150, 44))
+        told = kinds(watch, bar(46, 139))
+        assert told == ([] if rule else [("CHOCH", "SHORT")])
+    assert watch.on_swing(low(132, 48), away=high(148, 50))
+    assert kinds(watch, bar(52, 124)) == []
+    assert watch.on_swing(low(124, 54), away=high(141, 56))  # as low as IDM L is not below it
+    assert kinds(watch, bar(58, 122)) == []
+    assert watch.on_swing(low(120, 60), away=high(139, 62))
+    (found,) = watch.on_bar(bar(64, 119))
+    assert (found.kind, found.level.price, found.past_start) == ("CHOCH", 120, False)
+    assert [point.swing.price for point in watch.points()] == [139]
+    assert watch.swept() == [] and watch.state.inducement is None
+
+
+def test_when_the_trend_goes_on_the_low_between_is_the_next_inducement() -> None:
+    watch = with_inducement()
+    assert kinds(watch, bar(42, 142, low=140)) == []
+    assert watch.on_swing(low(140, 42), away=high(150, 44))
+    assert kinds(watch, bar(50, 171)) == [("BOS", "LONG")]
+    (sweep,) = watch.swept()
+    assert (sweep.crossing.level.price, sweep.inducement.price) == (145, 140)
+    # Now a low below 140 will do.
+    watch.on_swing(high(190, 52))
+    watch.on_swing(low(160, 56))
+    assert kinds(watch, bar(58, 137)) == []
+    assert watch.on_swing(low(136, 60), away=high(150, 62))
+    assert kinds(watch, bar(64, 135)) == [("CHOCH", "SHORT")]
+
+
+def test_without_an_inducement_yet_the_higher_low_will_do() -> None:
+    watch = tested()
+    watch.past_inducement = True
+    watch.on_swing(low(100, 0))
+    watch.on_swing(high(150, 5))
+    assert kinds(watch, bar(8, 151)) == [("BOS", "LONG")]
+    watch.on_swing(high(170, 10))
+    watch.on_swing(low(145, 15))
+    assert kinds(watch, bar(20, 143)) == []
+    assert watch.on_swing(low(140, 22), away=high(150, 24))
+    assert kinds(watch, bar(26, 139)) == [("CHOCH", "SHORT")]
+
+
+def test_a_new_trend_has_no_inducement_and_the_one_before_gets_its_own_back() -> None:
+    watch = with_inducement()
+    assert watch.on_swing(low(120, 42), away=high(139, 44))
+    assert kinds(watch, bar(46, 119)) == [("CHOCH", "SHORT")]
+    assert watch.state.inducement is None
+    saved = json.loads(json.dumps(watch.state.to_json()))
+    state = BreakWatchState.from_json(saved)
+    assert state == watch.state and state.ended is not None and state.ended.inducement is not None
+    assert state.ended.inducement.price == 124
+    # Beyond the high of 170 the up trend has gone on, with a new one.
+    assert kinds(watch, bar(60, 171)) == [("BOS", "LONG")]
+    assert watch.state.inducement is not None and watch.state.inducement.price == 119
+
+
+def test_an_inducement_round_trips_and_older_states_still_load() -> None:
+    watch = with_inducement()
+    saved = json.loads(json.dumps(watch.state.to_json()))
+    state = BreakWatchState.from_json(saved)
+    assert state == watch.state and state.inducement == Swing("LOW", 20, 124, 31)
+    del saved["inducement"]
+    old = BreakWatchState.from_json(saved)
+    assert old.inducement is None  # goes by the higher low until the next one
+
+
+def test_the_inducement_rule_needs_the_sweep_rule() -> None:
+    with pytest.raises(ValueError):
+        BreakWatch(past_inducement=True)
