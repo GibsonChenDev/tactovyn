@@ -34,7 +34,8 @@ import {
 } from './overlays/register'
 import { barFeeds, type BarFeed } from './barFeed'
 import { chartRange, type ChartRange } from './chartRange'
-import { charts, scrollChartTo } from './chartRegistry'
+import { charts, LOCATED_BARS_AFTER } from './chartRegistry'
+import { barAt, viewOnScreen, type HeldView, type View } from './chartView'
 import { inkOn, useChartBackground } from './chartBackground'
 import { DrawingToolbar } from './DrawingToolbar'
 import { currentPath, openPaths, type OpenPath } from './openPaths'
@@ -44,8 +45,10 @@ import { chartStyles, palette, refreshPalette, type CandleScheme } from './palet
 import { bucketOpenMs, TIMEFRAME_MS, TIMEFRAME_PERIOD, type Timeframe } from './timeframes'
 
 const PAGE_SIZE = 800
-/** Going to an old moment loads one page, with this many bars after the moment. */
-const BARS_PAST_MOMENT = 200
+/** Going to an old moment loads one page, with at least and at most this many bars after the moment. */
+const BARS_PAST_MOMENT = { least: 200, most: 600 }
+/** Empty space to the right of the newest bar. */
+const RIGHT_GAP_PX = 80
 const DRAWINGS_GROUP = 'drawings'
 const TRADES_GROUP = 'trades'
 const STRUCTURE_GROUP = 'structure'
@@ -249,6 +252,7 @@ export function KChart(props: KChartProps) {
       styles: chartStyles(refreshPalette()),
     })
     if (!chart) return
+    chart.setOffsetRightDistance(RIGHT_GAP_PX)
     chartRef.current = chart
     charts.set(chartId, chart)
 
@@ -256,8 +260,28 @@ export function KChart(props: KChartProps) {
       feed.atEdge = value
       setAtEdge(value)
     }
-    /** The moment to go to once the bars around it have arrived. */
-    let going: number | null = null
+    /** The view to go to once its bars have arrived; null: the newest bar. */
+    let going: View | null = null
+    /** The view the chart was last brought to. */
+    let held: HeldView | null = null
+    const barsAfter = (view: View) =>
+      view.barsAfter ?? Math.floor((chart.getSize(CANDLE_PANE, 'main')?.width ?? 0) / chart.getBarSpace().bar / 2)
+    /** Bring a view onto the screen from the bars the chart has. */
+    const show = (view: View, animationMs: number) => {
+      const bars = chart.getDataList()
+      if (!bars.length) return
+      const [index, last] = [barAt(bars, view.utcMs), bars.length - 1]
+      const right = index + barsAfter(view)
+      if (feed.atEdge && right >= last) {
+        // No more empty space than usual beyond the newest bar.
+        chart.scrollToRealTime(animationMs)
+        held = { ...view, shownAfter: last + RIGHT_GAP_PX / chart.getBarSpace().bar - index }
+      } else {
+        chart.scrollToDataIndex(right, animationMs)
+        held = { ...view, shownAfter: right - index }
+      }
+    }
+    const isLoading = () => feed.atEdge && feed.syncedTo === null
     /** Counts the times the chart started over; pages asked for before that are dropped. */
     let loads = 0
     let range: ChartRange | null = null
@@ -276,17 +300,26 @@ export function KChart(props: KChartProps) {
       push: () => {},
       reload: () => {
         going = null
+        held = null
         chart.resetData()
       },
-      locate: (utcMs) => {
-        const bars = chart.getDataList()
-        const [first, last] = [bars[0]?.timestamp, bars.at(-1)?.timestamp]
-        const loading = feed.atEdge && feed.syncedTo === null
-        if (!loading && first !== undefined && last !== undefined && first <= utcMs && (feed.atEdge || utcMs <= last)) {
-          scrollChartTo(chart, feed.timeframe, utcMs, 200)
+      follow: () => {
+        if (!feed.atEdge || isLoading()) {
+          feed.reload()
           return
         }
-        going = utcMs
+        held = null
+        chart.scrollToRealTime(160)
+      },
+      locate: (utcMs) => {
+        const view: View = { utcMs, barsAfter: LOCATED_BARS_AFTER }
+        const bars = chart.getDataList()
+        const [first, last] = [bars[0]?.timestamp, bars.at(-1)?.timestamp]
+        if (!isLoading() && first !== undefined && last !== undefined && first <= utcMs && (feed.atEdge || utcMs <= last)) {
+          show(view, 200)
+          return
+        }
+        going = view
         chart.resetData()
       },
     }
@@ -298,21 +331,31 @@ export function KChart(props: KChartProps) {
         if (type === 'update') return
         const target = targetRef.current
         if (type === 'init') {
+          // Another timeframe keeps showing the moment on screen. While one is still loading,
+          // the bars on screen are those of the timeframe before it, and `going` is known.
+          if (target.timeframe !== feed.timeframe && !isLoading()) {
+            going = viewOnScreen(chart.getDataList(), chart.getVisibleRange(), feed.atEdge, feed.timeframe, held)
+          }
+          held = null
           loads += 1
           setStatus('loading')
           feed.timeframe = target.timeframe
           feed.syncedTo = null
           setEdge(true)
         }
-        const [load, moment] = [loads, type === 'init' ? going : null]
+        const [load, view] = [loads, type === 'init' ? going : null]
+        const past = view && Math.min(Math.max(barsAfter(view), BARS_PAST_MOMENT.least), BARS_PAST_MOMENT.most)
+        const until = view && past ? bucketOpenMs(view.utcMs, target.timeframe) + past * TIMEFRAME_MS[target.timeframe] : null
+        /** The newest page is asked for: there is no moment to go to, or that page has it. */
+        const newest = type === 'init' && (until === null || until >= cursorRef.current)
         const isCurrent = () =>
           load === loads && targetRef.current.sessionId === target.sessionId && targetRef.current.timeframe === target.timeframe
         try {
           const at =
             type === 'init'
-              ? moment === null
+              ? newest || until === null
                 ? {}
-                : { before: bucketOpenMs(moment, target.timeframe) + BARS_PAST_MOMENT * TIMEFRAME_MS[target.timeframe] }
+                : { before: until }
               : timestamp === null
                 ? {}
                 : type === 'forward'
@@ -321,7 +364,7 @@ export function KChart(props: KChartProps) {
           const page = await api.sessionBars(target.sessionId, target.timeframe, at, PAGE_SIZE)
           if (!isCurrent()) return // superseded by a newer request
           const behind = page.cursor_utc_ms < cursorRef.current
-          if (type === 'init' && moment === null && behind) {
+          if (newest && behind) {
             // The replay moved while this was loading: what arrived is already behind.
             chart.resetData()
             return
@@ -337,14 +380,12 @@ export function KChart(props: KChartProps) {
             callback(bars.map(toKLine), { forward: false, backward: !reached })
           } else {
             const bars = page.partial ? [...page.bars, page.partial] : page.bars
-            if (type === 'init' && moment !== null) setEdge(false)
-            callback(bars.map(toKLine), { forward: page.has_more, backward: moment !== null })
+            if (type === 'init' && !newest) setEdge(false)
+            callback(bars.map(toKLine), { forward: page.has_more, backward: type === 'init' && !newest })
             if (type === 'init') {
-              if (moment === null) feed.syncedTo = page.cursor_utc_ms
-              else {
-                going = null
-                scrollChartTo(chart, target.timeframe, moment, 0)
-              }
+              if (newest) feed.syncedTo = page.cursor_utc_ms
+              going = null
+              if (view) show(view, 0)
               setStatus(bars.length ? 'ready' : 'empty')
             }
           }

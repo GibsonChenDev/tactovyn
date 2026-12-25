@@ -103,7 +103,9 @@ export function ChartPane(props: ChartPaneProps) {
             data-testid={`viewing-other-${chartId}`}
             className="hidden h-6 shrink-0 items-center rounded-sm border border-border px-1.5 text-[11px] whitespace-nowrap text-muted hover:bg-hover hover:text-text xl:inline-flex"
           >
-            {anyTimeframe ? null : `僅查看 ${timeframe} · `}回到 {strategyTimeframe}
+            {/* Without the first part when it would push "back to the newest bar" out of the pane. */}
+            {anyTimeframe ? null : <span className="hidden @[620px]:inline">僅查看 {timeframe} ·&nbsp;</span>}
+            回到 {strategyTimeframe}
           </button>
         ) : null}
         <div className="ml-auto flex items-center">

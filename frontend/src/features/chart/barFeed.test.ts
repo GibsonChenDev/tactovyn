@@ -27,7 +27,7 @@ function result(from: number, to: number, bars: AdvanceResult['bars']): AdvanceR
 }
 
 function feed(overrides: Partial<BarFeed>): BarFeed {
-  return { timeframe: '1H', syncedTo: 100, atEdge: true, push: vi.fn(), reload: vi.fn(), locate: vi.fn(), ...overrides }
+  return { timeframe: '1H', syncedTo: 100, atEdge: true, push: vi.fn(), reload: vi.fn(), follow: vi.fn(), locate: vi.fn(), ...overrides }
 }
 
 afterEach(() => barFeeds.clear())

@@ -449,3 +449,114 @@ test.describe('workspace at each viewport', () => {
     await expect(page.getByTestId('pane-anchor')).toBeHidden()
   })
 })
+
+test.describe('changing the timeframe keeps the moment on screen', () => {
+  test.use({ viewport: { width: 1440, height: 900 } })
+
+  const MINUTE = 60_000
+  const MINUTES: Record<string, number> = { '1m': 1, '5m': 5, '15m': 15, '30m': 30, '1H': 60, '4H': 240, '1D': 1440, '1W': 10080 }
+
+  /** Open time of the bar in the middle of the chart, and of the last bar on screen. */
+  const view = (page: Page) =>
+    page.evaluate(() => {
+      interface C {
+        getVisibleRange: () => { from: number; to: number; realFrom: number; realTo: number }
+        getDataList: () => { timestamp: number }[]
+      }
+      const chart = (window as unknown as { __tactovynCharts: Map<string, C> }).__tactovynCharts.get('anchor')!
+      const bars = chart.getDataList()
+      const { from, to, realFrom, realTo } = chart.getVisibleRange()
+      const middle = Math.max(0, Math.min(bars.length - 1, Math.floor((realFrom + realTo - 1.5) / 2)))
+      return { first: bars[from]!.timestamp, middle: bars[middle]!.timestamp, last: bars[Math.min(to, bars.length) - 1]!.timestamp, newest: bars.at(-1)!.timestamp }
+    })
+  const ready = (page: Page) => expect(page.getByTestId('chart-anchor')).toHaveAttribute('data-status', 'ready')
+  const pick = async (page: Page, timeframe: string) => {
+    const bars = page.waitForResponse((r) => r.url().includes('/bars') && r.url().includes(`timeframe=${timeframe}`))
+    await page.getByTestId(`tf-anchor-${timeframe}`).click()
+    await bars
+    await ready(page)
+  }
+  /** Drag the left chart back in time. */
+  const goBack = async (page: Page, times: number) => {
+    const box = (await page.getByTestId('chart-anchor').boundingBox())!
+    for (let i = 0; i < times; i++) {
+      await page.mouse.move(box.x + 80, box.y + 300)
+      await page.mouse.down()
+      await page.mouse.move(box.x + box.width - 120, box.y + 300, { steps: 6 })
+      await page.waitForTimeout(80) // no fling
+      await page.mouse.up()
+    }
+  }
+
+  test('on every timeframe, and back again', async ({ page }) => {
+    const session = await openWorkspace(page)
+    await goBack(page, 2)
+    await page.waitForTimeout(400)
+    const start = await view(page)
+    expect(start.last).toBeLessThan(session.cursor_utc_ms - 3 * 86_400_000)
+    const moment = start.middle + 30 * MINUTE
+    for (const timeframe of ['5m', '1m', '15m', '30m', '4H', '1D', '1W', '5m', '1H']) {
+      await pick(page, timeframe)
+      const barMs = MINUTES[timeframe]! * MINUTE
+      await expect
+        .poll(async () => {
+          const { first, last } = await view(page)
+          return first <= moment && moment < last + barMs
+        })
+        .toBe(true)
+      // On the smaller ones the newest bar is far away, so the moment is in the middle.
+      if (barMs <= 60 * MINUTE) {
+        await expect.poll(async () => Math.abs((await view(page)).middle + barMs / 2 - moment) / barMs).toBeLessThanOrEqual(2)
+      }
+    }
+    // Back on the first timeframe, nothing has moved.
+    expect((await view(page)).middle).toBe(start.middle)
+  })
+
+  test('two quick changes do not lose it', async ({ page }) => {
+    await openWorkspace(page)
+    await goBack(page, 2)
+    await page.waitForTimeout(400)
+    const moment = (await view(page)).middle + 30 * MINUTE
+    await page.getByTestId('tf-anchor-4H').click()
+    await page.getByTestId('tf-anchor-15m').click()
+    await ready(page)
+    await expect.poll(async () => Math.abs((await view(page)).middle - moment)).toBeLessThanOrEqual(30 * MINUTE)
+  })
+
+  test('a chart at the newest bar stays there, also after going back to it', async ({ page }) => {
+    await openWorkspace(page)
+    for (const timeframe of ['5m', '4H', '1H']) {
+      await pick(page, timeframe)
+      await expect.poll(async () => { const v = await view(page); return v.last === v.newest }).toBe(true)
+    }
+    await goBack(page, 2)
+    await page.waitForTimeout(400)
+    // The day chart has the newest bar on screen; asking for the newest bar there lets go of the old moment.
+    await pick(page, '1D')
+    await page.getByTestId('pane-anchor').getByLabel('回到最新 K 線').click()
+    await pick(page, '5m')
+    await expect.poll(async () => { const v = await view(page); return v.last === v.newest }).toBe(true)
+    // The replay carries on from there.
+    const { newest } = await view(page)
+    await page.getByTestId('replay-unit').selectOption('15m')
+    await page.getByTestId('replay-step').click()
+    await expect.poll(async () => { const v = await view(page); return v.last === v.newest && v.newest > newest }).toBe(true)
+  })
+
+  test('the replay goes on while the chart is kept in the past', async ({ page }) => {
+    await openWorkspace(page)
+    await goBack(page, 2)
+    await page.waitForTimeout(400)
+    await pick(page, '15m')
+    const before = await view(page)
+    await page.getByTestId('replay-unit').selectOption('15m')
+    for (let i = 0; i < 3; i++) {
+      const cursor = await page.getByTestId('replay-cursor').innerText()
+      await page.getByTestId('replay-step').click()
+      await expect(page.getByTestId('replay-cursor')).not.toHaveText(cursor)
+    }
+    const after = await view(page)
+    expect([after.first, after.last]).toEqual([before.first, before.last])
+  })
+})

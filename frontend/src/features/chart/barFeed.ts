@@ -21,6 +21,8 @@ export interface BarFeed {
   push: (bar: Bar) => void
   /** Load the newest bars again. */
   reload: () => void
+  /** Go to the newest bar, loading it when the chart does not have it. */
+  follow: () => void
   /** Bring a moment into view, loading the bars around it when the chart does not have them. */
   locate: (utcMs: number) => void
 }
