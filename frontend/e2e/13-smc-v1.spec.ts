@@ -20,7 +20,7 @@ interface ServerEvent {
   detected_at_utc_ms: number
   direction: 'LONG' | 'SHORT' | null
   swings: { swing?: Swing; previous?: Swing; level?: Swing; inducement?: Swing }
-  details: { label?: string | null; name?: string; kind?: string; inducement?: string; broke_at_utc_ms?: number }
+  details: { label?: string | null; name?: string; kind?: string; past_start?: boolean; inducement?: string; broke_at_utc_ms?: number }
 }
 interface ServerStrategy {
   cursor_utc_ms: number
@@ -175,9 +175,11 @@ test('the chart draws final swings, their labels, CHoCH, BOS and liquidity sweep
   expect(boses.length).toBeGreaterThan(0)
   expect(sweeps.length).toBeGreaterThan(0)
   expect(chochs.length + boses.length + sweeps.length).toBe(breaks.length)
-  // With the trend: a break of structure. Against it: a change of character, which turns it.
+  // With the trend: a break of structure. Against it: a change of character, which turns it, and
+  // after that the new trend goes on, or price goes beyond the end of the old one: that has gone on.
   expect(starts.map((event) => event.detected_at_utc_ms)).toEqual(chochs.map((event) => event.detected_at_utc_ms))
   let trend: string | null = null
+  let turned = false
   for (const event of breaks) {
     expect(event.detected_at_utc_ms).toBeGreaterThanOrEqual(event.swings.level!.confirmed_at_utc_ms)
     if (event.details.kind === 'LIQ_SWEEP') {
@@ -189,8 +191,11 @@ test('the chart draws final swings, their labels, CHoCH, BOS and liquidity sweep
       continue
     }
     expect(event.swings.inducement).toBeUndefined()
-    expect(event.details.kind).toBe(trend !== null && trend !== event.direction ? 'CHOCH' : 'BOS')
+    const against = trend !== null && trend !== event.direction
+    expect(event.details.kind).toBe(against && !turned ? 'CHOCH' : 'BOS')
+    if (event.details.kind === 'BOS') expect(event.details.past_start).toBe(against)
     trend = event.direction ?? null
+    turned = event.details.kind === 'CHOCH'
   }
 
   await expectStructure(page, 'anchor', expected(served, '15m'))

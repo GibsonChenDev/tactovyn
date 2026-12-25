@@ -8,6 +8,9 @@ So a swing that only equals the previous one did not exceed it and takes the "in
 name (LH or HL). The first high and the first low have nothing to be compared with and
 get no label.
 
+A caller that knows where the trend began can have a swing compared with that point instead.
+The point itself is then the extreme it is taken for: a higher high or a lower low.
+
 The labeller only compares; which points are swings is decided elsewhere (``zigzag``).
 """
 
@@ -61,17 +64,18 @@ class SwingLabeler:
         swings = [swing for swing in last if swing and swing.time_utc_ms < before_utc_ms]
         return max(swings, key=lambda swing: swing.time_utc_ms, default=None)
 
-    def add(self, swing: Swing) -> LabelledSwing:
+    def add(self, swing: Swing, start: Swing | None = None) -> LabelledSwing:
+        """``start``: compare with this point of the same kind, not with the swing before."""
         state = self.state
         label: StructureLabel | None = None
         if swing.kind == "HIGH":
-            previous = state.last_high
-            if previous is not None:
-                label = "HH" if swing.price > previous.price else "LH"
-            state.last_high = swing
+            previous, state.last_high = start or state.last_high, swing
         else:
-            previous = state.last_low
-            if previous is not None:
-                label = "LL" if swing.price < previous.price else "HL"
-            state.last_low = swing
+            previous, state.last_low = start or state.last_low, swing
+        if previous is not None:
+            itself = start is not None and swing.time_utc_ms == start.time_utc_ms
+            if swing.kind == "HIGH":
+                label = "HH" if itself or swing.price > previous.price else "LH"
+            else:
+                label = "LL" if itself or swing.price < previous.price else "HL"
         return LabelledSwing(swing, label, previous)

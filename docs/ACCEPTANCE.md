@@ -1001,9 +1001,9 @@ Liq Sweep 與 IDM 全部和 BOS 同一根。每一個順勢的 BOS 都超過那�
 | `npx vitest run`、`npx tsc -b`、`npx oxlint` | 通過 |
 | `npx playwright test`（全部規格檔） | 通過，124 項 |
 
-## SMC_v1：NEW TREND、不數根數的高低點、跌破起點（2026-12-25）
+## SMC_v1：NEW TREND、不數根數的高低點、跌破起點、只有一個 CHoCH（2026-12-25）
 
-決策：X169、X170、X171。程式：`backend/app/domain/strategy/structure/breaks.py`（`new_trend`、`past_start`）、`structure/zigzag.py`（`away`）、`smc_v1/v0_1_0.py`、`frontend/src/features/strategy/structureLayer.ts`、`marks.ts`。
+決策：X169、X170、X171、X172。程式：`backend/app/domain/strategy/structure/breaks.py`（`new_trend`、`past_start`）、`structure/zigzag.py`（`away`）、`smc_v1/v0_1_0.py`、`frontend/src/features/strategy/structureLayer.ts`、`marks.ts`。
 
 需求方的圖放進測試 `tests/unit/chart_2026_12_25.py`（從截圖讀出的 93 根 K 線，前面接一段假設的上漲）。程式標出來的結果：
 
@@ -1024,34 +1024,37 @@ Liq Sweep 與 IDM 全部和 BOS 同一根。每一個順勢的 BOS 都超過那�
 
 | 商品 | 時間框架 | 波段點 | BOS | CHoCH | Liq Sweep |
 | --- | --- | --- | --- | --- | --- |
-| XAUUSD | 15m | 2752／6290 | 792／1759 | 390／870 | 249／450 |
-| XAUUSD | 30m | 1298／3344 | 377／915 | 184／468 | 113／227 |
-| XAUUSD | 1H | 742／1523 | 220／425 | 107／207 | 58／110 |
-| XAUUSD | 4H | 221／493 | 71／138 | 31／67 | 14／34 |
-| BTCUSD | 15m | 3539／7814 | 950／2058 | 534／1137 | 308／498 |
-| BTCUSD | 30m | 1819／3808 | 506／1031 | 264／530 | 168／265 |
-| BTCUSD | 1H | 1027／2023 | 303／548 | 137／282 | 90／129 |
-| BTCUSD | 4H | 240／597 | 58／176 | 45／75 | 11／39 |
+| XAUUSD | 15m | 2752／6063 | 792／1885 | 390／621 | 249／657 |
+| XAUUSD | 30m | 1298／3139 | 377／958 | 184／320 | 113／334 |
+| XAUUSD | 1H | 742／1494 | 220／463 | 107／150 | 58／156 |
+| XAUUSD | 4H | 221／434 | 71／135 | 31／41 | 14／44 |
+| BTCUSD | 15m | 3539／7388 | 950／2188 | 534／796 | 308／766 |
+| BTCUSD | 30m | 1819／3676 | 506／1115 | 264／374 | 168／389 |
+| BTCUSD | 1H | 1027／1913 | 303／588 | 137／187 | 90／195 |
+| BTCUSD | 4H | 240／569 | 58／178 | 45／59 | 11／53 |
 
 | 檢查（同一批資料，318,409 根 K 線） | 結果 |
 | --- | --- |
-| 每一次 CHoCH 都有 NEW TREND，而且是水平線的起點和突破那根中間最遠的影線，不含這兩根 | 3,636 次全部符合 |
-| 其中逆勢穿過整段趨勢起點的 CHoCH | 858 次 |
-| 沒有突破 NEW TREND 就 BOS 時，標出的 LH／HL 是那段期間最遠的影線 | 2,087 次全部符合 |
+| 每一次 CHoCH 都有 NEW TREND，而且是水平線的起點和突破那根中間最遠的影線，不含這兩根 | 2,548 次全部符合 |
+| 其中逆勢穿過整段趨勢起點的 CHoCH | 187 次 |
+| CHoCH 之後沒有 BOS 又出現 CHoCH（前一版 31%） | 0 次 |
+| CHoCH 之後走過最前面的 HH（LL），標 BOS 的水平線在那段趨勢最遠的影線上 | 705 次全部符合 |
+| IDM 是從被掃的價位到 BOS 之間最遠的影線 | 2,594 次全部符合 |
+| 多空鏡像：把行情上下顛倒重跑，標示的位置、時間與名稱 | 完全相同 |
 | 識別碼不重複；同一根 K 線不會同時有 BOS 與 CHoCH | 符合 |
 | 往前多讀 2,000 根再開始算，和從頭算比（320 個起點，每個比 300 根） | 完全相同 |
-| 往前多讀 500 根（實際使用的長度） | 318 個相同，2 個不同 |
+| 往前多讀 500 根（實際使用的長度） | 314 個相同，6 個不同 |
 | 中途存檔再繼續，和一次算完比 | 完全相同 |
-| CHoCH 之後沒有 BOS 又反方向 CHoCH | 33%（前一版 31%） |
 
 已知限制：
 
-1. 標示的數量是前一版的兩倍多，盤整時 BOS 與 CHoCH 也比較多。
+1. 標示的數量是前一版的兩倍多，盤整時 BOS 也比較多。
 2. 盤整時價格一直在兩個價位中間，會很久沒有新的 BOS 或 CHoCH。
-3. NEW TREND 只標出來並當作價位使用，不是訊號，也不代表勝率。
+3. CHoCH 標出來就不會消失。2,548 次裡有 705 次（28%）後來又走過最前面的 HH 或 LL，那裡會標 BOS。
+4. NEW TREND 只標出來並當作價位使用，不是訊號，也不代表勝率。
 
 | 檢查 | 結果 |
 | --- | --- |
-| `uv run pytest`（後端全部）、`ruff check`、`ruff format --check`、`mypy app` | 通過，589 項 |
+| `uv run pytest`（後端全部）、`ruff check`、`ruff format --check`、`mypy app` | 通過，597 項 |
 | `npx vitest run`、`npx tsc -b`、`npx oxlint` | 通過，189 項 |
 | `npx playwright test`（全部規格檔） | 通過，124 項 |

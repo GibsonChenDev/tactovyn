@@ -62,6 +62,20 @@ def test_an_equal_swing_did_not_exceed_the_previous_one() -> None:
     assert labeler.add(high(150, 30)).label == "LH"
 
 
+def test_a_swing_can_be_compared_with_where_the_trend_began_instead() -> None:
+    labeler = SwingLabeler()
+    start = high(170, 10)
+    for swing in (low(100, 0), start, low(90, 20), high(140, 30)):
+        labeler.add(swing)
+    found = labeler.add(high(150, 40), start)  # above the high before it, below the start
+    assert (found.label, found.compared_to) == ("LH", start)
+    # It is the high before the next one all the same.
+    assert labeler.add(high(160, 50)).compared_to == high(150, 40)
+    # The start itself is the furthest point of the trend before.
+    assert labeler.add(start, start).label == "HH"
+    assert labeler.add(low(90, 20), low(90, 20)).label == "LL"
+
+
 def test_the_labeller_continues_from_its_saved_state() -> None:
     labeler = SwingLabeler()
     labeler.add(low(100, 0))

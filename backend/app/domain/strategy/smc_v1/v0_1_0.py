@@ -8,6 +8,8 @@ open-source rules rather than rules of our own:
   pullback from it. Swings between the two are left out until price goes beyond one of them
   (the client's rule, in ``structure.breaks``).
 * ``structure.labels``: HH / LH / HL / LL against the reported swing of the same kind before.
+  Between a CHoCH down and the first BOS down after it, highs are named against the HH that
+  the CHoCH ended instead (mirrored: lows against the LL).
 * ``structure.breaks``: a bar whose wick goes through the latest swing high or low is a
   break. With the trend it is a break of structure (BOS). The first one against the trend
   is not shown when it happens and turns nothing. If the trend then goes on (a BOS), it
@@ -21,7 +23,10 @@ open-source rules rather than rules of our own:
 * With a CHoCH, the furthest wick of the bounce before it is named NEW TREND (the client's
   rule). Until the new trend has its first BOS, that is the level against it. If price never
   went beyond it, that BOS names the furthest pullback before it as LH or HL.
-* A move against the trend that goes beyond the point where the trend began is a CHoCH at once,
+* Until that first BOS there is no second CHoCH (the client's rule). Only a wick beyond the HH
+  that the CHoCH ended takes the turn back. The up trend has gone on then: a BOS at that HH,
+  and a liquidity sweep of the HL that was broken first, with IDM L at the low between.
+* A move that goes beyond the point where a trend with a BOS of its own began is a CHoCH at once,
   without a second break: the whole of it has been taken back.
 
 The rules need the bars of one timeframe only and mean the same on every one, so a chart
@@ -81,7 +86,7 @@ OUTER_ONLY: Final = True
 #: The high of the bounce before a CHoCH down (mirrored: the low before one up) is the level
 #: against the new trend until its first break of structure (the client's rule).
 NEW_TREND: Final = True
-#: A wick beyond the point where the whole trend began turns it without a second break.
+#: A wick beyond the point where a whole trend began turns it without a second break.
 PAST_START: Final = True
 #: History before the start that a backtest on a small timeframe still gets, so that charts
 #: of larger ones have structure from the first screen: 100 bars of 4H. On real data a run
@@ -222,7 +227,7 @@ class SmcV1Structure:
         self, swing: Swing, reason_code: str, details: dict[str, Any]
     ) -> StrategyEvent:
         previous = self._labels.latest(swing.time_utc_ms)
-        labelled: LabelledSwing = self._labels.add(swing)
+        labelled: LabelledSwing = self._labels.add(swing, self._breaks.took_over_from(swing.kind))
         swings = {"swing": swing.as_dict()}
         if previous is not None:
             swings["previous"] = previous.as_dict()
