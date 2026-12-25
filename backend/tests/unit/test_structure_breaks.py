@@ -281,16 +281,16 @@ def test_a_level_passed_before_it_was_known_is_swept_up_to_the_furthest_wick() -
 def test_when_it_waits_for_the_point_the_move_began_at() -> None:
     watch = gone_above()
     watch.state.low_broken = True
-    assert watch.waits_for("LOW", bar(46, 125))
-    assert not watch.waits_for("HIGH", bar(46, 125))
+    assert watch.waits_for(low(118, 22), bar(46, 125))
+    assert not watch.waits_for(high(136, 44), bar(46, 125))
     # A bar that breaks the watched low says by itself that the trend has gone on.
     watch.state.low_broken = False
-    assert watch.waits_for("LOW", bar(46, 125))
-    assert not watch.waits_for("LOW", bar(46, 117))
+    assert watch.waits_for(low(118, 22), bar(46, 125))
+    assert not watch.waits_for(low(118, 22), bar(46, 117))
     # Once the move has ended at a swing, that swing and the watched low decide.
     watch.on_swing(high(136, 44))
-    assert not watch.waits_for("LOW", bar(46, 125))
-    assert not BreakWatch(wicks=True, sweep_first=True).waits_for("LOW", bar(46, 125))
+    assert not watch.waits_for(low(118, 22), bar(46, 125))
+    assert not BreakWatch(wicks=True, sweep_first=True).waits_for(low(118, 22), bar(46, 125))
 
 
 def test_the_end_passed_before_it_was_final_turns_the_trend_when_it_is() -> None:
@@ -351,88 +351,104 @@ def test_a_sweep_an_older_version_still_waited_with_is_told_with_the_next_bar() 
 # ------------------------------------------- a break of structure beyond the extreme
 
 
-def up_with_a_lower_high() -> BreakWatch:
-    """An up trend with its HH of 150 unbroken, a sweep of the low of 120, and a LH of 140."""
-    watch = BreakWatch(wicks=True, sweep_first=True, past_extreme=True)
+def pulled_back() -> BreakWatch:
+    """Outer swings only. An up trend: a high of 150 at 10, the pullback to 120, which was
+    then gone below to 118, and that move's end, 110 at 24."""
+    watch = BreakWatch(wicks=True, sweep_first=True, outer_only=True)
     watch.on_swing(high(130, 0))
     assert kinds(watch, bar(5, 131)) == [("BOS", "LONG")]
-    watch.on_swing(low(120, 8))
-    watch.on_swing(high(150, 10))  # the level of 130 is broken: this one takes its place
+    assert watch.on_swing(low(105, 6)) and watch.on_swing(high(150, 10))
+    assert watch.on_swing(low(120, 14))  # above the low before it: the pullback all the same
     assert kinds(watch, bar(20, 118)) == [] and watch.state.against is not None
-    watch.on_swing(low(110, 24))
-    watch.on_swing(high(140, 30))
+    assert watch.on_swing(low(110, 24))
     return watch
 
 
-def test_above_a_lower_high_is_no_break_of_structure_only_above_the_higher_high() -> None:
-    watch = up_with_a_lower_high()
+def test_swings_between_the_high_and_the_pullback_do_not_count() -> None:
+    watch = BreakWatch(wicks=True, sweep_first=True, outer_only=True)
+    # Before the first break there is no trend, and every swing counts.
+    assert watch.on_swing(high(130, 0)) and watch.on_swing(low(105, 2))
+    assert watch.on_swing(high(125, 4)) and watch.on_swing(low(110, 6))
+    watch.on_bar(bar(8, 131))
+    assert watch.on_swing(high(150, 10)) and watch.on_swing(low(120, 14))
+    for inner in (high(140, 18), low(125, 22), high(150, 26), low(120, 30)):
+        assert not watch.on_swing(inner)
+    assert (watch.state.high, watch.state.low) == (high(150, 10), low(120, 14))
+    # Beyond either end they do.
+    assert watch.on_swing(low(119, 34)) and watch.on_swing(high(151, 38))
+    assert watch.on_swing(low(130, 42))  # the pullback from the new high
+
+
+def test_above_an_inner_high_is_no_break_of_structure_only_above_the_higher_high() -> None:
+    watch = pulled_back()
+    assert not watch.on_swing(high(140, 30))
     assert kinds(watch, bar(40, 141)) == [] and watch.swept() == []
     assert kinds(watch, bar(41, 150)) == []  # exactly on the HH
     (found,) = watch.on_bar(bar(42, 151))
     assert (found.kind, found.direction, found.level) == ("BOS", "LONG", high(150, 10))
     (sweep,) = watch.swept()
-    assert (sweep.crossing.level, sweep.inducement.price) == (low(120, 8), 118)
+    assert (sweep.crossing.level, sweep.inducement.price) == (low(120, 14), 118)
 
 
-def test_a_lower_high_that_was_passed_before_it_was_final_says_nothing_either() -> None:
-    watch = up_with_a_lower_high()
-    watch.on_swing(high(142, 36), passed=145, passed_at=38)
+def test_an_inner_high_that_was_passed_before_it_was_final_says_nothing_either() -> None:
+    watch = pulled_back()
+    assert not watch.on_swing(high(142, 36), passed=145, passed_at=38)
     assert kinds(watch, bar(40, 141)) == [] and watch.state.high == high(150, 10)
 
 
-def test_once_the_trend_turns_its_latest_high_is_the_first_level_against_it() -> None:
-    watch = up_with_a_lower_high()
+def test_after_a_turn_no_high_counts_until_the_new_trend_has_a_low_of_its_own() -> None:
+    watch = pulled_back()
+    assert not watch.on_swing(high(140, 30))
     assert kinds(watch, bar(40, 109)) == [("CHOCH", "SHORT")]
-    assert watch.state.high == high(140, 30) and watch.state.inner is None
-    watch.on_swing(low(105, 42))
-    # Above that high, not the HH: the first break against the new trend.
-    assert kinds(watch, bar(50, 141)) == [] and watch.state.against is not None
+    # Between the HH and the low that was broken: inner ones, before the turn and after it.
+    assert not watch.on_swing(high(138, 34))
+    assert watch.state.high == high(150, 10)
+    assert kinds(watch, bar(41, 141)) == [] and watch.state.against is None
+    assert watch.on_swing(low(105, 42)) and watch.on_swing(high(125, 46))
+    # That is the first level against the new trend.
+    assert kinds(watch, bar(50, 126)) == [] and watch.state.against is not None
     assert kinds(watch, bar(60, 104)) == [("BOS", "SHORT")]
     (sweep,) = watch.swept()
-    assert sweep.crossing.level == high(140, 30)
+    assert sweep.crossing.level == high(125, 46)
 
 
-def test_a_lower_high_already_gone_above_is_not_a_level_again_when_the_trend_turns() -> None:
-    watch = up_with_a_lower_high()
-    watch.on_bar(bar(40, 141))
-    assert kinds(watch, bar(44, 109)) == [("CHOCH", "SHORT")]
-    assert kinds(watch, bar(50, 141)) == [] and watch.state.against is None
-
-
-def test_the_lower_high_kept_aside_round_trips() -> None:
-    watch = up_with_a_lower_high()
-    watch.on_bar(bar(40, 141))
+def test_whose_turn_it_is_round_trips() -> None:
+    watch = pulled_back()
     saved = json.loads(json.dumps(watch.state.to_json()))
-    assert saved["inner"] and saved["inner_broken"]
-    assert BreakWatchState.from_json(saved) == watch.state
+    assert saved["extended"] is False and BreakWatchState.from_json(saved) == watch.state
+    # Saved before it was kept: the last of the two swings says it.
+    del saved["extended"]
+    assert not BreakWatchState.from_json(saved).extended
+    saved["high"] = high(160, 50).as_dict()
+    assert BreakWatchState.from_json(saved).extended
 
 
-def test_it_does_not_wait_for_a_point_inside_an_unbroken_extreme() -> None:
-    watch = BreakWatch(wicks=True, sweep_first=True, past_extreme=True)
+def test_it_does_not_wait_for_an_inner_point() -> None:
+    watch = BreakWatch(wicks=True, sweep_first=True, outer_only=True)
     watch.on_swing(high(130, 0))
+    watch.on_swing(low(120, 2))
     watch.on_bar(bar(5, 131))
-    watch.on_swing(low(120, 8))
     watch.on_bar(bar(20, 118))
-    assert watch.waits_for("HIGH", bar(24, 125))  # the HH above 130 is not final yet
+    assert watch.waits_for(high(150, 10), bar(24, 125))  # the HH above 130 is not final yet
+    assert not watch.waits_for(high(128, 3), bar(24, 129))  # from before the break
     watch.on_swing(high(150, 10))
-    assert not watch.waits_for("HIGH", bar(24, 125))
+    assert not watch.waits_for(high(140, 22), bar(24, 125))
 
 
 def test_a_high_from_before_the_break_that_is_final_only_after_it_is_no_new_level() -> None:
-    watch = up_with_a_lower_high()
+    watch = pulled_back()
     assert kinds(watch, bar(42, 151)) == [("BOS", "LONG")]
     # A high of 145 formed at 38, below the HH of 150 that has just been broken.
-    watch.on_swing(high(145, 38), passed=151, passed_at=42)
+    assert not watch.on_swing(high(145, 38), passed=151, passed_at=42)
     assert kinds(watch, bar(43, 149)) == []
-    watch.on_swing(high(155, 44))
+    assert watch.on_swing(high(155, 44))
     assert kinds(watch, bar(50, 156)) == [("BOS", "LONG")]
 
 
 def test_after_a_turn_the_next_break_of_structure_is_beyond_the_one_that_turned_it() -> None:
-    watch = up_with_a_lower_high()
-    watch.on_swing(low(112, 34))
+    watch = pulled_back()
     assert kinds(watch, bar(40, 109)) == [("CHOCH", "SHORT")]  # below the low of 110
-    watch.on_swing(low(111, 38), passed=109, passed_at=40)
+    assert not watch.on_swing(low(111, 38), passed=109, passed_at=40)
     assert kinds(watch, bar(42, 111)) == []
-    watch.on_swing(low(105, 44))
+    assert watch.on_swing(low(105, 44))
     assert kinds(watch, bar(50, 104)) == [("BOS", "SHORT")]

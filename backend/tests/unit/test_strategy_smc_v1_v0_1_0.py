@@ -11,10 +11,15 @@ from app.domain.strategy import registry, runners
 from app.domain.strategy.events import Bar, StrategyEvent
 from app.domain.strategy.runner import RunnerSettings
 from app.domain.strategy.smc_v1.v0_1_0 import (
+    ATR_MULTIPLE,
+    BACKSTEP,
+    DEPTH,
+    RANGE_LENGTH,
     STRATEGY_ID,
     VERSION,
     SmcV1Structure,
 )
+from app.domain.strategy.structure.zigzag import ZigZagDetector
 from tests.unit.bars import M5, walk
 
 BARS = walk(21, 1200)
@@ -128,6 +133,39 @@ def test_a_break_of_structure_goes_beyond_every_swing_of_the_trend() -> None:
                     checked += 1
                 trend, furthest = event.direction, level
     assert checked > 50
+
+
+def test_only_the_outer_swings_of_the_trend_are_reported() -> None:
+    """A reported swing is beyond the last level of its side, or the first one against the
+    trend after a new swing with it. The detector finds many more."""
+    left_out = turns = 0
+    for seed in (21, 22, 23, 24):
+        bars = walk(seed, 1200)
+        strategy = SmcV1Structure(timeframe="5m", start_utc_ms=START)
+        reported = [event for bar in bars for event in strategy.on_bar("5m", bar)]
+        level: dict[str, int] = {}
+        with_trend, pullback_next = None, False
+        for event in reported:
+            price = event.price_levels["level"]
+            if event.type == "SWING_CONFIRMED":
+                kind = event.referenced_swings["swing"]["kind"]
+                sign = 1 if kind == "HIGH" else -1
+                if with_trend is not None and kind in level:
+                    pullback = kind != with_trend and pullback_next
+                    assert pullback or (price - level[kind]) * sign > 0
+                level[kind], pullback_next = price, kind == with_trend
+            elif event.details["kind"] in ("BOS", "CHOCH"):
+                if event.details["kind"] == "CHOCH":
+                    pullback_next = False
+                    turns += 1
+                with_trend = "HIGH" if event.direction == "LONG" else "LOW"
+                level[with_trend] = price
+        detector = ZigZagDetector(
+            depth=DEPTH, backstep=BACKSTEP, atr_multiple=ATR_MULTIPLE, range_length=RANGE_LENGTH
+        )
+        found = sum(len(detector.add(bar)) for bar in bars)
+        left_out += found - sum(e.type == "SWING_CONFIRMED" for e in reported)
+    assert left_out > 100 and turns > 10
 
 
 def test_a_sweep_and_its_inducement_appear_with_the_break_that_takes_the_trend_on() -> None:

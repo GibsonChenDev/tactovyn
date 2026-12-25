@@ -156,8 +156,8 @@ test('the chart draws final swings, their labels, CHoCH, BOS and liquidity sweep
     expect(event.detected_at_utc_ms).toBeLessThanOrEqual(served.cursor_utc_ms)
     expect(event.detected_at_utc_ms).toBeGreaterThan(event.swings.swing!.time_utc_ms)
     if (index === 0) continue
+    // The one reported before it: of either kind, as inner swings are left out.
     expect(event.swings.previous).toEqual(swings[index - 1].swings.swing)
-    expect(event.swings.swing!.kind).not.toBe(event.swings.previous!.kind)
   }
   const breaks = breaksOf(served)
   const chochs = breaks.filter((event) => event.details.kind === 'CHOCH')

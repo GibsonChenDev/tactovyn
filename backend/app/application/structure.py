@@ -7,10 +7,10 @@ session stores its own timeframe, and any other is worked out when a chart shows
 for the stretch the chart shows. Nothing of it is stored and no order can depend on it.
 
 Time is cut into blocks with fixed edges, and each block is worked out from the
-``LEAD_BARS`` bars before it. A run started late agrees with one that read everything after
-a few hundred bars at most (385 in 4,900 late starts on real gold, bitcoin and Nasdaq bars,
-usually about 57), so the lead leaves room to spare. Because the edges are fixed, the answer
-does not depend on what was asked before or on how the clock was stepped.
+``LEAD_BARS`` bars before it. A run started late usually agrees with one that read everything
+after about 90 bars, and after 1,357 at most in 547 late starts on real gold and bitcoin bars;
+with this lead, all of 4,555 other starts agreed from the first bar. Because the edges are
+fixed, the answer does not depend on what was asked before or on how the clock was stepped.
 
 Like everything else it reads only bars that have closed by the session's cursor.
 """

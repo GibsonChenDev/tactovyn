@@ -3,11 +3,12 @@ open-source rules rather than rules of our own:
 
 * ``structure.zigzag``: swing highs and lows from the ZigZag Core pivot engine (depth 5,
   spacing 3, reversal of 1.5 average true ranges). Only final swings are reported.
-* ``structure.labels``: HH / LH / HL / LL against the previous swing of the same kind.
+* Only the outer ones are used and reported: in an up trend its HH and the low of the
+  pullback from it. Swings between the two are left out until price goes beyond one of them
+  (the client's rule, in ``structure.breaks``).
+* ``structure.labels``: HH / LH / HL / LL against the reported swing of the same kind before.
 * ``structure.breaks``: a bar whose wick goes through the latest swing high or low is a
-  break. With the trend, beyond the furthest swing of the trend (the HH of an up trend, the
-  LL of a down trend, never a LH or HL inside it), it is a break of structure (BOS). The
-  first one against the trend
+  break. With the trend it is a break of structure (BOS). The first one against the trend
   is not shown when it happens and turns nothing. If the trend then goes on (a BOS), it
   was a liquidity sweep, and the furthest wick of that move is the inducement, named IDM H
   or IDM L in place of its HH or LL; both appear on the bar of that BOS. Going beyond the
@@ -31,7 +32,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Any, Final
 
-from app.domain.strategy.events import Bar, StrategyEvent
+from app.domain.strategy.events import Bar, StrategyEvent, Swing
 from app.domain.strategy.runner import PendingSwing, RunnerSettings
 from app.domain.strategy.structure.breaks import (
     BreakWatch,
@@ -66,9 +67,9 @@ BREAK_BY_WICK: Final = True
 #: The first break against the trend does not turn it, only one beyond the swing that move
 #: ended at. When the trend goes on instead, it was a liquidity sweep (the client's rule).
 SWEEP_FIRST: Final = True
-#: A break of structure goes beyond the HH (or LL), not just the latest swing (the client's
-#: rule).
-PAST_EXTREME: Final = True
+#: Swings between the trend's furthest one and the end of the pullback from it are not
+#: reported and not used, so a break of structure goes beyond the HH or LL (the client's rule).
+OUTER_ONLY: Final = True
 #: History before the start that a backtest on a small timeframe still gets, so that charts
 #: of larger ones have structure from the first screen: 100 bars of 4H. On real data a run
 #: started later usually agreed with a longer one after about 50 bars.
@@ -116,7 +117,7 @@ class SmcV1Structure:
         self._breaks = BreakWatch(
             wicks=BREAK_BY_WICK,
             sweep_first=SWEEP_FIRST,
-            past_extreme=PAST_EXTREME,
+            outer_only=OUTER_ONLY,
             state=self.state.breaks,
         )
 
@@ -145,13 +146,13 @@ class SmcV1Structure:
         events: list[StrategyEvent] = []
         # Swings first: a swing and the bar that breaks it can become known together.
         for found in self._zigzag.add(bar):
-            events.append(self._on_swing(found))
+            events.extend(self._on_swing(found))
         # A move against the trend is over once a wick goes beyond where it began: the trend
         # has gone on. That is told at once, without waiting for more bars.
         latest = self._zigzag.pending()
-        if latest is not None and self._breaks.waits_for(latest.kind, bar):
+        if latest is not None and self._breaks.waits_for(latest, bar):
             for found in self._zigzag.settle(bar):
-                events.append(self._on_swing(found))
+                events.extend(self._on_swing(found))
         events.extend(self._break_event(found) for found in self._breaks.on_bar(bar))
         events.extend(self._sweep_event(found, bar) for found in self._breaks.swept())
         return events
@@ -174,16 +175,20 @@ class SmcV1Structure:
 
     # ------------------------------------------------------------------ helpers
 
-    def _on_swing(self, found: FinalSwing) -> StrategyEvent:
-        labelled = self._labels.add(found.swing)
-        self._breaks.on_swing(found.swing, found.passed, found.passed_at_utc_ms)
-        return self._swing_event(found, labelled)
+    def _on_swing(self, found: FinalSwing) -> list[StrategyEvent]:
+        """Nothing for an inner swing: it is not part of the structure."""
+        if not self._breaks.on_swing(found.swing, found.passed, found.passed_at_utc_ms):
+            return []
+        previous = self._labels.latest()
+        return [self._swing_event(found, self._labels.add(found.swing), previous)]
 
-    def _swing_event(self, found: FinalSwing, labelled: LabelledSwing) -> StrategyEvent:
+    def _swing_event(
+        self, found: FinalSwing, labelled: LabelledSwing, previous: Swing | None
+    ) -> StrategyEvent:
         swing = found.swing
         swings = {"swing": swing.as_dict()}
-        if found.previous is not None:
-            swings["previous"] = found.previous.as_dict()
+        if previous is not None:
+            swings["previous"] = previous.as_dict()
         if labelled.compared_to is not None:
             swings["compared_to"] = labelled.compared_to.as_dict()
         return StrategyEvent(
