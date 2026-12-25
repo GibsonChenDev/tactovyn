@@ -1,8 +1,9 @@
 """SMC_v1 v0.1.0 — PROVISIONAL. The structure of one timeframe, built from
 open-source rules rather than rules of our own:
 
-* ``structure.zigzag``: swing highs and lows from the ZigZag Core pivot engine (depth 3,
-  spacing 2, reversal of 1.5 average true ranges). Only final swings are reported.
+* ``structure.zigzag``: swing highs and lows from the ZigZag Core pivot engine, told apart by
+  the size of the move between them (1.5 average true ranges) and not by a number of bars
+  (the client's rule). Only final swings are reported.
 * Only the outer ones are used and reported: in an up trend its HH and the low of the
   pullback from it. Swings between the two are left out until price goes beyond one of them
   (the client's rule, in ``structure.breaks``).
@@ -57,10 +58,11 @@ from app.domain.strategy.structure.zigzag import (
 STRATEGY_ID: Final = "smc_v1"
 VERSION: Final = "0.1.0"
 
-#: Bars on each side that a high or low has to stand out from. The client's own chart names
-#: swings that the engine's 5 (with a spacing of 3) leaves out; with 3 and 2 it finds them all.
-DEPTH: Final = 3
-BACKSTEP: Final = 2
+#: Swings are not told apart by counting bars (the client's rule), but by how far price moves
+#: between them. So a high only has to stand out from the bar on each side of it, the least
+#: that makes it one, and nothing is asked of the number of bars between two swings.
+DEPTH: Final = 1
+BACKSTEP: Final = 0
 ATR_MULTIPLE: Final = DEFAULT_ATR_MULTIPLE
 RANGE_LENGTH: Final = DEFAULT_RANGE_LENGTH
 #: Closed bars read before the start, so that the structure at the start does not depend

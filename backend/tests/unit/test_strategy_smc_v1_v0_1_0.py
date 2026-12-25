@@ -214,7 +214,7 @@ def test_a_sweep_and_its_inducement_appear_with_the_break_that_takes_the_trend_o
 
 def test_a_wick_beyond_the_high_a_pullback_began_at_ends_it_at_once() -> None:
     """In an up trend, below the last low and then above the high after it. The low in between
-    has had no time to become a swing by the usual test, and nothing waits for it."""
+    is no final swing yet, and nothing waits for it."""
     closes = [100, 104] * 10  # an average true range to measure with
     closes += [90, 80, 70, 60, 50, 60, 70, 80, 90, 100]  # a low
     closes += [110, 120, 130, 140, 150, 140, 130, 120, 110, 100]  # a high
@@ -231,13 +231,12 @@ def test_a_wick_beyond_the_high_a_pullback_began_at_ends_it_at_once() -> None:
     (sweep,) = (event for _, event in told if event.event_id.startswith("LS-"))
     assert sweep.price_levels["level"] == 98
     assert sweep.referenced_swings["inducement"]["price"] == 88
-    # All of it on the first bar whose wick is above the high, three bars after the low.
+    # Both on the first bar whose wick is above the high, three bars after the low.
     on = next(bar for bar in bars[50:] if bar.high > 182)
     assert sweep.detected_at_utc_ms == on.close_utc_ms
     at_once = [event for bar, event in told if bar is on]
-    assert [event.event_id.split("-")[0] for event in at_once] == ["SW", "BS", "LS"]
-    high, broken, _ = at_once
-    assert (high.price_levels["level"], high.details["label"]) == (182, "HH")
+    assert [event.event_id.split("-")[0] for event in at_once] == ["BS", "LS"]
+    broken, _ = at_once
     assert (broken.price_levels["level"], broken.details["kind"]) == (182, "BOS")
     # The low becomes a swing later, at the same place and under its ordinary name.
     low = next(e for _, e in told if e.type == "SWING_CONFIRMED" and e.price_levels["level"] == 88)
@@ -262,26 +261,34 @@ def test_the_client_s_chart_is_marked_as_the_client_drew_it() -> None:
                 end = event.referenced_swings["inducement"]["time_utc_ms"] // M5 - first
                 marks.append((event.details["inducement"], end, known))
     assert [mark for mark in marks if mark[2] >= 20] == [
-        ("HL", 15, 23),
-        ("HH", 20, 28),
+        ("HH", 20, 23),
         # Below the low of 15 and then above the high of 20.
         ("BOS of 20", 30, 30),
         ("LIQ_SWEEP of 15", 25, 30),
         ("IDM L", 25, 30),
-        ("LL", 25, 33),
-        ("HH", 30, 35),
+        ("LL", 25, 31),
+        ("HH", 30, 33),
         # The first time below the low of 25 says nothing, the second time is the CHoCH.
-        ("LL", 32, 39),
+        ("LL", 32, 37),
         ("CHOCH of 32", 43, 43),
         ("NEW TREND", 36, 43),
         # Above the NEW TREND and then below the low.
-        ("LL", 43, 48),
-        ("HH", 51, 57),
+        ("LL", 43, 46),
+        ("HH", 51, 55),
         ("BOS of 43", 66, 66),
         ("LIQ_SWEEP of 36", 45, 66),
         ("IDM H", 51, 66),
-        ("LL", 68, 81),
+        # The down trend goes on, and has a sweep of its own.
+        ("LL", 66, 68),
+        ("BOS of 66", 68, 68),
+        ("LH", 67, 69),
+        ("LL", 68, 79),
+        ("HH", 78, 84),
         ("BOS of 68", 85, 85),
+        ("LIQ_SWEEP of 67", 77, 85),
+        ("IDM H", 78, 85),
+        ("LL", 86, 89),
+        ("LH", 88, 91),
     ]
 
 
