@@ -111,12 +111,28 @@ export function buildStructureLayer(state: StructureSource | undefined, viewing:
   const legs: SwingLeg[] = []
   const levels: LevelLine[] = []
   const signals: SignalMark[] = []
+  // The point a liquidity sweep ended at goes by the name the sweep gives it. It can be known
+  // before the swing there is final, and then has a mark of its own until the swing arrives.
+  const inducements = new Map<string, SwingMark>()
+  const pointKey = (kind: string, timestamp: number) => `${kind}-${timestamp}`
   const signalled = new Set<string>()
   const ended = new Set<string>()
   for (const event of state.events) {
     if (!event.setup_id) continue
     if (event.type === 'SIGNAL_READY') signalled.add(event.setup_id)
     if (event.type === 'SETUP_EXPIRED' || event.type === 'SETUP_SUPERSEDED') ended.add(event.setup_id)
+  }
+  for (const event of state.events) {
+    const point = event.timeframe === viewing ? event.swings.inducement : undefined
+    const label = event.details.inducement
+    if (!point || typeof label !== 'string') continue
+    inducements.set(pointKey(point.kind, point.time_utc_ms), {
+      id: `inducement-${event.id}`,
+      kind: point.kind,
+      timestamp: point.time_utc_ms,
+      price: Number(point.price),
+      label,
+    })
   }
   const level = (event: StrategyEvent, swingName: string, label: string): LevelLine | null => {
     const swingKind = event.swings[swingName]?.kind
@@ -148,8 +164,10 @@ export function buildStructureLayer(state: StructureSource | undefined, viewing:
     if (event.timeframe !== viewing) continue
     if (event.type === 'SWING_CONFIRMED') {
       const swing = event.swings.swing
-      const label = event.details.label
       if (swing) {
+        const key = pointKey(swing.kind, swing.time_utc_ms)
+        const label = inducements.get(key)?.label ?? event.details.label
+        inducements.delete(key)
         swings.push({
           id: `swing-${event.id}`,
           kind: swing.kind,
@@ -192,11 +210,6 @@ export function buildStructureLayer(state: StructureSource | undefined, viewing:
           faded: event.details.kind === 'BOS',
         })
       }
-      // A liquidity sweep gives the swing it ended at, already on the chart, its new name.
-      const renamed = event.swings.inducement
-      const name = event.details.inducement
-      const mark = renamed && swings.findLast((swing) => swing.kind === renamed.kind && swing.timestamp === renamed.time_utc_ms)
-      if (mark && typeof name === 'string') mark.label = name
     }
   }
   // The leg in progress: from the last confirmed swing to the extreme being followed now.
@@ -212,6 +225,7 @@ export function buildStructureLayer(state: StructureSource | undefined, viewing:
       pending: true,
     })
   }
+  swings.push(...inducements.values())
   const touches = (from: number, to: number) => to >= range.from && (range.to === null || from <= range.to)
   const at = (mark: { timestamp: number }) => touches(mark.timestamp, mark.timestamp)
   const along = (line: { fromTimestamp: number; toTimestamp: number }) => touches(line.fromTimestamp, line.toTimestamp)

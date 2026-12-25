@@ -25,23 +25,27 @@ would wait for price to come back to it, and be reported many bars after it was 
 A second addition, ``sweep_first``, is the client's own rule: the first break against the
 trend is not believed.
 
-* The first break against the trend is not reported when it happens. The trend does not
-  turn, and the move ends at the first swing of that side beyond the level.
+* The first break against the trend is not reported when it happens, and the trend does
+  not turn.
 * When the trend goes on after that (a break of structure), it was a liquidity sweep, and
-  the swing it ended at was the inducement (IDM): the high between the two lows of a down
-  trend, or the low between the two highs of an up trend. ``swept`` tells of both together,
-  as soon as the trend has gone on and the swing is final.
-* Price going beyond that swing instead is a change of character, and there was no sweep.
-  Other, inner swings against the trend gone through in the meantime are not reported.
+  the furthest wick of the move against the trend is the inducement (IDM): the high between
+  the two lows of a down trend, or the low between the two highs of an up trend. ``swept``
+  tells of both together, on the bar of that break of structure. Nothing is left open: with
+  price beyond the other end again, that wick cannot change any more.
+* The move is taken to have ended at the first swing of that side beyond the level, once
+  the detector has one. Price going beyond that swing before the trend goes on is a change
+  of character, and there was no sweep. Other, inner swings against the trend gone through
+  in the meantime are not reported.
 * A break of structure starts this over.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, replace
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
-from app.domain.strategy.events import Bar, Direction, Swing
+from app.domain.strategy.events import Bar, Direction, Swing, SwingKind
 
 BreakKind = Literal["BOS", "CHOCH", "LIQ_SWEEP"]
 Trend = Literal["UP", "DOWN"]
@@ -69,20 +73,29 @@ class StructureBreak:
 class LiquiditySweep:
     #: The first break against the trend, on the bar where it happened.
     crossing: StructureBreak
-    #: The swing it ended at.
+    #: The furthest wick of that move. The detector may not have it as a swing yet.
     inducement: Swing
+
+
+class SeenWicks(Protocol):
+    @property
+    def open_utc_ms(self) -> int: ...
+    @property
+    def high(self) -> int: ...
+    @property
+    def low(self) -> int: ...
 
 
 @dataclass(slots=True)
 class OpenSweep:
-    """A first break against the trend that is not known to be a sweep, or not yet with its
-    inducement."""
+    """A first break against the trend that is not known to be a sweep."""
 
     crossing: StructureBreak
+    #: The furthest wick beyond the level so far. None only in a state saved by an older
+    #: version whose bars are gone.
+    furthest: Swing | None
     #: The swing it ended at, once final: the level whose break turns the trend.
     end: Swing | None = None
-    #: The bar on which the trend went on. The end is still to become final then.
-    went_on_utc_ms: int | None = None
 
     def ends_at(self, swing: Swing) -> bool:
         """Whether a newly final swing settles where the move ended."""
@@ -92,29 +105,46 @@ class OpenSweep:
         # Formed before the break and only now final: the end is still to come.
         return _beyond(swing, level) or swing.time_utc_ms >= self.crossing.bar_open_utc_ms
 
-    def swept(self, end: Swing) -> LiquiditySweep | None:
-        """The sweep, unless the detector kept no swing at the move's own extreme before the
-        trend went on. There is then no inducement to show it with."""
-        late = self.went_on_utc_ms is not None and end.time_utc_ms > self.went_on_utc_ms
-        if late or not _beyond(end, self.crossing.level):
+    def reach(self, bar: Bar) -> None:
+        """Take in a bar of the move."""
+        kind = self.crossing.level.kind
+        wick = Swing(kind, bar.open_utc_ms, _wick(bar, kind), bar.close_utc_ms)
+        if self.furthest is None or _beyond(wick, self.furthest):
+            self.furthest = wick
+
+    def swept(self, known_at_utc_ms: int) -> LiquiditySweep | None:
+        if self.furthest is None:
             return None
-        return LiquiditySweep(self.crossing, end)
+        return LiquiditySweep(
+            self.crossing, replace(self.furthest, confirmed_at_utc_ms=known_at_utc_ms)
+        )
 
     def to_json(self) -> dict[str, Any]:
         return {
             "crossing": asdict(self.crossing),
+            "furthest": self.furthest.as_dict() if self.furthest else None,
             "end": self.end.as_dict() if self.end else None,
-            "went_on_utc_ms": self.went_on_utc_ms,
         }
 
     @classmethod
-    def from_json(cls, data: dict[str, Any]) -> OpenSweep:
+    def from_json(cls, data: dict[str, Any], bars: Iterable[SeenWicks]) -> OpenSweep:
         crossing = data["crossing"]
-        return cls(
-            crossing=StructureBreak(**{**crossing, "level": Swing(**crossing["level"])}),
-            end=Swing(**data["end"]) if data["end"] else None,
-            went_on_utc_ms=data["went_on_utc_ms"],
-        )
+        level = Swing(**crossing["level"])
+        end = Swing(**data["end"]) if data["end"] else None
+        furthest = Swing(**data["furthest"]) if data.get("furthest") else None
+        if "furthest" not in data:
+            # Saved before the furthest wick was kept: found again in the latest bars.
+            went_on = data.get("went_on_utc_ms")
+            wicks = [
+                Swing(level.kind, bar.open_utc_ms, _wick(bar, level.kind), bar.open_utc_ms)
+                for bar in bars
+                if level.time_utc_ms < bar.open_utc_ms
+                and (went_on is None or bar.open_utc_ms < went_on)
+            ]
+            for wick in [end, *wicks] if end else wicks:
+                if _beyond(wick, furthest or level):
+                    furthest = wick
+        return cls(StructureBreak(**{**crossing, "level": level}), furthest, end)
 
 
 @dataclass(slots=True)
@@ -128,8 +158,9 @@ class BreakWatchState:
     #: With ``sweep_first`` only. The first break against the trend, until the trend goes
     #: on or turns.
     against: OpenSweep | None = None
-    #: One after which the trend went on before the swing it ended at was final.
-    unfinished: OpenSweep | None = None
+    #: Only in a state saved by an older version: the trend has gone on after this one, and
+    #: it has not been told of. The next bar tells of it.
+    untold: OpenSweep | None = None
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -139,25 +170,30 @@ class BreakWatchState:
             "low": self.low.as_dict() if self.low else None,
             "low_broken": self.low_broken,
             "against": self.against.to_json() if self.against else None,
-            "unfinished": self.unfinished.to_json() if self.unfinished else None,
         }
 
     @classmethod
-    def from_json(cls, data: dict[str, Any]) -> BreakWatchState:
+    def from_json(cls, data: dict[str, Any], bars: Iterable[SeenWicks] = ()) -> BreakWatchState:
+        """``bars``: the latest bars, to complete a state saved by an older version with."""
+        seen = list(bars)
+        against, untold = data.get("against"), data.get("unfinished")
         return cls(
             trend=data["trend"],
             high=Swing(**data["high"]) if data["high"] else None,
             high_broken=data["high_broken"],
             low=Swing(**data["low"]) if data["low"] else None,
             low_broken=data["low_broken"],
-            # Absent in states saved before sweeps existed.
-            against=OpenSweep.from_json(data["against"]) if data.get("against") else None,
-            unfinished=OpenSweep.from_json(data["unfinished"]) if data.get("unfinished") else None,
+            against=OpenSweep.from_json(against, seen) if against else None,
+            untold=OpenSweep.from_json(untold, seen) if untold else None,
         )
 
 
 def _beyond(swing: Swing, level: Swing) -> bool:
     return swing.price > level.price if level.kind == "HIGH" else swing.price < level.price
+
+
+def _wick(bar: SeenWicks, kind: SwingKind) -> int:
+    return bar.high if kind == "HIGH" else bar.low
 
 
 class BreakWatch:
@@ -172,12 +208,15 @@ class BreakWatch:
         self.sweep_first = sweep_first
         self.state = state or BreakWatchState()
         # Between ``on_swing`` and the ``on_bar`` of the same bar only: not saved.
-        self._passed: dict[str, int] = {}
+        self._passed: dict[str, tuple[int, int | None]] = {}
         self._swept: list[LiquiditySweep] = []
 
-    def on_swing(self, swing: Swing, passed: int | None = None) -> None:
+    def on_swing(
+        self, swing: Swing, passed: int | None = None, passed_at: int | None = None
+    ) -> None:
         """A newly known swing becomes the watched level of its side. ``passed`` is the
-        furthest wick beyond it since it formed, if any; it counts only with ``wicks``."""
+        furthest wick beyond it since it formed, if any, and ``passed_at`` the open time of
+        the bar with that wick; it counts only with ``wicks``."""
         state = self.state
         if swing.kind == "HIGH":
             state.high, state.high_broken = swing, False
@@ -185,12 +224,20 @@ class BreakWatch:
             state.low, state.low_broken = swing, False
         self._passed.pop(swing.kind, None)
         if passed is not None and self.wicks:
-            self._passed[swing.kind] = passed
-        if state.unfinished and state.unfinished.ends_at(swing):
-            self._report(state.unfinished.swept(swing))
-            state.unfinished = None
+            self._passed[swing.kind] = passed, passed_at
         if state.against and state.against.ends_at(swing):
             state.against.end = swing
+
+    def waits_for(self, kind: SwingKind, bar: Bar) -> bool:
+        """Whether a first break against the trend is open and has not ended at a swing yet,
+        and a point of this kind is where that move began: price beyond the point says that
+        the trend has gone on. Not when the bar breaks the watched level of that side
+        anyway, which says the same."""
+        state = self.state
+        if state.against is None or state.against.end is not None:
+            return False
+        up = state.trend == "UP"
+        return kind == ("HIGH" if up else "LOW") and not self._goes_on(bar, up)
 
     def swept(self) -> list[LiquiditySweep]:
         """The liquidity sweeps that became known with the bar just given to ``on_bar``."""
@@ -204,6 +251,13 @@ class BreakWatch:
     def on_bar(self, bar: Bar) -> list[StructureBreak]:
         """The watched levels this bar broke. A rising bar is asked about the high first,
         a falling bar about the low first."""
+        state = self.state
+        if state.untold is not None:
+            self._report(state.untold.swept(bar.close_utc_ms))
+            state.untold = None
+        open_before = state.against
+        if open_before is not None and self._still_against(bar):
+            open_before.reach(bar)
         found: list[StructureBreak] = []
         for sign in (1, -1) if bar.close >= bar.open else (-1, 1):
             broken = self._break(bar, sign)
@@ -223,7 +277,7 @@ class BreakWatch:
         reached = (bar.high if up else bar.low) if self.wicks else bar.close
         price, earlier = reached, False
         if (reached - level.price) * sign <= 0 and level.kind in self._passed:
-            price, earlier = self._passed[level.kind], True
+            price, earlier = self._passed[level.kind][0], True
         through = not used and (price - level.price) * sign > 0
         trend: Trend = "UP" if up else "DOWN"
         kind: BreakKind = "BOS" if state.trend in (None, trend) else "CHOCH"
@@ -250,16 +304,32 @@ class BreakWatch:
             earlier,
         )
         if kind == "CHOCH" and self.sweep_first and against is None:
-            state.against = OpenSweep(replace(broken, kind="LIQ_SWEEP"))
+            # A level only now known may have been passed before, and further than now.
+            furthest, at = self._passed.get(level.kind, (price, None))
+            state.against = OpenSweep(
+                replace(broken, kind="LIQ_SWEEP"),
+                Swing(level.kind, at or bar.open_utc_ms, furthest, bar.close_utc_ms),
+            )
             return None
         if kind == "BOS" and against is not None:
-            if against.end is not None:
-                self._report(against.swept(against.end))
-            else:
-                against.went_on_utc_ms = bar.open_utc_ms
-                state.unfinished = against
+            self._report(against.swept(bar.close_utc_ms))
         state.trend, state.against = trend, None
         return broken
+
+    def _still_against(self, bar: Bar) -> bool:
+        """Whether the bar's wick against the trend belongs to the move against it. Not when
+        the bar takes the trend on and only then turned back: a falling bar is taken to have
+        made its high first, a rising one its low."""
+        up = self.state.trend == "UP"
+        return not self._goes_on(bar, up) or (bar.close >= bar.open) == up
+
+    def _goes_on(self, bar: Bar, up: bool) -> bool:
+        """Whether the bar's wick breaks the watched level with the trend."""
+        state = self.state
+        level, used = (state.high, state.high_broken) if up else (state.low, state.low_broken)
+        if level is None or used:
+            return False
+        return bar.high > level.price if up else bar.low < level.price
 
     def _use_up(self, up: bool) -> None:
         if up:

@@ -306,6 +306,14 @@ describe('swing labels and broken structure levels', () => {
       ['Liq Sweep', false, 9 * H, 20 * H],
     ])
     expect(layer.swings.map((s) => s.label)).toEqual([undefined, undefined, 'HL', 'IDM L'])
+    // The same before the swing there is final: the sweep brings the point, once.
+    const early = drawn(state([...STRUCTURE.slice(0, 3), goesOn, sweep], single), '1H')
+    expect(early.swings.at(-1)).toEqual({ id: 'inducement-LS-1H-L-9', kind: 'LOW', timestamp: 22 * H, price: 1.082, label: 'IDM L' })
+    expect(early.swings).toHaveLength(4)
+    const later = drawn(state([...STRUCTURE.slice(0, 3), goesOn, sweep, end], single), '1H')
+    expect(later.swings.map((s) => [s.id, s.label]).slice(2)).toEqual([['swing-SW-1H-L-9', 'HL'], ['swing-SW-1H-L-22', 'IDM L']])
+    // It belongs to its own timeframe.
+    expect(drawn(state([...STRUCTURE.slice(0, 3), goesOn, sweep], single), '15m').swings).toEqual([])
     // In the list it stands at the time it happened.
     expect(broken(after).map((row) => [row.kind, row.atUtcMs])).toEqual([['Liq Sweep', 20 * H], ['BOS', 30 * H]])
   })

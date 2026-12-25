@@ -7,11 +7,13 @@ open-source rules rather than rules of our own:
 * ``structure.breaks``: a bar whose wick goes through the latest swing high or low is a
   break. With the trend it is a break of structure (BOS). The first one against the trend
   is not shown when it happens and turns nothing. If the trend then goes on (a BOS), it
-  was a liquidity sweep, and the swing it ended at is the inducement, named IDM H or IDM L
-  in place of its HH or LL; both appear together. Going beyond that swing instead is the
-  change of character (CHoCH). The sweep rule and counting wicks are the client's
-  choices. A swing is final some bars after it formed; when a wick went through it in
-  between, the break is reported on the bar that made the swing final.
+  was a liquidity sweep, and the furthest wick of that move is the inducement, named IDM H
+  or IDM L in place of its HH or LL; both appear on the bar of that BOS. Going beyond the
+  swing that move ended at instead is the change of character (CHoCH). The sweep rule and
+  counting wicks are the client's choices. A swing is final some bars after it formed; when
+  a wick went through it in between, the break is reported on the bar that made the swing
+  final. The one exception: after a first break against the trend, a wick beyond the point
+  where that move began makes the point final at once, so the BOS is not late.
 
 The rules need the bars of one timeframe only and mean the same on every one, so a chart
 of any timeframe can show that timeframe's own structure: a session runs its strategy on
@@ -83,10 +85,11 @@ class State:
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> State:
+        zigzag = ZigZagState.from_json(data["zigzag"])
         return cls(
-            zigzag=ZigZagState.from_json(data["zigzag"]),
+            zigzag=zigzag,
             labels=SwingLabelerState.from_json(data["labels"]),
-            breaks=BreakWatchState.from_json(data["breaks"]),
+            breaks=BreakWatchState.from_json(data["breaks"], zigzag.leg),
         )
 
 
@@ -134,9 +137,13 @@ class SmcV1Structure:
         events: list[StrategyEvent] = []
         # Swings first: a swing and the bar that breaks it can become known together.
         for found in self._zigzag.add(bar):
-            labelled = self._labels.add(found.swing)
-            self._breaks.on_swing(found.swing, found.passed)
-            events.append(self._swing_event(found, labelled))
+            events.append(self._on_swing(found))
+        # A move against the trend is over once a wick goes beyond where it began: the trend
+        # has gone on. That is told at once, without waiting for more bars.
+        latest = self._zigzag.pending()
+        if latest is not None and self._breaks.waits_for(latest.kind, bar):
+            for found in self._zigzag.settle(bar):
+                events.append(self._on_swing(found))
         events.extend(self._break_event(found) for found in self._breaks.on_bar(bar))
         events.extend(self._sweep_event(found, bar) for found in self._breaks.swept())
         return events
@@ -158,6 +165,11 @@ class SmcV1Structure:
         return [PendingSwing(self.timeframe, pending.kind, pending.time_utc_ms, pending.price)]
 
     # ------------------------------------------------------------------ helpers
+
+    def _on_swing(self, found: FinalSwing) -> StrategyEvent:
+        labelled = self._labels.add(found.swing)
+        self._breaks.on_swing(found.swing, found.passed, found.passed_at_utc_ms)
+        return self._swing_event(found, labelled)
 
     def _swing_event(self, found: FinalSwing, labelled: LabelledSwing) -> StrategyEvent:
         swing = found.swing
@@ -209,8 +221,9 @@ class SmcV1Structure:
         )
 
     def _sweep_event(self, found: LiquiditySweep, bar: Bar) -> StrategyEvent:
-        """Known only now, though the level was gone through on an earlier bar. The swing it
-        ended at was reported before and is not reported again: this carries its new name."""
+        """Known only now, though the level was gone through on an earlier bar. It names the
+        point the move ended at. That point is a swing reported before, or one that becomes
+        final some bars later under its ordinary name; this name stands for it either way."""
         event = self._break_event(found.crossing)
         return replace(
             event,

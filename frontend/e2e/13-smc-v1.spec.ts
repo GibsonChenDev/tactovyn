@@ -99,13 +99,19 @@ const of = (served: Served, type: string, timeframe: string) =>
 const swingsOf = (served: Served, timeframe = '15m') => of(served, 'SWING_CONFIRMED', timeframe)
 const breaksOf = (served: Served, timeframe = '15m') => of(served, 'STRUCTURE_BREAK', timeframe)
 
-/** What the chart may draw: a ring per final swing and a level line per break. The swings
- * are not joined with lines (`JOIN_SWINGS` in structureLayer.ts). */
+/** What the chart may draw: a ring per final swing, one where a sweep ended if the swing
+ * there is not final yet, and a level line per break. The swings are not joined with lines
+ * (`JOIN_SWINGS` in structureLayer.ts). */
 function expected(served: Served, timeframe: string): Marks {
   const marks: Marks = {}
   for (const event of swingsOf(served, timeframe)) {
     const at = event.swings.swing!.time_utc_ms
     marks[`swing-${event.id}`] = [at, at]
+  }
+  const ends = new Set(swingsOf(served, timeframe).map((event) => event.swings.swing!.time_utc_ms))
+  for (const event of breaksOf(served, timeframe)) {
+    const end = event.swings.inducement?.time_utc_ms
+    if (end !== undefined && !ends.has(end)) marks[`inducement-${event.id}`] = [end, end]
   }
   for (const event of breaksOf(served, timeframe)) marks[`level-${event.id}`] = [event.swings.level!.time_utc_ms, brokeAt(event) - 1]
   return marks
@@ -169,6 +175,8 @@ test('the chart draws final swings, their labels, CHoCH, BOS and liquidity sweep
       // Known only after the level was gone through, together with where the move ended.
       expect(event.swings.inducement).toBeTruthy()
       expect(event.detected_at_utc_ms).toBeGreaterThan(Number(event.details.broke_at_utc_ms))
+      // On the very bar of the break of structure that took the trend on.
+      expect(boses.some((bos) => bos.detected_at_utc_ms === event.detected_at_utc_ms && bos.direction !== event.direction)).toBe(true)
       continue
     }
     expect(event.swings.inducement).toBeUndefined()

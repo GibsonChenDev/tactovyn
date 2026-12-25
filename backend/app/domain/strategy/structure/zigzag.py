@@ -30,6 +30,8 @@ Where this differs from the Pine script, and why:
   wick (lowest for a low) between the final point before it and the opposite point that
   made it final. The script leaves it on the accepted pivot, which in a few per cent of
   legs is not the extreme and draws a line through the candles.
+* ``settle``, on request only: once price has gone beyond the latest point again, the
+  extreme in between is accepted without waiting for the rest of its ``depth`` bars.
 """
 
 from __future__ import annotations
@@ -92,6 +94,8 @@ class FinalSwing:
     #: the bar that made it final; None when no wick went beyond. A swing is final some
     #: bars after it formed, and price can go through it in between.
     passed: int | None = None
+    #: Open time of the bar with that wick.
+    passed_at_utc_ms: int | None = None
 
 
 @dataclass(slots=True)
@@ -206,6 +210,46 @@ class ZigZagDetector:
             final += self._pivot("LOW", centre, bar.close_utc_ms)
         return final
 
+    def settle(self, bar: Bar) -> list[FinalSwing]:
+        """Call after ``add`` with the same bar. When this bar goes beyond the latest point,
+        the move away from that point is over: the extreme in between cannot change any
+        more. If it is still waiting for its ``depth`` bars and passes every other test, it
+        is accepted now, which makes the latest point final. ``add`` alone would do so some
+        bars later, unless price fell back beyond the extreme before that."""
+        state = self.state
+        last = state.last
+        if last is None:
+            return []
+        sign = _sign(last.kind)
+
+        def out(seen: SeenBar) -> int:
+            """How far the bar's wick reaches to the side of the latest point."""
+            return sign * (seen.high if last.kind == "HIGH" else seen.low)
+
+        def back(seen: SeenBar) -> int:
+            return -sign * (seen.low if last.kind == "HIGH" else seen.high)
+
+        *earlier, now = state.leg
+        # The end of the leg so far: the point itself, or a further wick next to it.
+        top = max(earlier, key=out, default=None)
+        if top is None or out(now) <= out(top):
+            return []
+        between = [seen for seen in earlier if seen.number > top.number]
+        # The latest of equal ones, as in the depth test.
+        extreme = max(between, key=lambda seen: (back(seen), seen.number), default=None)
+        if (
+            extreme is None
+            or back(now) >= back(extreme)  # this bar has both: which came first is not known
+            or extreme.number <= now.number - self.depth  # judged by ``add`` already
+            or extreme.range_total is None
+        ):
+            return []
+        before = [s for s in state.window if 0 < extreme.number - s.number <= self.depth]
+        if any(back(seen) > back(extreme) for seen in before):
+            return []
+        kind: SwingKind = "LOW" if last.kind == "HIGH" else "HIGH"
+        return self._pivot(kind, extreme, bar.close_utc_ms)
+
     # ----------------------------------------------------------------- the engine
 
     def _pivot(self, kind: SwingKind, at: SeenBar, known_at: int) -> list[FinalSwing]:
@@ -272,8 +316,12 @@ class ZigZagDetector:
         swing = Swing(point.kind, time_utc_ms, price, known_at)
         state.leg = [seen for seen in state.leg if seen.number > number]
         sign = _sign(point.kind)
-        wicks = [seen.high if point.kind == "HIGH" else seen.low for seen in state.leg]
-        furthest = max(wicks, key=lambda wick: wick * sign, default=price)
+        beyond = [
+            (seen.high if point.kind == "HIGH" else seen.low, seen.open_utc_ms)
+            for seen in state.leg
+        ]
+        furthest, furthest_at = max(beyond, key=lambda w: w[0] * sign, default=(price, 0))
+        passed = (furthest - price) * sign > 0
         found = FinalSwing(
             swing=swing,
             previous=state.final,
@@ -281,7 +329,8 @@ class ZigZagDetector:
             moves=point.moves,
             bars_to_final=state.bars_seen - number,
             snapped=number != point.number,
-            passed=furthest if (furthest - price) * sign > 0 else None,
+            passed=furthest if passed else None,
+            passed_at_utc_ms=furthest_at if passed else None,
         )
         state.final = swing
         return found

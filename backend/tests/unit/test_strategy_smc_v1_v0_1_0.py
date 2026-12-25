@@ -8,7 +8,7 @@ import json
 import pytest
 
 from app.domain.strategy import registry, runners
-from app.domain.strategy.events import StrategyEvent
+from app.domain.strategy.events import Bar, StrategyEvent
 from app.domain.strategy.runner import RunnerSettings
 from app.domain.strategy.smc_v1.v0_1_0 import (
     STRATEGY_ID,
@@ -108,47 +108,75 @@ def test_the_trend_turns_only_by_a_change_of_character() -> None:
         trend = event.direction
 
 
-def test_a_sweep_and_its_inducement_appear_together_once_the_trend_has_gone_on() -> None:
+def test_a_sweep_and_its_inducement_appear_with_the_break_that_takes_the_trend_on() -> None:
     _, events = run()
-    order = {e.event_id: at for at, e in enumerate(events)}
-    swings = {
-        (swing["kind"], swing["time_utc_ms"]): e
+    turning = breaks_of(events, "BOS", "CHOCH")
+    sweeps = breaks_of(events, "LIQ_SWEEP")
+    final = {
+        (swing["kind"], swing["time_utc_ms"]): e.detected_at_utc_ms
         for e in events
         if (swing := e.referenced_swings.get("swing"))
     }
-    turning = breaks_of(events, "BOS", "CHOCH")
-    sweeps = breaks_of(events, "LIQ_SWEEP")
-    at_once = 0
+    before_final = 0
     for event in sweeps:
         level, end = event.referenced_swings["level"], event.referenced_swings["inducement"]
         down = event.direction == "LONG"  # the trend it went against
         assert level["kind"] == end["kind"] == ("HIGH" if down else "LOW")
         assert event.details["inducement"] == ("IDM H" if down else "IDM L")
-        # The swing was on the chart already, as the ordinary high or low it was.
-        named = swings[end["kind"], end["time_utc_ms"]]
-        assert order[named.event_id] < order[event.event_id]
         # What came next in the structure after the level was gone through went with the trend.
         broke_at = event.details["broke_at_utc_ms"]
         after = next(b for b in turning if b.detected_at_utc_ms > broke_at)
         assert after.details["kind"] == "BOS" and after.direction == ("SHORT" if down else "LONG")
-        # Both are told as soon as that has happened and the swing is final.
-        assert event.detected_at_utc_ms == max(after.detected_at_utc_ms, end["confirmed_at_utc_ms"])
-        at_once += event.detected_at_utc_ms == after.detected_at_utc_ms
+        # Told on that very bar, whether or not the detector has the swing by then.
+        assert event.detected_at_utc_ms == after.detected_at_utc_ms == end["confirmed_at_utc_ms"]
+        before_final += final.get((end["kind"], end["time_utc_ms"]), 0) > event.detected_at_utc_ms
         # The furthest point from the level to that break.
         between = [
             bar.high if down else -bar.low
             for bar in BARS
-            if level["time_utc_ms"] <= bar.open_utc_ms <= after.event_time_utc_ms
+            if level["time_utc_ms"] < bar.open_utc_ms < after.event_time_utc_ms
         ]
-        assert max(between) == (end["price"] if down else -end["price"])
-    assert 0 < at_once < len(sweeps)
-    # A level whose break turned the trend was never named an inducement.
+        assert max(between) <= (end["price"] if down else -end["price"])
+    assert 0 < before_final < len(sweeps)
+    # Every break against the trend that did not turn it is told of: none is left open.
     ends = {
         (s["kind"], s["time_utc_ms"]) for e in sweeps if (s := e.referenced_swings["inducement"])
     }
     for event in breaks_of(events, "CHOCH"):
         level = event.referenced_swings["level"]
         assert (level["kind"], level["time_utc_ms"]) not in ends
+
+
+def test_a_wick_beyond_the_high_a_pullback_began_at_ends_it_at_once() -> None:
+    """In an up trend, below the last low and then above the high after it. The low in between
+    has had no time to become a swing by the usual test, and nothing waits for it."""
+    closes = [100, 104] * 10  # an average true range to measure with
+    closes += [90, 80, 70, 60, 50, 60, 70, 80, 90, 100]  # a low
+    closes += [110, 120, 130, 140, 150, 140, 130, 120, 110, 100]  # a high
+    closes += [110, 120, 130, 140, 150, 160, 170, 180]  # above it: the trend is up
+    closes += [170, 160, 150, 140, 130, 110, 90]  # below the low of 98, to 88
+    closes += [130, 150, 190]  # and above the high of 182, on the third bar
+    closes += [186, 180, 170, 160, 150, 140]
+    bars = [
+        Bar(at * M5, (at + 1) * M5, close, close + 2, close - 2, close)
+        for at, close in enumerate(closes)
+    ]
+    strategy = SmcV1Structure(timeframe="5m", start_utc_ms=0)
+    told = [(bar, event) for bar in bars for event in strategy.on_bar("5m", bar)]
+    (sweep,) = (event for _, event in told if event.event_id.startswith("LS-"))
+    assert sweep.price_levels["level"] == 98
+    assert sweep.referenced_swings["inducement"]["price"] == 88
+    # All of it on the first bar whose wick is above the high, three bars after the low.
+    on = next(bar for bar in bars[50:] if bar.high > 182)
+    assert sweep.detected_at_utc_ms == on.close_utc_ms
+    at_once = [event for bar, event in told if bar is on]
+    assert [event.event_id.split("-")[0] for event in at_once] == ["SW", "BS", "LS"]
+    high, broken, _ = at_once
+    assert (high.price_levels["level"], high.details["label"]) == (182, "HH")
+    assert (broken.price_levels["level"], broken.details["kind"]) == (182, "BOS")
+    # The low becomes a swing later, at the same place and under its ordinary name.
+    low = next(e for _, e in told if e.type == "SWING_CONFIRMED" and e.price_levels["level"] == 88)
+    assert low.detected_at_utc_ms > on.close_utc_ms and low.details["label"] == "LL"
 
 
 def test_events_before_the_start_are_marked_as_warm_up() -> None:

@@ -4,9 +4,10 @@ and that a level breaks once."""
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from app.domain.strategy.events import Bar, Swing
-from app.domain.strategy.structure.breaks import BreakWatch, BreakWatchState
+from app.domain.strategy.structure.breaks import BreakWatch, BreakWatchState, OpenSweep
 
 
 def high(price: int, at: int) -> Swing:
@@ -169,13 +170,14 @@ def test_the_first_break_against_the_trend_does_not_turn_it_and_is_not_reported(
     assert kinds(watch, bar(41, 135)) == []
 
 
-def test_sweep_and_inducement_are_reported_together_when_the_trend_goes_on() -> None:
+def test_sweep_and_inducement_are_reported_with_the_break_that_takes_the_trend_on() -> None:
     watch = gone_above()
-    watch.on_swing(high(136, 44))
+    assert kinds(watch, bar(44, 134, high=136)) == []
     assert kinds(watch, bar(46, 125)) == [] and watch.swept() == []
+    # No swing is final yet at the move's end, and none is needed.
     assert kinds(watch, bar(50, 117)) == [("BOS", "SHORT")]
     (sweep,) = watch.swept()
-    assert sweep.inducement == high(136, 44)
+    assert sweep.inducement == Swing("HIGH", 44, 136, 51)
     crossing = sweep.crossing
     assert (crossing.kind, crossing.direction, crossing.level) == (
         "LIQ_SWEEP",
@@ -185,6 +187,9 @@ def test_sweep_and_inducement_are_reported_together_when_the_trend_goes_on() -> 
     # As it was on the bar that went through the level, not on the one that settled it.
     assert (crossing.bar_open_utc_ms, crossing.price, crossing.close) == (40, 133, 131)
     assert watch.swept() == []  # told once
+    # The detector catches up: nothing more is said of it, and the high is an ordinary level.
+    watch.on_swing(high(136, 44))
+    assert kinds(watch, bar(51, 116)) == [] and watch.swept() == []
     # That starts over: the next break up is again not believed.
     watch.on_swing(low(115, 52))
     watch.on_swing(high(126, 56))
@@ -203,11 +208,12 @@ def test_beyond_the_high_the_move_ended_at_the_trend_turns_and_there_was_no_swee
     assert watch.state.trend == "UP"
     # The other way round: down through a low, then on with the up trend.
     assert kinds(watch, bar(60, 127)) == []
-    watch.on_swing(low(122, 64))
+    assert kinds(watch, bar(64, 123, low=122)) == []
     watch.on_swing(high(134, 68))
     assert kinds(watch, bar(70, 135)) == [("BOS", "LONG")]
     (sweep,) = watch.swept()
-    assert (sweep.crossing.level, sweep.inducement) == (low(128, 48), low(122, 64))
+    assert sweep.crossing.level == low(128, 48)
+    assert sweep.inducement == Swing("LOW", 64, 122, 71)
 
 
 def test_a_break_of_structure_without_a_break_against_the_trend_before_it_is_no_sweep() -> None:
@@ -244,37 +250,47 @@ def test_a_later_high_below_the_level_can_turn_the_trend_but_is_no_inducement() 
     watch = gone_above()
     watch.on_swing(high(131, 44))  # the detector kept no swing at the move's own extreme
     assert kinds(watch, bar(50, 117)) == [("BOS", "SHORT")]
-    assert watch.swept() == []
+    (sweep,) = watch.swept()
+    assert sweep.inducement == Swing("HIGH", 40, 133, 51)  # the wick that swept the level
     watch = gone_above()
     watch.on_swing(high(131, 44))
     assert kinds(watch, bar(50, 134)) == [("CHOCH", "LONG")]
 
 
-def test_a_sweep_waits_for_its_inducement_to_be_final() -> None:
-    watch = gone_above()
-    assert kinds(watch, bar(42, 117)) == [("BOS", "SHORT")]
-    assert watch.swept() == []
-    again = BreakWatch(
-        wicks=True,
-        sweep_first=True,
-        state=BreakWatchState.from_json(json.loads(json.dumps(watch.state.to_json()))),
-    )
-    again.on_swing(high(136, 41))
-    assert kinds(again, bar(48, 116)) == []
-    (sweep,) = again.swept()
-    assert (sweep.crossing.level, sweep.inducement) == (high(132, 30), high(136, 41))
-    # That one is over: this high is an ordinary level again, and gone above for the first time.
-    assert kinds(again, bar(50, 137)) == []
-    assert again.state.trend == "DOWN"
-    assert again.state.against is not None and again.state.unfinished is None
+def test_the_wick_of_the_bar_that_goes_on_counts_only_when_it_came_first() -> None:
+    # A falling bar is taken to have made its high before its low, a rising one after.
+    for open_, close, expected in ((130, 117, (50, 140)), (116, 119, (40, 133))):
+        watch = gone_above()
+        assert kinds(watch, bar(50, close, open_=open_, high=140, low=115)) == [("BOS", "SHORT")]
+        (sweep,) = watch.swept()
+        assert (sweep.inducement.time_utc_ms, sweep.inducement.price) == expected
 
 
-def test_a_high_formed_after_the_trend_went_on_is_no_inducement() -> None:
+def test_a_level_passed_before_it_was_known_is_swept_up_to_the_furthest_wick() -> None:
+    watch = BreakWatch(wicks=True, sweep_first=True)
+    watch.on_swing(low(125, 10))
+    watch.on_bar(bar(20, 120))
+    watch.on_swing(low(118, 22))
+    watch.on_swing(high(132, 30), passed=138, passed_at=36)
+    assert kinds(watch, bar(40, 131, high=133)) == []  # beyond it again, but less far
+    assert kinds(watch, bar(50, 117)) == [("BOS", "SHORT")]
+    (sweep,) = watch.swept()
+    assert (sweep.inducement.time_utc_ms, sweep.inducement.price) == (36, 138)
+
+
+def test_when_it_waits_for_the_point_the_move_began_at() -> None:
     watch = gone_above()
-    assert kinds(watch, bar(42, 117)) == [("BOS", "SHORT")]
-    watch.on_swing(high(136, 46))
-    watch.on_bar(bar(50, 125))
-    assert watch.swept() == [] and watch.state.unfinished is None
+    watch.state.low_broken = True
+    assert watch.waits_for("LOW", bar(46, 125))
+    assert not watch.waits_for("HIGH", bar(46, 125))
+    # A bar that breaks the watched low says by itself that the trend has gone on.
+    watch.state.low_broken = False
+    assert watch.waits_for("LOW", bar(46, 125))
+    assert not watch.waits_for("LOW", bar(46, 117))
+    # Once the move has ended at a swing, that swing and the watched low decide.
+    watch.on_swing(high(136, 44))
+    assert not watch.waits_for("LOW", bar(46, 125))
+    assert not BreakWatch(wicks=True, sweep_first=True).waits_for("LOW", bar(46, 125))
 
 
 def test_the_end_passed_before_it_was_final_turns_the_trend_when_it_is() -> None:
@@ -294,4 +310,39 @@ def test_sweep_state_round_trips_and_older_states_still_load() -> None:
     }  # as saved before sweeps existed
     loaded = BreakWatchState.from_json(old)
     assert loaded.trend == "DOWN"
-    assert loaded.against is loaded.unfinished is None
+    assert loaded.against is loaded.untold is None
+
+
+def as_saved_before(sweep: OpenSweep, *, went_on: int | None = None) -> dict[str, Any]:
+    """An open sweep as v0.1.11 and v0.1.12 of the program saved it."""
+    data = sweep.to_json()
+    del data["furthest"]
+    return {**data, "went_on_utc_ms": went_on}
+
+
+def test_a_sweep_saved_by_an_older_version_gets_its_furthest_wick_from_the_bars() -> None:
+    watch = gone_above()
+    assert watch.state.against is not None
+    seen = [bar(28, 139), bar(40, 131, high=133), bar(44, 134, high=136), bar(46, 125)]
+    saved = {**watch.state.to_json(), "against": as_saved_before(watch.state.against)}
+    state = BreakWatchState.from_json(json.loads(json.dumps(saved)), seen)
+    again = BreakWatch(wicks=True, sweep_first=True, state=state)
+    assert kinds(again, bar(50, 117)) == [("BOS", "SHORT")]
+    (sweep,) = again.swept()
+    assert (sweep.inducement.time_utc_ms, sweep.inducement.price) == (44, 136)
+
+
+def test_a_sweep_an_older_version_still_waited_with_is_told_with_the_next_bar() -> None:
+    watch = gone_above()
+    assert watch.state.against is not None
+    seen = [bar(40, 131, high=133), bar(44, 134, high=136), bar(46, 117), bar(48, 137)]
+    waiting = as_saved_before(watch.state.against, went_on=46)
+    saved = {**watch.state.to_json(), "against": None, "unfinished": waiting}
+    state = BreakWatchState.from_json(json.loads(json.dumps(saved)), seen)
+    again = BreakWatch(wicks=True, sweep_first=True, state=state)
+    assert kinds(again, bar(50, 120)) == []
+    (sweep,) = again.swept()
+    assert (sweep.inducement.time_utc_ms, sweep.inducement.price) == (44, 136)
+    assert "unfinished" not in again.state.to_json()
+    again.on_bar(bar(51, 120))
+    assert again.swept() == []
