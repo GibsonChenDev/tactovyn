@@ -19,7 +19,8 @@ open-source rules rather than rules of our own:
   counting wicks are the client's choices. A swing is final some bars after it formed; when
   a wick went through it in between, the break is reported on the bar that made the swing
   final. The one exception: after a first break against the trend, a wick beyond the point
-  where that move began makes the point final at once, so the BOS is not late.
+  where that move began makes the point final at once, so the BOS is not late. (Only of use
+  when ``DEPTH`` is more than 1: with 1, the detector has already accepted the point.)
 * With a CHoCH, the furthest wick of the bounce before it is named NEW TREND (the client's
   rule). Until the new trend has its first BOS, that is the level against it. If price never
   went beyond it, that BOS names the furthest pullback before it as LH or HL.
