@@ -7,10 +7,12 @@ session stores its own timeframe, and any other is worked out when a chart shows
 for the stretch the chart shows. Nothing of it is stored and no order can depend on it.
 
 Time is cut into blocks with fixed edges, and each block is worked out from the
-``LEAD_BARS`` bars before it. A run started late usually agrees with one that read everything
-after about 90 bars, and after 1,357 at most in 547 late starts on real gold and bitcoin bars;
-with this lead, all of 4,555 other starts agreed from the first bar. Because the edges are
-fixed, the answer does not depend on what was asked before or on how the clock was stepped.
+``LEAD_BARS`` bars before it. The rules remember a trend and its last inducement for as long
+as they stand, so a run started late can take long to agree with one that read everything:
+on three years of real 5m bitcoin bars, 3 of 78 blocks still differed with a lead of 14,000
+bars, and on 1m, 3 of 40 with 20,000. With this lead none did, on gold or bitcoin, 1m to 1W.
+A block takes about a second to work out. Because the edges are fixed, the answer does not
+depend on what was asked before or on how the clock was stepped.
 
 Like everything else it reads only bars that have closed by the session's cursor.
 """
@@ -35,7 +37,7 @@ from app.infrastructure.db.models import BacktestSession, User
 from app.infrastructure.marketdata.reader import MarketDataStore
 
 BLOCK_BARS = 4000
-LEAD_BARS = 2000
+LEAD_BARS = 30_000
 #: The longest stretch one request may ask for, in bars.
 MAX_BARS = 4 * BLOCK_BARS
 #: Blocks kept in memory, so that a replay step feeds only the bars it closed.
