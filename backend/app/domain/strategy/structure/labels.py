@@ -55,9 +55,10 @@ class SwingLabeler:
     def __init__(self, state: SwingLabelerState | None = None) -> None:
         self.state = state or SwingLabelerState()
 
-    def latest(self) -> Swing | None:
-        """The swing given last, of either kind."""
-        swings = [swing for swing in (self.state.last_high, self.state.last_low) if swing]
+    def latest(self, before_utc_ms: int) -> Swing | None:
+        """The latest swing before a time, of either kind, among the last one of each."""
+        last = (self.state.last_high, self.state.last_low)
+        swings = [swing for swing in last if swing and swing.time_utc_ms < before_utc_ms]
         return max(swings, key=lambda swing: swing.time_utc_ms, default=None)
 
     def add(self, swing: Swing) -> LabelledSwing:

@@ -21,6 +21,8 @@ open-source rules rather than rules of our own:
 * With a CHoCH, the furthest wick of the bounce before it is named NEW TREND (the client's
   rule). Until the new trend has its first BOS, that is the level against it. If price never
   went beyond it, that BOS names the furthest pullback before it as LH or HL.
+* A move against the trend that goes beyond the point where the trend began is a CHoCH at once,
+  without a second break: the whole of it has been taken back.
 
 The rules need the bars of one timeframe only and mean the same on every one, so a chart
 of any timeframe can show that timeframe's own structure: a session runs its strategy on
@@ -79,6 +81,8 @@ OUTER_ONLY: Final = True
 #: The high of the bounce before a CHoCH down (mirrored: the low before one up) is the level
 #: against the new trend until its first break of structure (the client's rule).
 NEW_TREND: Final = True
+#: A wick beyond the point where the whole trend began turns it without a second break.
+PAST_START: Final = True
 #: History before the start that a backtest on a small timeframe still gets, so that charts
 #: of larger ones have structure from the first screen: 100 bars of 4H. On real data a run
 #: started later usually agreed with a longer one after about 50 bars.
@@ -128,6 +132,7 @@ class SmcV1Structure:
             sweep_first=SWEEP_FIRST,
             outer_only=OUTER_ONLY,
             new_trend=NEW_TREND,
+            past_start=PAST_START,
             state=self.state.breaks,
         )
 
@@ -216,7 +221,7 @@ class SmcV1Structure:
     def _swing_event(
         self, swing: Swing, reason_code: str, details: dict[str, Any]
     ) -> StrategyEvent:
-        previous = self._labels.latest()
+        previous = self._labels.latest(swing.time_utc_ms)
         labelled: LabelledSwing = self._labels.add(swing)
         swings = {"swing": swing.as_dict()}
         if previous is not None:
@@ -259,6 +264,7 @@ class SmcV1Structure:
                 "kind": found.kind,
                 "by": "WICK" if BREAK_BY_WICK else "CLOSE",
                 "passed_before_final": found.passed_before_known,
+                "past_start": found.past_start,
             },
         )
 

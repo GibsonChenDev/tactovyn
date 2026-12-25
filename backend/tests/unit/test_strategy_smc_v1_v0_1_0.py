@@ -39,9 +39,18 @@ def test_it_reports_labelled_swings_joined_into_legs() -> None:
     assert len(swings) > 40
     assert {e.details["label"] for e in swings[2:]} == {"HH", "LH", "HL", "LL"}
     assert swings[0].details["label"] is None and "previous" not in swings[0].referenced_swings
+    last = {swings[0].referenced_swings["swing"]["kind"]: swings[0].referenced_swings["swing"]}
     for before, event in zip(swings, swings[1:], strict=False):
-        # Each swing names the one before it, so the chart can join them with a line.
-        assert event.referenced_swings["previous"] == before.referenced_swings["swing"]
+        # Each swing names the one before it, so the chart can join them with a line. The point
+        # a new trend starts from can be the furthest one of the trend before.
+        at = event.event_time_utc_ms
+        assert at > before.event_time_utc_ms or (
+            "BOUNCE_BEFORE_CHOCH" in (event.reason_code, before.reason_code)
+        )
+        earlier = [swing for swing in last.values() if swing["time_utc_ms"] < at]
+        latest = max(earlier, key=lambda swing: swing["time_utc_ms"], default=None)
+        assert event.referenced_swings.get("previous") == latest
+        last[event.referenced_swings["swing"]["kind"]] = event.referenced_swings["swing"]
         assert event.detected_at_utc_ms > event.event_time_utc_ms
         high = event.referenced_swings["swing"]["kind"] == "HIGH"
         compared = event.referenced_swings.get("compared_to")
@@ -298,7 +307,7 @@ def test_a_new_trend_starts_from_the_bounce_before_the_change_of_character() -> 
     broken and the bar that broke it are not part of the bounce."""
     at = {bar.open_utc_ms: number for number, bar in enumerate(BARS)}
     bounces = pullbacks = swept = 0
-    for seed in range(21, 27):
+    for seed in range(21, 29):
         bars = walk(seed, 1200)
         strategy = SmcV1Structure(timeframe="5m", start_utc_ms=START)
         start: dict[str, Any] | None = None

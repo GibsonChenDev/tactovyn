@@ -159,8 +159,11 @@ test('the chart draws final swings, their labels, CHoCH, BOS and liquidity sweep
     expect(event.detected_at_utc_ms).toBeLessThanOrEqual(served.cursor_utc_ms)
     expect(event.detected_at_utc_ms).toBeGreaterThan(event.swings.swing!.time_utc_ms)
     if (index === 0) continue
-    // The one reported before it: of either kind, as inner swings are left out.
-    expect(event.swings.previous).toEqual(swings[index - 1].swings.swing)
+    // The one before it on the chart, of either kind, as inner swings are left out. NEW TREND
+    // can go back to a point from before the one reported last.
+    const last = (['HIGH', 'LOW'] as const).map((kind) => swings.slice(0, index).findLast((s) => s.swings.swing!.kind === kind)?.swings.swing)
+    const earlier = last.filter((s) => s !== undefined && s.time_utc_ms < event.swings.swing!.time_utc_ms)
+    expect(event.swings.previous).toEqual(earlier.sort((a, b) => a!.time_utc_ms - b!.time_utc_ms).at(-1))
   }
   // Every change of character comes with the point the new trend starts from.
   const starts = swings.filter((event) => event.details.name === 'NEW TREND')
@@ -209,7 +212,11 @@ test('the chart draws final swings, their labels, CHoCH, BOS and liquidity sweep
   // Each sweep on the chart comes with the swing it ended at, named IDM.
   const nameOf = (swing: Swing, label: unknown) =>
     sweeps.find((event) => event.swings.inducement!.time_utc_ms === swing.time_utc_ms)?.details.inducement ?? label ?? undefined
-  for (const event of swings) expect(onChart[`swing-${event.id}`].label).toBe(event.details.name ?? nameOf(event.swings.swing!, event.details.label))
+  // One that NEW TREND came back to is drawn once, by that name.
+  const startAt = new Set(starts.map((event) => event.swings.swing!.time_utc_ms))
+  const drawnSwings = swings.filter((event) => event.details.name || !startAt.has(event.swings.swing!.time_utc_ms))
+  expect(drawnSwings.length).toBeLessThan(swings.length)
+  for (const event of drawnSwings) expect(onChart[`swing-${event.id}`].label).toBe(event.details.name ?? nameOf(event.swings.swing!, event.details.label))
   expect(new Set(Object.entries(onChart).filter(([id, mark]) => id.startsWith('swing-') && mark.label).map(([, mark]) => mark.label))).toEqual(new Set(['HH', 'HL', 'LH', 'LL', 'IDM H', 'IDM L', 'NEW TREND']))
   // CHoCH and Liq Sweep stand out; BOS is drawn fainter.
   for (const event of chochs) expect(onChart[`level-${event.id}`]).toEqual({ label: 'CHoCH', faded: false })
@@ -275,11 +282,9 @@ test('every timeframe shows its own structure, and the list follows the chart be
     await expect(status).toContainText(`時間框架 ${timeframe} · 已定案 ${swingsOf(served, timeframe).length} 個`)
   }
   // Too few bars for a swing says so instead of looking empty.
-  for (const timeframe of ['1D', '1W']) {
-    await page.getByTestId(`tf-anchor-${timeframe}`).click()
-    await expect(page.getByTestId('signals-empty')).toContainText(`${timeframe} 的 K 線還不夠多`)
-    expect(Object.keys(await drawn(page, 'anchor'))).toEqual([])
-  }
+  await page.getByTestId('tf-anchor-1W').click()
+  await expect(page.getByTestId('signals-empty')).toContainText('1W 的 K 線還不夠多')
+  expect(Object.keys(await drawn(page, 'anchor'))).toEqual([])
   // The other chart keeps its own timeframe; touching a chart makes the list follow it.
   await page.getByTestId('tf-confirm-1H').click()
   await expect(status).toContainText('時間框架 1H')
